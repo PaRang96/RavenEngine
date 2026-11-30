@@ -97,6 +97,7 @@ Since M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-ba
 Since M8's V3 ([VisualQualityDesign.md](VisualQualityDesign.md#v3--sun-shadows-2026-11-30)), the sun casts shadows:
 
 - **What casts:** every lit mesh, including cut-out materials, whose leaves cast leaf-shaped shadows. Material shaders with a vertex offset cast their moved shape. Sprites do not cast.
+- **Per mesh:** `StaticMeshComponent::Shadows` is On (the default), Off (seen but casts no shadow, for a flame or bulb beside its own light, or small clutter) or Only (unseen but casts, for a cheap stand-in shadow of a detailed mesh). It applies to the sun and to local lights alike, as in Unreal, Unity and Godot.
 - **What receives:** `RavenShade` darkens the sun's share by `RavenSunShadow(position, normal)`; the sky's share is unaffected. A material shader that lights its own way may call `RavenSunShadow` with the world position and the geometric normal.
 - **Range:** the shadow covers up to 150 m from the camera, fitted to the depth the camera actually draws, so a high camera spends its detail on the ground it sees. Beyond that, surfaces are fully lit.
 - **Checking:** F7 includes a *shadow cascades* view that tints the four cascades red, green, blue and yellow.
@@ -118,6 +119,16 @@ Since M8's V4 ([VisualQualityDesign.md](VisualQualityDesign.md#v4--sky-and-image
 - **Photograph:** set `LightingComponent::Sky` to a sky asset (`.hdr`). It is scaled so its mean luminance is `SkyLuminance` (cd/m²), and turned so its sun lies in the direction the scene's sun comes from; set the sun's height to match the photograph's.
 - **What surfaces get:** reflections of the sky, blurred to each surface's roughness, and the sky's light from the directions each surface faces. The photograph's sun is left out of both, since the scene's sun casts that light and its shadow.
 - **While a photograph loads,** the sky lights every surface evenly with `SkyLuminance` and `SkyTemperature`, as before V4, and is not drawn.
+
+## Local lights (2026-11-30)
+
+Since M8's V6 ([VisualQualityDesign.md](VisualQualityDesign.md#v6a--local-lights-without-shadows-2026-11-30)), an entity with a `LocalLightComponent` lights its surroundings, in real-world units:
+
+- **Shape:** Point (torches, lamps, spells) or Sphere (a ball of `Radius` metres, with broader highlights) shine every way; Spot shines in a cone along the entity's +Y, full inside `InnerAngleRadians` and fading out by `OuterAngleRadians`; Rect is a `Width` x `Height` panel facing +Y, its width along +X (windows, screens, signs).
+- **Strength and color:** `Lumens`, as printed on a bulb's box (a candle about 12, a household bulb 800, a car headlight 1,500); `Temperature` in kelvin (a torch about 1,900, a warm bulb 2,700, daylight 6,500). A spot's cone does not change its brightness.
+- **Reach:** `Range` in metres; the light fades smoothly to nothing there, so a shorter range is cheaper and never shows an edge.
+- **Shadows:** `CastShadows` makes the light cast them from every lit mesh, as the sun does. The eight nearest such lights in view draw shadows each frame; others light unshadowed. A rect casts as a wide cone (120 degrees) along its forward axis. Meshes right next to a light cast too, so set a flame or bulb mesh around or beside its own light to `Shadows` Off; a sphere light's shadow also starts at its radius.
+- **Cost:** each pixel shades only the lights whose range reaches its part of the screen, up to 64; each shadowed point or sphere light draws the meshes in its range six times, a spot or rect once.
 
 ## The camera's look (2026-11-30)
 

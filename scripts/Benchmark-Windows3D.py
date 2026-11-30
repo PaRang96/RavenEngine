@@ -199,7 +199,8 @@ def measure(report, seconds, repeats):
     return results
 
 
-def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="scattered", layout="wall"):
+def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="scattered", layout="wall", lights=0,
+                   shadowed=0):
     source = report / "source"
     source.mkdir()
     copy_source_tree(ROOT, source)
@@ -213,7 +214,8 @@ def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="sc
             # The snapshot's own scene tool writes the scene; the rebuild stages it with the project.
             level = f"Levels/Benchmark-{stress}.ravenscene"
             subprocess.run([str(runtime(source, preset) / "SamplesTool.exe"), "create-benchmark",
-                            str(source / CONTENT / level), str(stress), animation, layout],
+                            str(source / CONTENT / level), str(stress), animation, layout, str(lights),
+                            str(shadowed)],
                            stdout=output, stderr=subprocess.STDOUT, check=True)
             with (source / CONTENT / "Project.ravenproject").open("a", encoding="utf-8", newline="\n") as project:
                 project.write(f'scene {STRESS[stress]}\n')
@@ -382,6 +384,10 @@ def main():
     scale.add_argument("--max-fps", type=int, default=0, help="Frame-rate cap passed to the host (0: none)")
     scale.add_argument("--anti-aliasing", choices=("taa", "smaa", "none"), default="taa",
                        help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
+    scale.add_argument("--lights", type=int, default=0,
+                       help="Stress scenes: point lights over the near part of the grid (docs/VisualQualityDesign.md, V6)")
+    scale.add_argument("--shadowed", type=int, default=0,
+                       help="Stress scenes: how many of those lights cast shadows; the eight nearest in view draw them (V6b)")
     scale.add_argument("--layout", choices=("wall", "field"), default="wall",
                        help="Stress scenes: an upright grid in view (wall), or a grid on the ground under a high camera, "
                             "casting sun shadows (field)")
@@ -440,7 +446,8 @@ def main():
 
         check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
         display = fastest_display(SMOKE["USER"])
-        source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout)
+        source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout, lights=args.lights,
+                                shadowed=args.shadowed)
         selected = args.case or ["auto-fifo"]
         samples = []
         for trial in range(1, args.repeats + 1):

@@ -1,0 +1,94 @@
+#pragma once
+
+#include "Raven/Math/Transform.hpp"
+#include "Raven/Renderer/SceneLighting.hpp"
+#include "Renderer/ShadowCascades.hpp"
+#include "Renderer/Vulkan/ShaderInterface.hpp"
+#include "Renderer/Vulkan/VulkanBuffer.hpp"
+#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanFrameData.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace Raven
+{
+	class VulkanFrameTimeline;
+	struct VulkanPhysicalDevice;
+
+	// The first GPU-scene view of the shadowed local lights, after the camera and the sun's cascades; as a pushed
+	// view, the first tile's (RAVEN_FIRST_LOCAL_SHADOW_VIEW in Raven/Frame.hlsli).
+	inline constexpr std::uint32_t FirstLocalShadowView = 1 + MaxShadowCascades;
+	static_assert(FirstLocalShadowView == 5);
+
+	// The local lights of a frame and their clusters (docs/VisualQualityDesign.md, V6). The lights touching the
+	// camera's view, at most MaxLocalLights and the nearest first, go to the slot's mapped light buffer; a compute
+	// pass then lists, for each cell of a 16 x 9 grid of tiles cut into 24 depth slices, the lights whose range
+	// reaches it, so each pixel shades only its own cell's lights (clustered forward shading: Olsson 2012; Doom 2016,
+	// Godot 4). The light, range and index buffers are the frame set's bindings 1 to 3.
+	//
+	// Shadows (V6b): the nearest MaxShadowedLights of the listed lights that cast shadows get tiles of the local
+	// shadow atlas, six cube faces for a point or sphere light and one view for a spot or rect, whose world-to-clip
+	// matrices are the frame set's binding 4. A light's record names its first tile.
+	class VulkanLights
+	{
+	public:
+		static constexpr std::size_t FrameSlots = 2;
+
+		// A light whose shadow the frame draws: its tiles, and the planes, (x, y, z, w) with casters where
+		// dot + w >= 0, of the space its casters can occupy.
+		struct ShadowLight
+		{
+			std::uint32_t FirstTile = 0;
+			std::uint32_t TileCount = 0;
+			std::array<Vec4, 6> Planes{};
+			std::uint32_t PlaneCount = 0;
+		};
+
+		VulkanLights(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice, VulkanFrameTimeline& timeline,
+			VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> words);
+		~VulkanLights();
+
+		static ShaderInterface GetInterface();
+		// Frames in flight keep the previous pipeline (R3).
+		void ReplacePipeline(std::span<const std::uint32_t> words);
+
+		// The frame set's bindings 1 to 4 for a slot.
+		std::array<VkDescriptorBufferInfo, 4> GetBuffers(std::size_t slot) const;
+		// Writes the lights that reach the camera's frustum into the slot's buffer, and the shadow tiles of the nearest
+		// that cast shadows, and returns the light count. The slot's previous frame has completed.
+		std::uint32_t Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& viewProjection,
+			Vec3 cameraPosition);
+		// The lights whose shadows the slot's frame draws, after its Upload.
+		std::span<const ShadowLight> GetShadows(std::size_t slot) const;
+		// Outside rendering, before the scene pass: lists each cluster's lights. frameSet is the slot's frame set.
+		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet frameSet) const;
+
+		VulkanLights(const VulkanLights&) = delete;
+		VulkanLights& operator=(const VulkanLights&) = delete;
+
+	private:
+		struct Pipeline;
+		std::shared_ptr<const Pipeline> CreatePipeline(std::span<const std::uint32_t> words) const;
+		void Destroy() noexcept;
+
+		const VulkanDevice& m_DeviceOwner;
+		VulkanFrameTimeline& m_Timeline;
+		VkDevice m_Device = VK_NULL_HANDLE;
+		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
+		std::shared_ptr<const Pipeline> m_Pipeline;
+		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Lights;
+		// Per cluster its first index and count; one more element's first word counts the indices written.
+		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Ranges;
+		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Indices;
+		// Each shadow tile's world-to-clip matrix.
+		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Matrices;
+		std::array<std::array<ShadowLight, MaxShadowedLights>, FrameSlots> m_Shadows{};
+		std::array<std::uint32_t, FrameSlots> m_ShadowCounts{};
+		std::vector<std::pair<float, std::uint32_t>> m_Order;
+		std::vector<std::pair<float, std::uint32_t>> m_Casters;
+	};
+}

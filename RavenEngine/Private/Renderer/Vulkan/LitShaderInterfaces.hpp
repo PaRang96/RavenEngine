@@ -11,6 +11,7 @@ namespace Raven
 	// B0 contract 1): the renderer checks reloaded engine shaders against them, and the asset store
 	// checks material shaders when they load.
 	std::vector<std::uint32_t> FrameOffsets();
+	std::vector<ShaderBufferLayout> LocalLightBuffers(std::uint32_t set);
 	std::vector<ShaderStageVariable> LitStageVariables();
 	ShaderInterface LitVertexInterface();
 	ShaderInterface LitFragmentInterface();

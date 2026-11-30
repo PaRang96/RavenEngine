@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
 
+#include <array>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -10,12 +11,21 @@ namespace Raven
 	VulkanFrameLayout::VulkanFrameLayout(const VulkanDevice& device)
 		: m_Device(device.Get())
 	{
-		const VkDescriptorSetLayoutBinding binding{ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-			1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+		// Binding 0 is the frame uniform; 1 to 4 are the local lights, their clusters and their shadow matrices
+		// (docs/VisualQualityDesign.md, V6), which the cluster pass writes and lit shaders read.
+		constexpr VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+			VK_SHADER_STAGE_COMPUTE_BIT;
+		const std::array<VkDescriptorSetLayoutBinding, 5> bindings{ {
+			{ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr },
+			{ 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr },
+			{ 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr },
+			{ 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr },
+			// The local lights' shadow matrices (V6b).
+			{ 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr } } };
 		VkDescriptorSetLayoutCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-		info.bindingCount = 1;
-		info.pBindings = &binding;
+		info.bindingCount = static_cast<std::uint32_t>(bindings.size());
+		info.pBindings = bindings.data();
 		const VkResult result = vkCreateDescriptorSetLayout(m_Device, &info, nullptr, &m_Layout);
 		if (result != VK_SUCCESS)
 		{

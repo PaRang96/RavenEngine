@@ -119,7 +119,7 @@ namespace
 	};
 
 	SceneFile CreateBenchmark(std::uint32_t meshCount, Animation animation = Animation::Scattered,
-		Layout layout = Layout::Wall)
+		Layout layout = Layout::Wall, std::uint32_t lightCount = 0, std::uint32_t shadowedCount = 0)
 	{
 		std::uint32_t columns;
 		switch (meshCount)
@@ -164,6 +164,25 @@ namespace
 			const float width = spacing * static_cast<float>(columns) + 20.0f;
 			scene.Mesh("ground", Cube, Pose({ 0, 0, -.6f }, { width, 2.0f * halfDepth + 20.0f, .2f }),
 				{ .45f, .5f, .38f, 1 }, Material(true));
+		}
+		// Point lights over the near part of the field, the budget of local lights in view (docs/VisualQualityDesign.md, V6),
+		// placed by a fixed linear congruential sequence; the first shadowedCount cast shadows (V6b).
+		std::uint32_t state = 4242u;
+		const auto next = [&state](float low, float high)
+		{
+			state = state * 1664525u + 1013904223u;
+			return low + (high - low) * static_cast<float>(state >> 8) / 16777216.0f;
+		};
+		for (std::uint32_t index = 0; index < lightCount; ++index)
+		{
+			ECS::LocalLightComponent light;
+			light.Lumens = next(400.0f, 3000.0f);
+			light.Temperature = next(1800.0f, 6500.0f);
+			light.Range = next(4.0f, 10.0f);
+			light.CastShadows = index < shadowedCount;
+			const float near = -.5f * spacing * static_cast<float>(rows);
+			scene.Light("benchmark-light-" + std::to_string(index),
+				Pose({ next(-60.0f, 60.0f), next(near, near + 100.0f), next(1.0f, 4.0f) }), light);
 		}
 		for (std::uint32_t row = 0; row < rows; ++row)
 			scene.Group("row-" + std::to_string(row), field ? Pose({ 0, centered(row, rows), 0 }) :
@@ -517,9 +536,19 @@ namespace
 			const float y = -8.0f + static_cast<float>(index % 5) * 4.0f;
 			const auto name = "pillar-" + std::to_string(index);
 			scene.Mesh(name, Cube, Pose({ x, y, 2.25f }, { .7f, .7f, 4.5f }), white, FileMaterial(PillarMaterial));
-			// A torch on the side of each pillar that faces the aisle.
-			scene.Mesh("torch-" + std::to_string(index), Sphere, Pose({ x + (x < 0 ? .45f : -.45f), y, 2.6f }, { .18f, .18f, .26f }),
-				flame, glow);
+			// A torch on the side of each pillar that faces the aisle, and its fire's light (docs/VisualQualityDesign.md, V6)
+			// at the flame's centre; the flame casts no shadow of its own light (V6b).
+			scene.Mesh("torch-" + std::to_string(index), Sphere, Pose({ x + (x < 0 ? .62f : -.62f), y, 2.75f }, { .18f, .18f, .26f }),
+				flame, glow, ECS::MeshShadows::Off);
+			ECS::LocalLightComponent fire;
+			fire.Shape = ECS::LocalLightShape::Sphere;
+			fire.Radius = .09f;
+			fire.Lumens = 400.0f;
+			fire.Temperature = 1900.0f;
+			fire.Range = 9.0f;
+			// Every Hall light casts shadows; the eight nearest in view draw them (V6b).
+			fire.CastShadows = true;
+			scene.Light("torch-light-" + std::to_string(index), Pose({ x + (x < 0 ? .62f : -.62f), y, 2.75f }), fire);
 		}
 		for (int index = 0; index < 2; ++index)
 		{
@@ -548,12 +577,41 @@ namespace
 		scene.Mesh("court-wall-east", Cube, Pose({ 15, 26.5f, .8f }, { .6f, 30, 1.6f }), white, wall);
 		scene.Mesh("well", Cube, Pose({ 0, 26, .5f }, { 2.4f, 2.4f, 1 }), white, FileMaterial(PillarMaterial));
 		scene.Mesh("well-water", Sphere, Pose({ 0, 26, 1.0f }, { 1.8f, 1.8f, .05f }), { .10f, .16f, .22f, 1 }, paint);
+		// A lantern hung above the well, shining down: a spot light (+Y turned to -Z).
+		ECS::LocalLightComponent lantern;
+		lantern.Shape = ECS::LocalLightShape::Spot;
+		lantern.Lumens = 2000.0f;
+		lantern.Temperature = 3000.0f;
+		lantern.Range = 10.0f;
+		lantern.InnerAngleRadians = .35f;
+		lantern.OuterAngleRadians = .6f;
+		lantern.CastShadows = true;
+		scene.Light("well-lantern", Pose({ 0, 26, 5.5f }, { 1, 1, 1 }, { -std::numbers::pi_v<float> / 2, 0, 0 }), lantern);
+		// A lit window in the hall's west wall, glowing into the room: a rect light facing +X (+Y turned to +X).
+		ECS::LocalLightComponent window;
+		window.Shape = ECS::LocalLightShape::Rect;
+		window.Width = 1.2f;
+		window.Height = 1.6f;
+		window.Lumens = 2000.0f;
+		window.Temperature = 2700.0f;
+		window.Range = 9.0f;
+		window.CastShadows = true;
+		scene.Light("west-window", Pose({ -6.98f, -4.0f, 2.3f }, { 1, 1, 1 }, { 0, 0, -std::numbers::pi_v<float> / 2 }), window);
+		scene.Mesh("west-window-pane", Cube, Pose({ -6.99f, -4.0f, 2.3f }, { .02f, 1.2f, 1.6f }), flame, glow,
+			ECS::MeshShadows::Off);
 		for (int index = 0; index < 4; ++index)
 		{
 			const float x = index % 2 == 0 ? -6.0f : 6.0f;
 			const float y = index < 2 ? 18.0f : 34.0f;
 			scene.Mesh("brazier-" + std::to_string(index), Cube, Pose({ x, y, .5f }, { .6f, .6f, 1 }), white, FileMaterial(BarrelMaterial));
-			scene.Mesh("brazier-fire-" + std::to_string(index), Sphere, Pose({ x, y, 1.15f }, { .5f, .5f, .4f }), flame, glow);
+			scene.Mesh("brazier-fire-" + std::to_string(index), Sphere, Pose({ x, y, 1.15f }, { .5f, .5f, .4f }), flame, glow,
+				ECS::MeshShadows::Off);
+			ECS::LocalLightComponent fire;
+			fire.Lumens = 1500.0f;
+			fire.Temperature = 1800.0f;
+			fire.Range = 12.0f;
+			fire.CastShadows = true;
+			scene.Light("brazier-light-" + std::to_string(index), Pose({ x, y, 1.6f }), fire);
 		}
 		for (int index = 0; index < 8; ++index)
 		{
@@ -565,8 +623,10 @@ namespace
 		}
 		ECS::CameraComponent lens;
 		lens.FarPlane = 120.0f;
-		// A moonlit night (docs/VisualQualityDesign.md, V-D).
-		lens.ExposureEv100 = -2.0f;
+		// A moonlit night lit inside by torches (docs/VisualQualityDesign.md, V-D, V6): the camera adapts between the
+		// torchlit hall and the dark courtyard.
+		lens.ExposureEv100 = 3.0f;
+		lens.ExposureMode = ECS::CameraExposureMode::Automatic;
 		scene.Camera("main", Pose({ 0, -8.5f, 1.7f }, { 1, 1, 1 }, { -.04f, 0, 0 }), lens, {});
 		// Full moonlight and a dark night sky.
 		ECS::LightingComponent moon;
@@ -735,10 +795,20 @@ int main(int argc, char** argv)
 			SaveScene(CreateSpriteBenchmark(count), AssetId::Parse(count == 0 ? "c6f2a8d1-4e97-4b3c-8d05-7a1e9f3b6c42"
 				: "5b0e9c3a-2f61-4d8e-a7c4-93e1d6f0b215"), argv[2]);
 		}
-		else if (command == "create-benchmark" && argc >= 4 && argc <= 6)
+		else if (command == "create-benchmark" && argc >= 4 && argc <= 8)
 		{
 			const std::string_view placement = argc >= 5 ? argv[4] : "scattered";
-			const std::string_view arrangement = argc == 6 ? argv[5] : "wall";
+			const std::string_view arrangement = argc >= 6 ? argv[5] : "wall";
+			std::uint32_t lights = 0;
+			std::uint32_t shadowed = 0;
+			for (int argument = 6; argument < argc; ++argument)
+			{
+				const std::string_view value(argv[argument]);
+				auto& target = argument == 6 ? lights : shadowed;
+				const auto parsed = std::from_chars(value.data(), value.data() + value.size(), target);
+				if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || target > 4096)
+					throw std::invalid_argument("Benchmark lights and shadowed lights must be 0 to 4096");
+			}
 			if (arrangement != "wall" && arrangement != "field")
 				throw std::invalid_argument("Benchmark layout must be wall or field");
 			Animation animation = Animation::Scattered;
@@ -753,14 +823,15 @@ int main(int argc, char** argv)
 			const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
 			if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
 				throw std::invalid_argument("Expected a benchmark mesh count");
-			SaveScene(CreateBenchmark(count, animation, arrangement == "field" ? Layout::Field : Layout::Wall),
+			SaveScene(CreateBenchmark(count, animation, arrangement == "field" ? Layout::Field : Layout::Wall, lights,
+				shadowed),
 				BenchmarkId(count), argv[2]);
 		}
 		else
 			throw std::invalid_argument("Usage: SamplesTool create-puzzle|create-collection|create-physics|create-overlook|create-hall|"
 				"create-materials|create-sponza|"
 				"create-cart-model <output> | "
-				"create-benchmark <output> <mesh-count> [scattered|contiguous|all] [wall|field] | "
+				"create-benchmark <output> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed] | "
 				"create-sprite-benchmark <output> <sprite-count>");
 		std::cout << "Saved scene " << argv[2] << '\n';
 		return 0;

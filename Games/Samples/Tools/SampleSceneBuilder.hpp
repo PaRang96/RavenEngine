@@ -4,9 +4,11 @@
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
+#include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
+#include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/Scene.hpp"
@@ -35,7 +37,8 @@ namespace Samples
 
 		void Group(const std::string& name, const Raven::ECS::TransformComponent& transform);
 		void Mesh(const std::string& name, Raven::AssetId mesh, const Raven::ECS::TransformComponent& transform,
-			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material);
+			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
+			Raven::ECS::MeshShadows shadows = Raven::ECS::MeshShadows::On);
 		void Parent(const std::string& child, const std::string& parent);
 		// A model's node hierarchy as entities (docs/RenderingContentDesign.md, FD-23): a group named `name`
 		// placed by `transform`, and below it one entity per node, "<name>/<node path>", with the node's
@@ -48,6 +51,9 @@ namespace Samples
 		void Camera(const std::string& name, const Raven::ECS::TransformComponent& spawn,
 			const Raven::ECS::CameraComponent& lens, Raven::Vec3 orbitTarget);
 		void Lighting(const std::string& name, const Raven::ECS::LightingComponent& lighting);
+		// A local light (docs/VisualQualityDesign.md, V6), placed and turned by transform.
+		void Light(const std::string& name, const Raven::ECS::TransformComponent& transform,
+			const Raven::ECS::LocalLightComponent& light);
 		void ControlledMesh(const std::string& name);
 		// Without authored goals, the beacon becomes a spinning goal of this radius.
 		void Beacon(const std::string& name, float radius);

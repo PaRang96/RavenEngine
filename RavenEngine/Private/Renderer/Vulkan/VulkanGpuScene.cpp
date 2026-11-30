@@ -29,7 +29,8 @@ namespace Raven
 			std::uint32_t PlaneOffset;
 			std::uint32_t PlaneCount;
 			std::uint32_t ObjectCount;
-			std::uint32_t Padding;
+			// 1 for a shadow view (V6b).
+			std::uint32_t Shadow;
 		};
 
 		struct ScatterConstants
@@ -262,7 +263,7 @@ namespace Raven
 		result.Kind = ShaderInterface::Stage::Compute;
 		result.Buffers = GetBufferLayouts(0);
 		result.PushConstantOffsets = { offsetof(CullConstants, PlaneOffset), offsetof(CullConstants, PlaneCount),
-			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Padding) };
+			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Shadow) };
 		result.LocalSize = { 64, 1, 1 };
 		return result;
 	}
@@ -708,7 +709,8 @@ namespace Raven
 			{
 				if (view.PlaneCount > MaxCullPlanes)
 					throw std::out_of_range("A GPU scene view has more culling planes than the cull shader reads");
-				const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount, 0 };
+				const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount,
+					view.Shadow ? 1u : 0u };
 				vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
 					&m_Views[view.View].Sets[slotIndex], 0, nullptr);
 				vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cull), &cull);
@@ -732,7 +734,7 @@ namespace Raven
 
 	void VulkanGpuScene::RecordDraw(VkCommandBuffer commands, std::size_t slotIndex, std::uint32_t viewIndex,
 		const PipelineFor& pipelineFor, VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices,
-		VkBuffer indices) const
+		VkBuffer indices, std::optional<std::uint32_t> pushedView) const
 	{
 		if (!m_World || m_CommandCount == 0)
 			return;
@@ -753,7 +755,7 @@ namespace Raven
 				pipeline->Bind(commands, textures);
 				pipeline->BindFrame(commands, frame);
 				pipeline->BindScene(commands, view.Sets.at(slotIndex));
-				pipeline->PushView(commands, viewIndex);
+				pipeline->PushView(commands, pushedView.value_or(viewIndex));
 				bound = pipeline;
 			}
 			vkCmdDrawIndexedIndirect(commands, view.Commands.Buffer->Get(),

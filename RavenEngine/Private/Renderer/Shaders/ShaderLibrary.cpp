@@ -66,6 +66,7 @@ namespace Raven
 			{ "BrdfLut.frag.hlsl", "ps_6_0", "PSMain" },
 			{ "Sky.frag.hlsl", "ps_6_0", "PSMain" },
 			{ "ExposureHistogram.comp.hlsl", "cs_6_0", "CSMain" },
+			{ "LightClusters.comp.hlsl", "cs_6_0", "CSMain" },
 		} };
 
 		const ProgramDesc& Describe(ShaderProgram program)

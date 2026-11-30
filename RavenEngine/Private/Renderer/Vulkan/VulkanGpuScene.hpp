@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -65,6 +66,9 @@ namespace Raven
 			std::uint32_t View = CameraView;
 			VkDeviceSize PlaneOffset = 0;
 			std::uint32_t PlaneCount = 0;
+			// A shadow view draws casters: meshes set to cast no shadow are left out, and only it draws meshes
+			// that only cast one (V6b).
+			bool Shadow = false;
 		};
 
 		// What reloaded shaders must match (docs/HotReloadDesign.md, H2): the scene buffers as
@@ -88,10 +92,12 @@ namespace Raven
 		void RecordPrepare(VkCommandBuffer commands, std::size_t slot, std::span<const CullView> views) const;
 		// Inside rendering, with the lit pipeline's bindless and frame sets: every pipeline range of view
 		// with the pipeline pipelineFor gives it, skipping ranges it gives none. Material shaders (B4) pick
-		// one per range; debug views draw the meshes with one.
+		// one per range; debug views draw the meshes with one. The vertex program is told pushedView, by default
+		// the view itself; a local light's cube faces draw one view's list each with their own (V6b).
 		using PipelineFor = std::function<const VulkanColorPipeline*(const DrawPipelineKey&)>;
 		void RecordDraw(VkCommandBuffer commands, std::size_t slot, std::uint32_t view, const PipelineFor& pipelineFor,
-			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices) const;
+			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices,
+			std::optional<std::uint32_t> pushedView = std::nullopt) const;
 		// The camera's visible blended sprites, back to front in one draw (B0 contract 4).
 		void RecordBlended(VkCommandBuffer commands, std::size_t slot, const VulkanColorPipeline& pipeline,
 			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices) const;

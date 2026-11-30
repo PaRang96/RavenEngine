@@ -771,16 +771,16 @@ namespace Raven
 		// materials, and hiding what cannot be drawn. Reads only the object and the material table.
 		void Place(GpuObjectData& object, const Mat4& world) const noexcept
 		{
-			object.Flags = IsDrawable(world) ? 0u : GpuObjectHidden;
+			object.Flags = (object.Flags & GpuObjectShadowBits) | (IsDrawable(world) ? 0u : GpuObjectHidden);
 			for (std::size_t row = 0; row < 3; ++row)
 				object.WorldRows[row] = { world(row, 0), world(row, 1), world(row, 2), world(row, 3) };
 			// Only drawable lit objects pay for the normal matrix. A collapsed or out-of-range
 			// transform rasterizes nothing, so hiding it is exact.
 			Mat4 normal = Mat4::Identity();
-			if (object.Flags == 0 && (m_State.Materials[object.Material].Flags & GpuMaterialLit) != 0 &&
+			if ((object.Flags & GpuObjectHidden) == 0 && (m_State.Materials[object.Material].Flags & GpuMaterialLit) != 0 &&
 				!TryNormalMatrix(world, normal))
 			{
-				object.Flags = GpuObjectHidden;
+				object.Flags |= GpuObjectHidden;
 				normal = Mat4::Identity();
 			}
 			for (std::size_t column = 0; column < 3; ++column)
@@ -843,6 +843,8 @@ namespace Raven
 			object.Group = group;
 			object.Material = material;
 			object.Tint = mesh.Tint;
+			object.Flags = mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
+				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u;
 			nonFinite = nonFinite || !IsFinite(mesh.Tint);
 			if (nonFinite)
 				ReportNonFinite(entity);

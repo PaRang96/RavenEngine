@@ -15,7 +15,8 @@ struct CullConstants
 	uint PlaneOffset;
 	uint PlaneCount;
 	uint ObjectCount;
-	uint Padding;
+	// 1 for a shadow view, which skips objects that cast no shadow; the camera skips those that only cast one.
+	uint Shadow;
 };
 
 [[vk::push_constant]] CullConstants Cull;
@@ -27,7 +28,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	if (slot >= Cull.ObjectCount)
 		return;
 	const ObjectData object = Objects[slot];
-	if ((object.Flags & 1u) != 0)
+	if ((object.Flags & 1u) != 0 || (object.Flags & (Cull.Shadow != 0u ? 4u : 8u)) != 0)
 		return;
 	const MeshData mesh = Meshes[object.Group];
 	if (mesh.IndexCount == 0)

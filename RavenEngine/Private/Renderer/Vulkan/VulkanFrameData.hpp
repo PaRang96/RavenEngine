@@ -54,7 +54,51 @@ namespace Raven
 		// Y the diffuse map's, Z the split-sum table's, W the reflection map's level count. X zero: the sky
 		// lights every surface evenly with SkyLuminance.
 		Vec4 Environment;
+		// The local lights' clusters (docs/VisualQualityDesign.md, V6): X, Y the scale and bias that turn log2 of view
+		// depth into a depth slice; Z, W a tile's size in pixels.
+		Vec4 Clusters;
+		// The projection's X and Y scales (rows 0 and 1, columns 0 and 1), and the clusters' near and far depth.
+		Vec4 ClusterProjection;
+		// X: the local light count, Y: 1 for a perspective camera, both as bits.
+		Vec4 LocalLights;
+		// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element as bits, Y its
+		// tiles per row as bits, Z and W one over its width and height in texels.
+		Vec4 LocalShadows;
 	};
+
+	// The local light grid (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into it,
+	// and the most lights one cluster lists.
+	inline constexpr std::uint32_t ClusterTilesX = 16;
+	inline constexpr std::uint32_t ClusterTilesY = 9;
+	inline constexpr std::uint32_t ClusterSlices = 24;
+	inline constexpr std::uint32_t ClusterCount = ClusterTilesX * ClusterTilesY * ClusterSlices;
+	inline constexpr std::uint32_t ClusterMaxLights = 64;
+	inline constexpr std::uint32_t MaxLocalLights = 1024;
+	// Local lights' shadows (V6b): the nearest shadow-casting lights in view, each a tile of the atlas per view it
+	// needs (six for point and sphere lights, one for spot and rect), so eight point lights fill the atlas's 8 x 6.
+	inline constexpr std::uint32_t MaxShadowedLights = 8;
+	inline constexpr std::uint32_t LocalShadowTile = 512;
+	inline constexpr std::uint32_t LocalShadowTilesPerRow = 8;
+	inline constexpr std::uint32_t LocalShadowTileRows = 6;
+	inline constexpr std::uint32_t MaxShadowTiles = LocalShadowTilesPerRow * LocalShadowTileRows;
+
+	// One local light as lit shaders read it (Raven/Frame.hlsli's RavenLightData).
+	struct GpuLocalLight
+	{
+		// XYZ: world position; W: range in metres.
+		Vec4 PositionRange;
+		// RGB: luminous intensity in candela times the color (point, sphere, spot) or luminance in cd/m² times the
+		// color (rect); W: the shape, as bits.
+		Vec4 Color;
+		// XYZ: where a spot or rect faces; W: a sphere's radius or a rect's half width.
+		Vec4 Forward;
+		// XYZ: a rect's width axis; W: its half height.
+		Vec4 Right;
+		// X: cosine of a spot's outer angle; Y: one over the cosine span to its inner angle; Z: its first shadow tile
+		// plus one as bits, 0 for none; W: the shadow texel's size per metre of distance.
+		Vec4 Cone;
+	};
+	static_assert(sizeof(GpuLocalLight) == 80);
 
 	// What Frame.hlsli's Debug.x selects.
 	enum class VulkanFrameDebugView : std::uint32_t
@@ -66,7 +110,7 @@ namespace Raven
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);
 	static_assert(std::is_trivially_copyable_v<FrameUniformData>);
-	static_assert(sizeof(FrameUniformData) == 656);
+	static_assert(sizeof(FrameUniformData) == 720);
 	static_assert(offsetof(FrameUniformData, View) == 64);
 	static_assert(offsetof(FrameUniformData, CameraPosition) == 128);
 	static_assert(offsetof(FrameUniformData, Exposure) == 192);

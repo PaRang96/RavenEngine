@@ -10,7 +10,7 @@ struct ObjectData
 	float4 Tint;
 	uint Group;
 	uint Material;
-	// Bit 0: hidden.
+	// Bit 0: hidden; bit 2: casts no shadow; bit 3: only casts a shadow (V6b).
 	uint Flags;
 	uint Padding;
 };

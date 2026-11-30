@@ -34,7 +34,7 @@ namespace Raven
 		// Index into the per-mesh draw groups and their mesh table entries.
 		std::uint32_t Group = 0;
 		std::uint32_t Material = 0;
-		// Bit 0: hidden (a non-finite or non-affine transform).
+		// Bit 0: hidden (a non-finite or non-affine transform); bits 2 and 3: no shadow, shadow only.
 		std::uint32_t Flags = 0;
 		std::uint32_t Padding = 0;
 	};
@@ -81,6 +81,11 @@ namespace Raven
 	// values are not finite, which also hides it.
 	inline constexpr std::uint32_t GpuObjectHidden = 1;
 	inline constexpr std::uint32_t GpuObjectNonFinite = 2;
+	// Bit 2 keeps the object out of shadow views, bit 3 out of the camera's (StaticMeshComponent::Shadows, V6b);
+	// placement keeps them.
+	inline constexpr std::uint32_t GpuObjectNoShadow = 4;
+	inline constexpr std::uint32_t GpuObjectShadowOnly = 8;
+	inline constexpr std::uint32_t GpuObjectShadowBits = GpuObjectNoShadow | GpuObjectShadowOnly;
 
 	// The key of a material without a file: the entity's inline MaterialComponent values. The color is
 	// compared by its bits, so equal values share an entry.

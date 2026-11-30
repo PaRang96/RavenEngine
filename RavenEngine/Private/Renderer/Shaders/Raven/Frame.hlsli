@@ -42,6 +42,48 @@ struct FrameData
 	// diffuse map's, Z the split-sum table's, W the reflection map's level count. X zero: the sky lights every
 	// surface evenly with SkyLuminance.
 	float4 Environment;
+	// The local lights' clusters (docs/VisualQualityDesign.md, V6): X, Y the scale and bias from log2 of view depth
+	// to a depth slice; Z, W a tile's size in pixels.
+	float4 Clusters;
+	// The projection's X and Y scales, and the clusters' near and far depth.
+	float4 ClusterProjection;
+	// X: the local light count, Y: 1 for a perspective camera (asuint).
+	float4 LocalLights;
+	// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element and Y its tiles per row
+	// (asuint), Z and W one over its width and height in texels.
+	float4 LocalShadows;
 };
+
+// World to one shadow tile's clip space (V6b), as four columns.
+struct RavenShadowMatrix
+{
+	float4 Columns[4];
+};
+
+// One local light (Renderer/Vulkan/VulkanFrameData.hpp's GpuLocalLight).
+struct RavenLightData
+{
+	// XYZ: world position; W: range in metres.
+	float4 PositionRange;
+	// RGB: intensity in candela (point, sphere, spot) or luminance in cd/m² (rect), times the color; W: the shape,
+	// asuint: 0 point, 1 sphere, 2 spot, 3 rect.
+	float4 Color;
+	// XYZ: where a spot or rect faces; W: a sphere's radius or a rect's half width.
+	float4 Forward;
+	// XYZ: a rect's width axis; W: its half height.
+	float4 Right;
+	// X: cosine of a spot's outer angle; Y: one over the cosine span to its inner angle; Z: its first shadow tile plus
+	// one (asuint), 0 for none; W: the shadow texel's size per metre of distance.
+	float4 Cone;
+};
+
+#define RAVEN_CLUSTER_TILES_X 16
+#define RAVEN_CLUSTER_TILES_Y 9
+#define RAVEN_CLUSTER_SLICES 24
+#define RAVEN_CLUSTER_MAX_LIGHTS 64
+// Texels along each side of a local light's shadow tile (V6b).
+#define RAVEN_LOCAL_SHADOW_TILE 512.0
+// Frame view indices from here on draw a local light's shadow tile: the index less this one (V6b).
+#define RAVEN_FIRST_LOCAL_SHADOW_VIEW 5u
 
 #endif

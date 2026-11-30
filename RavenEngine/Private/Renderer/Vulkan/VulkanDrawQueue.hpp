@@ -33,6 +33,8 @@ namespace Raven
 		float SunIlluminance = 0.0f;
 		// The camera's look (docs/VisualQualityDesign.md, V5).
 		SceneLook Look;
+		// The scene's local lights, borrowed for the frame (V6).
+		std::span<const LocalLight> LocalLights;
 		// Developer lines, borrowed for the frame (FD-32 collider view).
 		std::span<const DebugLineVertex> DebugLines;
 		// Screen-space 2D quads drawn last (docs/UIDesign.md, section 4), borrowed for the frame.

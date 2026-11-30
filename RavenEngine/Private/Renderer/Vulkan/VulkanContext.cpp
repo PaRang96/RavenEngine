@@ -26,6 +26,7 @@
 #include "Renderer/Vulkan/VulkanSmaaTextures.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
+#include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/RenderWorldState.hpp"
 
 #include "Raven/Core/Log.hpp"
@@ -188,6 +189,8 @@ namespace Raven
 		// Automatic exposure's histogram, and the EV100 the camera has adapted to (V5).
 		VulkanExposure m_Exposure;
 		std::optional<float> m_AdaptedEv100;
+		// The local lights and their clusters (V6).
+		VulkanLights m_Lights;
 		VulkanEnvironment::Programs GetEnvironmentPrograms(const std::vector<ShaderLibrary::Candidate>* candidates = nullptr);
 		// Bumped when managed mesh contents are swapped or released; the GPU scene's resident mesh
 		// table re-resolves on a change (B0 contract 3).
@@ -264,7 +267,8 @@ namespace Raven
 			  m_Shaders.Get(ShaderProgram::DepthRange)),
 		  m_Environment(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
 		  m_Exposure(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
-			  m_Shaders.Get(ShaderProgram::ExposureHistogram))
+			  m_Shaders.Get(ShaderProgram::ExposureHistogram)),
+		  m_Lights(m_Device, m_PhysicalDevice, m_Timeline, m_FrameLayout.Get(), m_Shaders.Get(ShaderProgram::LightClusters))
 	{
 		Log(LogLevel::Info,
 			std::string("Selected GPU: ") +
@@ -320,7 +324,8 @@ namespace Raven
 				m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
 				m_Shaders.Get(ShaderProgram::SkyFragment) };
 			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, m_PhysicalDevice.QueueFamilies.Graphics.value(),
-				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, shaders,
+				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights,
+				shaders,
 				m_Timeline,
 				m_ShadowSettings.Resolution, GetAntiAliasingSetup(),
 				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
@@ -588,6 +593,9 @@ namespace Raven
 			case ShaderProgram::ExposureHistogram:
 				CheckShaderInterface(words, VulkanExposure::GetInterface());
 				break;
+			case ShaderProgram::LightClusters:
+				CheckShaderInterface(words, VulkanLights::GetInterface());
+				break;
 			default:
 				// A new program needs its own check and group here and in ApplyShaderReloads. This runs on
 				// the reload worker, which reports the failed import; nothing is published.
@@ -653,7 +661,8 @@ namespace Raven
 				candidate.Program == ShaderProgram::EnvironmentTableFragment)
 				// The temporal resolve draws with the tone map's full-screen triangle, so they publish together.
 				toneMap.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::DepthRange || candidate.Program == ShaderProgram::ExposureHistogram)
+			else if (candidate.Program == ShaderProgram::DepthRange || candidate.Program == ShaderProgram::ExposureHistogram ||
+				candidate.Program == ShaderProgram::LightClusters)
 				depthRange.push_back(std::move(candidate));
 			else
 				// CheckProgram rejects unclassified programs first; never misroute one into a group.
@@ -718,6 +727,7 @@ namespace Raven
 		{
 			m_DepthRange.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::DepthRange));
 			m_Exposure.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::ExposureHistogram));
+			m_Lights.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::LightClusters));
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();

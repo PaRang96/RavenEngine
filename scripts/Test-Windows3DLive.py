@@ -306,9 +306,9 @@ def live(executable, source, directory, capture=True):
             measurements["shader-superseded-save"] = (start, int(lines[-1]), "presentation clock")
             warm_image = change_shader("shader-restored-warm", warm, original_image)
 
-            header_base = b"float3 color = (sun + sky + surface.Emissive) * RavenFrameData.Exposure.x;"
+            header_base = b"float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;"
             header_green = originals[header].replace(header_base,
-                b"float3 color = (sun + sky + surface.Emissive) * RavenFrameData.Exposure.x * float3(0.6, 1.0, 0.6);")
+                b"float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x * float3(0.6, 1.0, 0.6);")
             check(header_green != originals[header], "Material header fixture moved")
             count = app.count(shader_marker) + 1
             start = save(header, header_green)

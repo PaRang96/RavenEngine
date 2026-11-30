@@ -253,12 +253,12 @@ namespace Raven
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 		const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
-		VulkanEnvironment& environment, VulkanExposure& exposure, const Shaders& shaders,
+		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, const Shaders& shaders,
 		VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
 		const Pipelines* reuse)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
-		  m_Environment(environment), m_Exposure(exposure),
+		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights),
 		  m_Extent(swapchain.GetExtent()),
 		  m_ShadowResolution(shadowResolution), m_AntiAliasing(antiAliasing)
 	{
@@ -268,8 +268,8 @@ namespace Raven
 
 		try
 		{
-			// The camera and each shadow cascade cull into their own commands (T3).
-			m_Scene.ReserveViews(1 + MaxShadowCascades);
+			// The camera, each shadow cascade and each shadowed local light cull into their own commands (T3, V6b).
+			m_Scene.ReserveViews(FirstLocalShadowView + MaxShadowedLights);
 			m_OutputFormat = swapchain.GetFormat();
 			m_DepthFormat = SelectDepthFormat(physicalDevice);
 			if (reuse && reuse->Lit && reuse->Sprites && reuse->DebugLines && reuse->Overlay && reuse->ToneMap && reuse->Temporal &&
@@ -320,13 +320,15 @@ namespace Raven
 			CheckVulkanResult(vkAllocateCommandBuffers(m_Device, &allocation, commands.data()), "vkAllocateCommandBuffers");
 
 			// One frame-uniform set per slot; each names its slot's upload ring (R4).
-			const VkDescriptorPoolSize frameSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-				static_cast<std::uint32_t>(m_Frames.size()) };
+			// The frame uniform and the local lights' four buffers (V6) per slot.
+			const std::array<VkDescriptorPoolSize, 2> frameSizes{ {
+				{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, static_cast<std::uint32_t>(m_Frames.size()) },
+				{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<std::uint32_t>(4 * m_Frames.size()) } } };
 			VkDescriptorPoolCreateInfo framePoolInfo{};
 			framePoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 			framePoolInfo.maxSets = static_cast<std::uint32_t>(m_Frames.size());
-			framePoolInfo.poolSizeCount = 1;
-			framePoolInfo.pPoolSizes = &frameSize;
+			framePoolInfo.poolSizeCount = static_cast<std::uint32_t>(frameSizes.size());
+			framePoolInfo.pPoolSizes = frameSizes.data();
 			CheckCreation(vkCreateDescriptorPool(m_Device, &framePoolInfo, nullptr, &m_FramePool),
 				m_FramePool, "vkCreateDescriptorPool (frame)");
 			std::array<VkDescriptorSetLayout, VulkanRenderGraph::FrameSlots> frameLayouts{};
@@ -347,6 +349,20 @@ namespace Raven
 				auto& frame = m_Frames[index];
 				frame.Commands = commands[index];
 				frame.FrameSet = frameSets[index];
+				// The slot's local lights, clusters and shadow matrices stay where they are; only the uniform moves
+				// with the ring.
+				const auto buffers = m_Lights.GetBuffers(index);
+				std::array<VkWriteDescriptorSet, 4> writes{};
+				for (std::uint32_t binding = 0; binding < writes.size(); ++binding)
+				{
+					writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+					writes[binding].dstSet = frame.FrameSet;
+					writes[binding].dstBinding = binding + 1;
+					writes[binding].descriptorCount = 1;
+					writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					writes[binding].pBufferInfo = &buffers[binding];
+				}
+				vkUpdateDescriptorSets(m_Device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 				CheckCreation(vkCreateSemaphore(m_Device, &semaphoreInfo, nullptr,
 					&frame.ImageAvailable), frame.ImageAvailable, "vkCreateSemaphore (acquire)");
 			}
@@ -382,9 +398,19 @@ namespace Raven
 		}
 		m_SceneDepth = graph.AddImage({ "Scene depth", m_DepthFormat });
 		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_ShadowResolution * 2, m_ShadowResolution * 2 } });
+		m_LocalShadowAtlas = graph.AddImage({ "Local shadow atlas", m_DepthFormat,
+			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * LocalShadowTileRows } });
 
 		graph.AddPass({ "Prepare", {}, std::nullopt, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordPrepare(context); } });
+
+		// Each cluster's list of the local lights that reach it (V6).
+		graph.AddPass({ "Lights", {}, std::nullopt, false, {},
+			[this](const VulkanRenderGraph::PassContext& context)
+			{
+				if (m_LightCounts[context.Slot] != 0)
+					m_Lights.Record(context.Commands, context.Slot, m_Recording.Slot->FrameSet);
+			} });
 
 		// The sky's maps, rebuilt only when the sky or the sun changed (V4).
 		graph.AddPass({ "Environment", {}, std::nullopt, false, {},
@@ -400,6 +426,12 @@ namespace Raven
 		graph.AddPass({ "Shadows", {}, shadows, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordShadows(context); } });
 
+		// The nearest shadowed local lights' tiles (V6b), cleared the same way.
+		VulkanRenderGraph::Attachment localShadows{ m_LocalShadowAtlas, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
+		localShadows.Clear.depthStencil = { 0.0f, 0 };
+		graph.AddPass({ "Local shadows", {}, localShadows, false, {},
+			[this](const VulkanRenderGraph::PassContext& context) { RecordLocalShadows(context); } });
+
 		VulkanRenderGraph::Attachment color{ m_SceneColor, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		// The clear color in linear light, as the 8-bit sRGB target received it before.
 		color.Clear.color = { { 0.03f, 0.08f, 0.18f, 1.0f } };
@@ -409,7 +441,8 @@ namespace Raven
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		motion.Clear.color = { { 65504.0f, 65504.0f, 0.0f, 0.0f } };
-		graph.AddPass({ "Scene", { color, motion }, depth, false, { { m_ShadowAtlas, RenderImageRead::Fragment } },
+		graph.AddPass({ "Scene", { color, motion }, depth, false,
+			{ { m_ShadowAtlas, RenderImageRead::Fragment }, { m_LocalShadowAtlas, RenderImageRead::Fragment } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordScene(context); } });
 
 		// The scene's luminance, which automatic exposure adapts to (V5); it records nothing for a manual camera.
@@ -559,6 +592,14 @@ namespace Raven
 		const auto maps = queue.Environment ? m_Environment.GetMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
+		// The local lights that reach the view (V6).
+		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
+		m_LightCounts[m_FrameIndex] = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.UnjitteredViewProjection, viewer);
+		frameData.LocalLights.X = std::bit_cast<float>(m_LightCounts[m_FrameIndex]);
+		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
+			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
+			1.0f / static_cast<float>(LocalShadowTile * LocalShadowTileRows) };
+		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
 		const auto uniform = std::as_bytes(std::span(&frameData, 1));
 		const auto lines = std::as_bytes(queue.DebugLines);
 		const auto overlay = std::as_bytes(queue.Overlay);
@@ -567,6 +608,7 @@ namespace Raven
 		for (const auto& upload : queue.Uploads)
 			required += VulkanUploadRing::Align(upload.Pixels.size());
 		required += (1 + MaxShadowCascades) * VulkanUploadRing::Align(MaxShadowCullPlanes * sizeof(Vec4));
+		required += MaxShadowedLights * VulkanUploadRing::Align(sizeof(VulkanLights::ShadowLight::Planes));
 		if (frame.Ring.Begin(m_DeviceOwner, m_PhysicalDevice, m_Timeline, required))
 		{
 			// The slot's previous submission has completed, so its set is not in use.
@@ -599,6 +641,10 @@ namespace Raven
 		for (std::uint32_t cascade = 0; cascade < queue.Shadows.Count; ++cascade)
 			offsets.CullPlanes[1 + cascade] = frame.Ring.Push(std::as_bytes(std::span(queue.Shadows.CullPlanes[cascade])
 				.first(queue.Shadows.CullPlaneCounts[cascade])));
+		// Then each shadowed local light's reach (V6b).
+		for (std::size_t light = 0; light < localShadows.size(); ++light)
+			offsets.CullPlanes[FirstLocalShadowView + light] = frame.Ring.Push(std::as_bytes(
+				std::span(localShadows[light].Planes).first(localShadows[light].PlaneCount)));
 		m_Scene.Upload(m_FrameIndex, frame.Ring);
 		return offsets;
 	}
@@ -611,11 +657,16 @@ namespace Raven
 		// each shadow cascade (G5, T8), then copy the camera's commands for the visible-count readback.
 		const auto& shadows = recording.Queue->Shadows;
 		const auto& planes = recording.Offsets->CullPlanes;
-		std::array<VulkanGpuScene::CullView, 1 + MaxShadowCascades> views{};
-		views[0] = { VulkanGpuScene::CameraView, planes[0], 6 };
+		std::array<VulkanGpuScene::CullView, FirstLocalShadowView + MaxShadowedLights> views{};
+		std::uint32_t viewCount = 0;
+		views[viewCount++] = { VulkanGpuScene::CameraView, planes[0], 6 };
 		for (std::uint32_t cascade = 0; cascade < shadows.Count; ++cascade)
-			views[1 + cascade] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade] };
-		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), 1 + shadows.Count));
+			views[viewCount++] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade], true };
+		const auto localShadows = m_Lights.GetShadows(context.Slot);
+		for (std::uint32_t light = 0; light < localShadows.size(); ++light)
+			views[viewCount++] = { FirstLocalShadowView + light, planes[FirstLocalShadowView + light],
+				localShadows[light].PlaneCount, true };
+		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), viewCount));
 		m_Scene.RecordReadback(commands, context.Slot);
 
 		// Texture regions for this frame, such as new glyphs, copied from the ring. Earlier frames that
@@ -695,6 +746,45 @@ namespace Raven
 			vkCmdSetScissor(commands, 0, 1, &scissor);
 			m_Scene.RecordDraw(commands, context.Slot, 1 + cascade, casterFor, recording.Bindless, recording.Slot->FrameSet,
 				meshes.GetVertices(), meshes.GetIndices());
+		}
+	}
+
+	void VulkanFrameRenderer::RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const
+	{
+		const auto shadows = m_Lights.GetShadows(context.Slot);
+		if (shadows.empty())
+			return;
+		const auto commands = context.Commands;
+		const auto& recording = m_Recording;
+		const auto& meshes = *recording.Meshes;
+		const auto& lit = *m_LitPipelines;
+		// The same casters as the sun's cascades (RecordShadows).
+		const auto casterFor = [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
+		{
+			if (key.Kind != DrawKindMesh)
+				return nullptr;
+			if (key.Shader != 0 && key.Shader <= m_MaterialPipelines.size() && m_MaterialPipelines[key.Shader - 1])
+				return key.Shader <= m_MaterialShadows.size() && m_MaterialShadows[key.Shader - 1] ?
+					m_MaterialShadows[key.Shader - 1].get() : lit.Shadow.get();
+			return key.Blend == DrawBlendCutout ? lit.ShadowCutout.get() : lit.Shadow.get();
+		};
+		for (std::uint32_t light = 0; light < shadows.size(); ++light)
+		{
+			// Every tile of a light draws the casters its one culled list holds; the vertex program picks the
+			// tile's matrix by the pushed view.
+			for (std::uint32_t face = 0; face < shadows[light].TileCount; ++face)
+			{
+				const auto tile = shadows[light].FirstTile + face;
+				const VkViewport viewport{ static_cast<float>((tile % LocalShadowTilesPerRow) * LocalShadowTile),
+					static_cast<float>((tile / LocalShadowTilesPerRow) * LocalShadowTile), static_cast<float>(LocalShadowTile),
+					static_cast<float>(LocalShadowTile), 0.0f, 1.0f };
+				const VkRect2D scissor{ { static_cast<std::int32_t>(viewport.x), static_cast<std::int32_t>(viewport.y) },
+					{ LocalShadowTile, LocalShadowTile } };
+				vkCmdSetViewport(commands, 0, 1, &viewport);
+				vkCmdSetScissor(commands, 0, 1, &scissor);
+				m_Scene.RecordDraw(commands, context.Slot, FirstLocalShadowView + light, casterFor, recording.Bindless,
+					recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices(), FirstLocalShadowView + tile);
+			}
 		}
 	}
 

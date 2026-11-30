@@ -11,6 +11,8 @@
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
+#include "Raven/Components/LocalLightComponent.hpp"
+#include "Raven/Renderer/LightUnits.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/FrameTime.hpp"
 #include "Raven/Core/GameInstance.hpp"
@@ -579,6 +581,41 @@ namespace Raven
 			return false;
 		});
 		lighting.Look = look;
+		// Local lights where their entities are this frame (docs/VisualQualityDesign.md, V6); lights with values no
+		// light can have are left out.
+		m_LocalLights.clear();
+		access.View<const ECS::LocalLightComponent, const ECS::WorldTransformComponent>().Each(
+			[this](ECS::Entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
+			{
+				const auto& world = transform.World;
+				const auto valid = [](float number, float low, float high) { return std::isfinite(number) && number >= low && number <= high; };
+				if (!valid(value.Lumens, 0.0f, 1.0e9f) || !valid(value.Range, 0.01f, 1.0e5f) ||
+					!valid(value.Temperature, 1000.0f, 40000.0f) || static_cast<std::uint32_t>(value.Shape) > 3 ||
+					!valid(value.Radius, 0.0f, 100.0f) || !valid(value.InnerAngleRadians, 0.0f, 1.57f) ||
+					!valid(value.OuterAngleRadians, 0.001f, 1.57f) || !valid(value.Width, 0.001f, 1000.0f) ||
+					!valid(value.Height, 0.001f, 1000.0f))
+					return;
+				LocalLight light;
+				light.Shape = static_cast<std::uint32_t>(value.Shape);
+				light.Position = { world(0, 3), world(1, 3), world(2, 3) };
+				const Vec3 forward{ world(0, 1), world(1, 1), world(2, 1) };
+				const Vec3 right{ world(0, 0), world(1, 0), world(2, 0) };
+				if (Dot(forward, forward) < 1.0e-12f || Dot(right, right) < 1.0e-12f)
+					return;
+				light.Forward = Normalize(forward);
+				light.Right = Normalize(right - light.Forward * Dot(right, light.Forward));
+				light.Color = ColorFromTemperature(value.Temperature);
+				light.Lumens = value.Lumens;
+				light.Range = value.Range;
+				light.Radius = value.Radius;
+				light.InnerAngle = std::min(value.InnerAngleRadians, value.OuterAngleRadians);
+				light.OuterAngle = value.OuterAngleRadians;
+				light.Width = value.Width;
+				light.Height = value.Height;
+				light.CastShadows = value.CastShadows;
+				m_LocalLights.push_back(light);
+			});
+		lighting.LocalLights = m_LocalLights;
 		// A sky photograph is leased with the scene like any asset; it lights the frame once it has loaded
 		// (docs/VisualQualityDesign.md, V4).
 		if (skyId.IsValid())

@@ -435,3 +435,54 @@ Built in three increments, each built in Debug and Release and checked against t
 - **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass; Release runs of Materials, Overlook and Sponza log no validation message.
 - **Measurements** (laptop, 2560 x 1440, TAA, three runs each): Overlook 2.59–2.60 ms of GPU time (V4 2.55–2.56), Hall 1.95 ms (V4 1.93–1.94), both at 165 FPS; the 50k field 5.51–5.69 ms at 134–136 FPS (V4 5.35–5.50). The tone map with AgX and the grading table costs 0.09 ms; the exposure pass is not recorded for a manual camera.
 - **Open, carried from V4:** the field's shadow pass measured 1.03–1.08 ms, against 0.67–0.75 ms in V3 and V9 and 0.95–0.99 ms in V4, with nothing it draws changed; still inside its 2.0 ms budget. Its cause is to be found before the exit check (V10).
+
+### V6 — Local lights: decisions (2026-11-30)
+
+- **Owner decision (2026-11-30):** the light types are **point, spot, rect and sphere** ("Point spot rect sphere is target"), after a comparison of the types engines offer (directional, sky, point, spot, sphere and tube sizes, rect, disc, spot patterns, emissive surfaces). Tube, disc and spot patterns are not in M8; emissive surfaces lighting others waits for global illumination.
+- **Delegated:** rect lights get their exact diffuse light from the polygon's form factor and their highlights from the most representative point on the rectangle (Drobot, as in Frostbite), with no lookup tables; the linearly transformed cosines of Heitz 2016 would need their fitted tables downloaded, and are the upgrade if rect highlights need it. Sphere lights are point lights with a source radius, whose highlights also use a representative point (Karis 2013).
+- **Delegated:** V6 lands in two parts. V6a: the four types, their component in real-world units (lumens, kelvin, metres), clustered culling and shading, without shadows. V6b: shadows for up to eight local lights in a shared atlas, which needs the culling of many views in one pass, since a point light alone has six.
+
+### V6a — Local lights without shadows (2026-11-30)
+
+- **Component:** `LocalLightComponent` (point, sphere, spot, rect) in lumens, kelvin and metres; spots and rects face the entity's +Y, a rect's width runs along +X. The session gathers them each frame with their world transforms; values no light can have are left out.
+- **Clusters:** the lights reaching the camera's frustum, up to 1,024 and the nearest first, go to the slot's mapped light buffer; the `Lights` compute pass lists, for each of 16 x 9 tiles by 24 geometric depth slices, up to 64 lights whose range reaches the cell. The light, range and index buffers are the frame set's bindings 1 to 3, which every stage may read.
+- **Shading:** inverse-square falloff windowed to the range (Karis 2013); spot cones with a smooth edge; sphere highlights from the representative point, with the lobe widened to keep its energy; rect diffuse light from the polygon's form factor and highlights from the panel's most representative point (Drobot 2014). Intensity is lumens over 4 pi for point, sphere and spot (a spot's cone does not change its brightness), luminance is lumens over pi times the area for a rect.
+- **Samples:** Hall's torches are sphere lights, its braziers point lights, a lantern over the well a spot light and a lit window in the west wall a rect light; Hall's camera now adapts its exposure. `Benchmark-Windows3D.py scale --lights N` adds N point lights over the near part of the stress grid.
+- **Fixed in passing:** lit vertex programs compiled for live reload in Debug keep Material.hlsli's light buffers, so the vertex interface now includes them.
+- **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass; Release runs of Hall log no validation message.
+- **Measurements** (laptop, 2560 x 1440, TAA, three runs each):
+
+  | Case | GPU typical (p50) | Scene pass | Lights pass | FPS |
+  | --- | --- | --- | --- | --- |
+  | 50k field, every object moving, 256 lights | 7.93–8.02 ms | 5.57–5.68 ms | 0.21 ms | 108–110 |
+  | 50k field, every object moving, no lights | 5.58–5.81 ms | 3.44–3.46 ms | 0 | 130–133 |
+  | Hall, 16 lights | 4.02–4.33 ms | 3.41–3.74 ms | 0.02 ms | 151–165 |
+  | Overlook, no lights | 2.70–2.75 ms | 1.83 ms | 0 | 165 |
+
+  - **Budget:** 256 lights in view stay far above the 60 FPS floor (about 8 ms of 16.6), but cost 2.1 ms in the scene pass; Hall's 16 overlapping lights cost about 2.1 ms too, since every pixel of the hall is within reach of most of them. To be trimmed before the exit check: tighter light records, the rect path kept out of the common loop, and finer clusters near the camera.
+
+### V6b — Local light shadows (2026-11-30)
+
+The owner chose to build the shadows before trimming the light cost ("the shadows implementation first. And let's see how the project goes").
+
+- **Switch:** `LocalLightComponent::CastShadows`. Of the lights listed for the view, the eight nearest the camera that cast shadows draw them each frame; the rest light unshadowed.
+- **Atlas:** one 4096 x 3072 depth image per frame slot (48 MB), 8 x 6 tiles of 512 x 512, so eight point lights fill it. A point or sphere light takes six cube-face tiles, a spot one tile covering its cone, and a rect one tile covering a 120-degree cone along its forward axis (beyond that its light is unshadowed). Each view reaches four texels past what it must cover, so the shading filter never reads a neighbouring tile. A sphere's view starts at its surface, so its own ball casts nothing. The tiles' world-to-clip matrices are the frame set's binding 4.
+- **Culling:** each shadowed light is one more GPU-scene view (5 to 12), culled with the box around its reach (point, sphere) or its view's sides and far end (spot, rect), in the same pass as the camera and the cascades. All six faces of a point light draw from that one list; the pushed view index picks the tile's matrix in the vertex program.
+- **Drawing:** the new `Local shadows` pass draws each tile with the cascades' caster pipelines (cut-out and material vertex offsets included, the same depth bias and depth clamp), into the atlas cleared to the far plane.
+- **Shading:** `RavenLocalShadow` picks a point light's face by the major axis from the light, moves the position along the geometric normal by one to three shadow texels at its distance (more at grazing light), and runs the cascades' 3 x 3 filter, now shared as `RavenShadowFilter`.
+- **Samples:** every Hall light casts shadows (sixteen, eight drawn). `Benchmark-Windows3D.py scale --shadowed N` (and `SamplesTool create-benchmark ... [lights] [shadowed]`) lets the first N stress lights cast.
+- **Seen:** in Hall the pillars now keep torchlight off the walls behind them and the ceiling beams shade the walls' tops. At first each torch's flame ball, beside its own light, also cast a dark disc onto its pillar.
+- **Per-mesh shadows (owner decision, 2026-11-30):** after a comparison of how Unreal (a mesh's Cast Shadow, lighting channels), Unity (Cast Shadows Off/On/Two-sided/Shadows Only, shadow layers, a light's shadow near plane) and Godot (cast shadow modes, a light's shadow caster mask) handle it, the owner approved the recommendation: `StaticMeshComponent::Shadows` On, Off or Only now, for the sun and local lights alike; light layers that exclude meshes from one light's shadows wait until carried lights (an RPG hero's torch) need them. Two bits of the object record carry it, and GPU culling leaves Off meshes out of shadow views and Only meshes out of the camera's, at no per-frame cost. Hall's flames, braziers' fires and window pane are Off, and its torch flames now sit at their lights, which removed the discs.
+- **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass, before and after the per-mesh setting; Debug Hall runs log no validation message.
+- **Measurements** (laptop, 2560 x 1440, TAA, three runs each; pass times are typical frames):
+
+  | Case | GPU typical (p50) | Scene pass | Local shadows pass | Prepare (culling) | FPS |
+  | --- | --- | --- | --- | --- | --- |
+  | 50k field, every object moving, 256 lights, all may cast (8 drawn, 48 tiles) | 8.36–8.55 ms | 5.80–5.89 ms | 0.12 ms | 0.81–0.82 ms | 100–102 |
+  | Same, no light casts | 8.28–8.32 ms | 5.90–5.91 ms | 0.02 ms (clear) | 0.69–0.70 ms | 103.5–106 |
+  | Hall, 16 lights, 8 shadowed | 4.52–4.56 ms | 3.78–3.81 ms | 0.13 ms | 0.02 ms | 164–165 |
+  | Overlook, no lights | 2.75–2.77 ms | 1.86–1.87 ms | 0.02 ms | 0.02–0.03 ms | 165 |
+
+  - **Cost of the shadows themselves:** about 0.25 ms on the field (0.12 ms drawing, 0.12 ms more culling) and 0.4 ms in Hall (0.13 ms drawing, about 0.3 ms sampling).
+  - **Cost to scenes without shadowed lights:** the scene pass with 256 unshadowed lights grew from 5.57–5.68 ms (V6a) to 5.90 ms, about 0.25 ms, from the larger light loop; it belongs with the light-cost trim. Scenes without local lights (Overlook) are unchanged.
+  - CPU preparation is unchanged (2.7–2.8 ms p95 on the field).

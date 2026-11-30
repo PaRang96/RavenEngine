@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 
 namespace Raven
@@ -27,6 +28,28 @@ namespace Raven
 		float WhiteBalance = 6500.0f;
 		// The grading table's bindless element, 0 for none.
 		std::uint32_t GradingTable = 0;
+	};
+
+	// A local light as the renderer draws it (docs/VisualQualityDesign.md, V6): LocalLightComponent's values in
+	// world space.
+	struct LocalLight
+	{
+		// LocalLightShape: 0 point, 1 sphere, 2 spot, 3 rect.
+		std::uint32_t Shape = 0;
+		Vec3 Position;
+		// Where a spot or rect light faces, and a rect's width axis; unit vectors.
+		Vec3 Forward{ 0.0f, 1.0f, 0.0f };
+		Vec3 Right{ 1.0f, 0.0f, 0.0f };
+		// The color at luminance 1, from the light's temperature.
+		Vec3 Color{ 1.0f, 1.0f, 1.0f };
+		float Lumens = 0.0f;
+		float Range = 0.0f;
+		float Radius = 0.0f;
+		float InnerAngle = 0.0f;
+		float OuterAngle = 0.0f;
+		float Width = 0.0f;
+		float Height = 0.0f;
+		bool CastShadows = false;
 	};
 
 	// The light a frame is drawn with, in real-world units (docs/VisualQualityDesign.md, V-D, V4): the sun, the
@@ -53,6 +76,8 @@ namespace Raven
 		bool UsesSkyImage = false;
 		// The camera's look.
 		SceneLook Look;
+		// The scene's local lights, borrowed for the frame.
+		std::span<const LocalLight> LocalLights;
 
 		void Validate() const
 		{

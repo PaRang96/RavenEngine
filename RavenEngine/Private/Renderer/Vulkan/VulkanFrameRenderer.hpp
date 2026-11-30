@@ -18,6 +18,7 @@
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
+#include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
 
 #include <array>
@@ -35,8 +36,8 @@ namespace Raven
 	class VulkanTextureDescriptors;
 
 	// Records, submits and presents each frame (docs/VisualQualityDesign.md, T2): the frame is a render
-	// graph of eight passes. Prepare applies the GPU scene's uploads and culls it into indirect commands for
-	// the camera and each shadow cascade; Environment builds the sky's maps when they change (V4); Shadows draws the cascades' casters into the shadow atlas (T8);
+	// graph of nine passes. Prepare applies the GPU scene's uploads and culls it into indirect commands for
+	// the camera and each shadow cascade; Lights lists each cluster's local lights (V6); Environment builds the sky's maps when they change (V4); Shadows draws the cascades' casters into the shadow atlas (T8);
 	// Scene draws the lit meshes, sprites and debug lines into an HDR image with depth; Exposure measures its
 	// luminance for automatic exposure (V5); Depth range reduces
 	// that depth to the range later frames fit their cascades to; Temporal blends the scene into the history
@@ -223,7 +224,7 @@ namespace Raven
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
-			VulkanEnvironment& environment, VulkanExposure& exposure, const Shaders& shaders,
+			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -286,7 +287,7 @@ namespace Raven
 			VkDeviceSize Overlay = 0;
 			std::vector<VkDeviceSize> Uploads;
 			// The camera's and each shadow cascade's culling planes.
-			std::array<VkDeviceSize, 1 + MaxShadowCascades> CullPlanes{};
+			std::array<VkDeviceSize, FirstLocalShadowView + MaxShadowedLights> CullPlanes{};
 		};
 
 		// What the passes record for the frame being recorded; valid only during Record.
@@ -304,6 +305,7 @@ namespace Raven
 		void BuildGraph(const VulkanSwapchain& swapchain);
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
+		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordSky(const VulkanRenderGraph::PassContext& context) const;
 		void RecordScene(const VulkanRenderGraph::PassContext& context) const;
 		void RecordTemporal(const VulkanRenderGraph::PassContext& context) const;
@@ -335,6 +337,9 @@ namespace Raven
 		VulkanDepthRange& m_DepthRange;
 		VulkanEnvironment& m_Environment;
 		VulkanExposure& m_Exposure;
+		VulkanLights& m_Lights;
+		// The local lights each slot's frame lists.
+		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;
 		std::shared_ptr<const VulkanFullscreenPipeline> m_Sky;
 		std::optional<VulkanDepthRange::Range> m_DrawnDepth;
@@ -362,6 +367,8 @@ namespace Raven
 		std::uint64_t m_ResolvedFrames = 0;
 		// Four shadow cascades in the quarters of one depth image (docs/VisualQualityDesign.md, T8).
 		VulkanRenderGraph::ImageId m_ShadowAtlas = 0;
+		// The local lights' shadow tiles (V6b).
+		VulkanRenderGraph::ImageId m_LocalShadowAtlas = 0;
 		std::uint32_t m_ShadowResolution = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};

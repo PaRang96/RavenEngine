@@ -42,7 +42,7 @@ namespace Raven
 		SpriteVertex, SpriteFragment, Scatter, Cull, DebugLineVertex, DebugLineFragment, OverlayVertex,
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,
-		ExposureHistogram, Count
+		ExposureHistogram, LightClusters, Count
 	};
 
 	// The SPIR-V of every program, loaded from the build and replaced by watched compiles.

@@ -6,6 +6,7 @@
 #include "Raven/Core/SimulationRandom.hpp"
 #include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
+#include "Raven/Renderer/SceneLighting.hpp"
 #include "Raven/Scene/SceneCommands.hpp"
 #include "Raven/Scene/SceneProject.hpp"
 #include "Raven/Scene/SceneSession.hpp"
@@ -144,6 +145,8 @@ namespace Raven
 		std::string m_CameraProblem;
 		// The last reported lighting problem.
 		std::string m_LightingProblem;
+		// This frame's local lights, gathered from the scene (docs/VisualQualityDesign.md, V6).
+		std::vector<LocalLight> m_LocalLights;
 		bool m_Playing = true;
 		double m_TracePhase = 0.0;
 		UserDataStore* m_UserData = nullptr;

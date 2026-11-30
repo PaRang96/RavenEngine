@@ -80,6 +80,34 @@ namespace Raven
 		const Vec3 toward{ -direction.X, -direction.Y, -direction.Z };
 		queue.SunIlluminance = lighting.SunIlluminance;
 		queue.Look = lighting.Look;
+		queue.LocalLights = lighting.LocalLights;
+		// The local lights' grid (V6): depth slices spread geometrically from the camera's near plane to its far one,
+		// tiles of a sixteenth of the width and a ninth of the height.
+		{
+			const bool perspective = projection(3, 2) != 0.0f;
+			float nearPlane = 0.1f;
+			float farPlane = 100.0f;
+			if (perspective)
+			{
+				nearPlane = projection(2, 3) / (1.0f + projection(2, 2));
+				farPlane = projection(2, 3) / projection(2, 2);
+			}
+			else if (projection(2, 2) != 0.0f)
+			{
+				farPlane = projection(2, 3) / projection(2, 2);
+				nearPlane = farPlane - 1.0f / projection(2, 2);
+			}
+			nearPlane = std::max(nearPlane, 0.01f);
+			farPlane = std::max(farPlane, nearPlane * 2.0f);
+			const float scale = static_cast<float>(ClusterSlices) / std::log2(farPlane / nearPlane);
+			const auto width = std::max(temporal.Width, 1u);
+			const auto height = std::max(temporal.Height, 1u);
+			frame.Clusters = { scale, -std::log2(nearPlane) * scale,
+				static_cast<float>((width + ClusterTilesX - 1) / ClusterTilesX),
+				static_cast<float>((height + ClusterTilesY - 1) / ClusterTilesY) };
+			frame.ClusterProjection = { projection(0, 0), projection(1, 1), nearPlane, farPlane };
+			frame.LocalLights = { 0.0f, std::bit_cast<float>(perspective ? 1u : 0u), 0.0f, 0.0f };
+		}
 		queue.Environment.reset();
 		if (!lighting.UsesSkyImage || lighting.Sky)
 		{

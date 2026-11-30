@@ -18,7 +18,9 @@ namespace Raven
 			offsetof(FrameUniformData, ShadowBlendStarts), offsetof(FrameUniformData, ShadowTexels),
 			offsetof(FrameUniformData, Shadow), offsetof(FrameUniformData, Debug),
 			offsetof(FrameUniformData, PreviousViewProjection), offsetof(FrameUniformData, Jitter),
-			offsetof(FrameUniformData, Environment) };
+			offsetof(FrameUniformData, Environment), offsetof(FrameUniformData, Clusters),
+			offsetof(FrameUniformData, ClusterProjection), offsetof(FrameUniformData, LocalLights),
+			offsetof(FrameUniformData, LocalShadows) };
 	}
 
 	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):
@@ -41,6 +43,9 @@ namespace Raven
 		result.Inputs = { { 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 2 }, { 4, 4 } };
 		result.Outputs = LitStageVariables();
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
+		// Raven/Material.hlsli declares the local lights in every lit program; the frame set binds them to all stages.
+		for (auto& buffer : LocalLightBuffers(1))
+			result.Buffers.push_back(std::move(buffer));
 		// The vertex stage sees the objects, visible slots and materials of the scene set, and a material's
 		// vertex offset may read its values (B0 contract 2).
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
@@ -54,8 +59,20 @@ namespace Raven
 		return result;
 	}
 
+	// The local lights, their clusters and their shadow matrices at the frame set's bindings 1 to 4
+	// (docs/VisualQualityDesign.md, V6).
+	std::vector<ShaderBufferLayout> LocalLightBuffers(std::uint32_t set)
+	{
+		return { { set, 1, sizeof(GpuLocalLight), { offsetof(GpuLocalLight, PositionRange), offsetof(GpuLocalLight, Color),
+				offsetof(GpuLocalLight, Forward), offsetof(GpuLocalLight, Right), offsetof(GpuLocalLight, Cone) } },
+			{ set, 2, 2 * sizeof(std::uint32_t), {} },
+			{ set, 3, sizeof(std::uint32_t), {} },
+			// The shadow tiles' matrices (V6b): four float4 columns each.
+			{ set, 4, sizeof(Mat4), { 0 } } };
+	}
+
 	// Lit fragment shaders (Raven/Material.hlsli): any subset of the inputs, the bindless textures,
-	// the sampler set, the frame uniform, and the materials with their values.
+	// the sampler set, the frame uniform with the local lights, and the materials with their values.
 	ShaderInterface LitFragmentInterface()
 	{
 		ShaderInterface result;
@@ -64,6 +81,8 @@ namespace Raven
 		// The color and the motion (docs/VisualQualityDesign.md, V-C).
 		result.Outputs = { { 0, 4 }, { 1, 2 } };
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
+		for (auto& buffer : LocalLightBuffers(1))
+			result.Buffers.push_back(std::move(buffer));
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
 			if (buffer.Binding == RavenSceneMaterialsBinding || buffer.Binding == RavenSceneMaterialValuesBinding)
 				result.Buffers.push_back(std::move(buffer));

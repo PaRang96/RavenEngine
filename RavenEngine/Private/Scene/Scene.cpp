@@ -2,6 +2,7 @@
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
+#include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
@@ -41,7 +42,8 @@ namespace Raven
 			const bool registered = registry.Register<ECS::TransformComponent>() &&
 				registry.Register<ECS::WorldTransformComponent>() && registry.Register<ECS::ParentComponent>() &&
 				registry.Register<ECS::CameraComponent>() && registry.Register<ECS::ActiveCameraComponent>() &&
-				registry.Register<ECS::LightingComponent>() && registry.Register<ECS::MaterialComponent>() &&
+				registry.Register<ECS::LightingComponent>() && registry.Register<ECS::LocalLightComponent>() &&
+				registry.Register<ECS::MaterialComponent>() &&
 				registry.Register<ECS::SpriteComponent>() && registry.Register<ECS::StaticMeshComponent>() &&
 				registry.Register<ECS::InterpolateComponent>() && registry.Register<ECS::PresentationComponent>() &&
 				registry.Register<ECS::ColliderComponent>() &&

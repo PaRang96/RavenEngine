@@ -61,12 +61,13 @@ namespace Samples
 	}
 
 	void SampleSceneBuilder::Mesh(const std::string& name, AssetId mesh, const ECS::TransformComponent& transform,
-		Vec4 tint, const ECS::MaterialComponent& material)
+		Vec4 tint, const ECS::MaterialComponent& material, ECS::MeshShadows shadows)
 	{
 		const auto entity = Create(name);
 		ECS::StaticMeshComponent component;
 		component.Mesh.Id = mesh;
 		component.Tint = tint;
+		component.Shadows = shadows;
 		m_Registry.Add(entity, transform);
 		m_Registry.Add(entity, component);
 		m_Registry.Add(entity, material);
@@ -129,6 +130,14 @@ namespace Samples
 	void SampleSceneBuilder::Lighting(const std::string& name, const ECS::LightingComponent& lighting)
 	{
 		m_Registry.Add(Create(name), lighting);
+	}
+
+	void SampleSceneBuilder::Light(const std::string& name, const ECS::TransformComponent& transform,
+		const ECS::LocalLightComponent& light)
+	{
+		const auto entity = Create(name);
+		m_Registry.Add(entity, transform);
+		m_Registry.Add(entity, light);
 	}
 
 	void SampleSceneBuilder::ControlledMesh(const std::string& name)
