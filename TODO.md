@@ -217,4 +217,20 @@ Order and decisions per step: [DataModelDesign.md](docs/DataModelDesign.md#step-
 - [x] M6-8: field migration with the migration case in `RegistryTests`.
 - [x] M6A exit check against the checklist, in the [exit record](docs/DataModelDesign.md#m6a-exit-record-2026-11-24). The owner accepted item 3 (spawn plus despawn: 1.6–2.0 ms at 100k) and item 4 (0.3–0.5 ms steady-state cost within budget, followed up in M6-9). Item 5 measured: the 100k load is 0.66 s, against 1.67 s for the pre-M6 reader.
 
-M7 (quality and release) is tracked in [ROADMAP.md](ROADMAP.md#m7--quality-and-release). Move its tasks here when work starts.
+## M7 — Quality and release (current)
+
+Design and step order: [ReleaseDesign.md](docs/ReleaseDesign.md) (accepted 2026-11-30). Windows exits here; macOS and Linux follow in M4 (planning decisions 9 and 21).
+
+- [x] Owner decisions O1–O4 in the note, one at a time. *Done 2026-11-28: O1 built directly with one joint review; O2 crash reports stay on the player's machine; O3 no signing now, a signing step for game developers; O4 a fresh local account on the laptop plus a package dependency check.*
+- [x] R1: logging and player diagnostics. *Done 2026-11-28: `LogSession` with a logger thread and log files in the user-data folder ([record](docs/ReleaseDesign.md#r1--logging-and-player-diagnostics-2026-11-28)).*
+- [x] R2: crash handler and kept symbols. *Done 2026-11-28: the Diagnostics platform area, minidumps with the log in `Crashes/<time>/`, Release PDBs; eight crash kinds checked with the Windows debugger engine ([record](docs/ReleaseDesign.md#r2--crash-handler-2026-11-28)).*
+- [x] R3: assertions and the debugger workflow. *Done 2026-11-28: `RAVEN_ASSERT` and the Edit and Continue notes; the breakpoint across a reload is a hand check at the joint review ([record](docs/ReleaseDesign.md#r3--assertions-and-the-debugger-workflow-2026-11-28)).*
+- [x] R4: sanitizers and analysis. *Done 2026-11-28: `x64-asan` (CPU tests pass, non-blocking CI job) and `x64-analyze` (12 findings, none a defect) ([record](docs/ReleaseDesign.md#r4--sanitizers-and-analysis-2026-11-28)).*
+- [x] R5: cooked content. *Dropped by the owner on 2026-11-28 (O5) after measuring 0.45 ms of import time for both games' content; built on its trigger ([ROADMAP](ROADMAP.md#m7--quality-and-release)).*
+- [x] R6: packaging any game. *Done 2026-11-28: profiles name their game and title, symbols beside the package, the DLL dependency check, the signing step and the application-folder DLL search ([record](docs/ReleaseDesign.md#r6--packaging-any-game-2026-11-28)).*
+- [x] R7: documentation. *Done 2026-11-28: README rewritten, `docs/GettingStarted.md` added, `PlayerBuild.md` rewritten ([record](docs/ReleaseDesign.md#r7--documentation-2026-11-28)).*
+- [x] R8: exit check. *Done 2026-11-28: walk-through, packaged crash, captures, live checks and 50k benchmark done ([record](docs/ReleaseDesign.md#r8--exit-check-2026-11-28)); the two defects older than M7 that it found are fixed (owner, 2026-11-28); left: the Visual Studio breakpoint hand check at the joint review. The clean-machine run was skipped by the owner and stays open below.*
+- [ ] The clean-machine run in a fresh local Windows account (owner decision O4). *Skipped for now by the owner on 2026-11-28.*
+- [x] Joint review of M7. *Done 2026-11-30: accepted as built, with four review changes: C8 a profile option to bundle the Visual C++ runtime, C9 a profile's player data folder, C3 an "Open the folder" choice in the crash message, and C6 the sanitizer job made blocking later; plus a fix for paths turned into text in the system code page, found by the C9 check ([record](docs/ReleaseDesign.md#joint-review-changes-2026-11-30)).*
+- [ ] The Visual Studio breakpoint hand check across a reload (R3). *Skipped by the owner on 2026-11-30 (away from the laptop); steps in [section 6](docs/ReleaseDesign.md#6-joint-review-guide-2026-11-28).*
+- [ ] Make the `x64-asan` CI job blocking once it has passed ten runs on GitHub (owner decision C6, 2026-11-30): drop its `continue-on-error` in `.github/workflows/windows.yml`.

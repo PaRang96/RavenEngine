@@ -247,12 +247,16 @@ Design: [GameServicesDesign.md](docs/GameServicesDesign.md), decided 2026-11-24 
 
 **Exit:** the M6 exit above, checked through the [M6C exit checklist](docs/GameServicesDesign.md#m6c-exit-checklist).
 
-### M7 — Quality and release
+### M7 — Quality and release · *accepted on Windows 2026-11-30*
 
-- [ ] Static analysis and sanitizer configurations where toolchains support them. Add crash diagnostics.
-- [ ] Verify the assertion path and the debugger breakpoint workflow. Document Edit and Continue versus runtime reload.
-- [ ] Refresh the README with tested tool versions, architecture, module contracts and asset workflow.
-- [ ] Package the host, game modules, shaders, assets and licenses per platform. Verify a clean-machine run.
+Design, decisions O1–O5 and the record: [ReleaseDesign.md](docs/ReleaseDesign.md). Windows exits here; the macOS and Linux parts follow in M4 (planning decisions 9 and 21).
+
+
+- [x] Static analysis and sanitizer configurations where toolchains support them. Add crash diagnostics. *Windows, 2026-11-28: `x64-asan` and `x64-analyze`, log files, crash dumps with the log and kept symbols (R1, R2, R4). Linux sanitizers come with M4.*
+- [ ] Verify the assertion path and the debugger breakpoint workflow. Document Edit and Continue versus runtime reload. *`RAVEN_ASSERT` checked and the notes written (R3); the breakpoint across a reload is a hand check, skipped by the owner at the joint review on 2026-11-30 and still open.*
+- [x] Refresh the README with tested tool versions, architecture, module contracts and asset workflow. *2026-11-28, with `docs/GettingStarted.md` (R7).*
+- [ ] Package the host, game modules, shaders, assets and licenses per platform. Verify a clean-machine run. *Windows packaging done 2026-11-28 (R6): any game, symbols kept, a dependency check, a signing step. The clean-machine run was skipped for now by the owner.*
+- Not in M7 (owner, 2026-11-28, [O5](docs/ReleaseDesign.md#3-decisions)): cooked content. Packages ship source FBX and PNG files, whose import took 0.45 ms for both games. **Trigger:** a game whose import time shows in loading, or the first block-compressed texture format, which needs an offline step anyway.
 
 **Exit:** another developer can clone, build, run, modify and package a game on any supported platform from the documentation alone.
 

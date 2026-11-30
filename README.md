@@ -1,97 +1,64 @@
 # RavenEngine
 
-RavenEngine is a work-in-progress C++23 game engine targeting 2D and 3D games, Vulkan rendering, ECS, native platform backends, and hot reload. The current Windows build contains `RavenCore.dll` and a `RavenEngine.exe` sample with native input, perspective/orthographic cameras, reusable meshes, depth-tested colored geometry, opaque/transparent textured quads, frustum culling, compatible draw batching, and ID-based texture reuse.
+RavenEngine is a C++23 game engine on Vulkan, built for fast iteration: game code, shaders and content reload while the game runs and keep the world's state. Its parts are a data-oriented ECS, a GPU-driven renderer that draws 50,000 moving objects at 165 frames a second on the minimum-spec laptop, Jolt physics, an engine-owned UI and text stack for every script, an audio mixer, and players packaged with crash reports. 3D is the target.
 
-Launch either Windows development build with no arguments to play Perspective in free-fly mode with live reload for gameplay code, scenes, project metadata, PNGs, FBX meshes, and the lit fragment shader. Press F4 three times for Puzzle or four times for Collection. F3 restarts the active level. Use `--no-watch` to play the same ECS game from staged content with watching and automatic builds disabled. See the [default Windows workflow](docs/DevelopmentReload.md) and [3D gameplay and authoring guide](docs/InteractionGame.md).
+**Start here:** [docs/GettingStarted.md](docs/GettingStarted.md) goes from a fresh clone to a running, changed and packaged game.
 
-Track the remaining work and its completion criteria in the [RavenEngine roadmap](ROADMAP.md) and [TODO list](TODO.md).
+## State
 
-On Windows, a host-owned GameInstance retains its Registry and copied component values while a separate game DLL is replaced. Source watching and background game builds preserve the active code on build or compatibility failure. The Arena sample game (`--game Arena`) shows the game services: input mapping, Jolt physics, character movers, UI, audio and the profile store. 3D is the only target: the 2D Courtyard sample was removed on 2026-11-26 ([planning decision 18](ROADMAP.md#planning-decisions-2026-11-24)).
+Windows x64 is the head platform and runs everything below. macOS and Linux follow through the platform interfaces and do not run games yet ([PlatformHandoff.md](docs/PlatformHandoff.md)). Milestones, exit criteria and decisions are in [ROADMAP.md](ROADMAP.md); active tasks in [TODO.md](TODO.md); past evidence in [MilestoneHistory.md](docs/MilestoneHistory.md).
 
-ECS and hot reload are joint goals. Perspective and Orthographic use ECS cameras and shared renderer resources. The Windows game DLL updates the Orthographic sprite's Transform directly and supports an opt-in Perspective free-fly camera. Both samples use host-owned Scene/SceneSession services with a file-backed project catalog, data-driven F4 order, shared asset leases and safe resource retirement. The 3D codec also supports hierarchy, full world transforms and atomic authored save/load; F4 twice opens the shared-asset Assemblies demo. See [the live scene workflow](docs/SceneWorkflow.md) and [TODO.md](TODO.md).
+Tested with Visual Studio 2026 (MSVC 14.51) on the test laptop and Visual Studio 2022 on CI, CMake 3.28 to 4.3.1, Ninja, Vulkan SDK 1.4.309 and 1.4.357, and Python 3.10. The test laptop (i7-12700H, RTX 3070 Ti Laptop GPU) is the minimum spec: every performance target is met there.
 
-All components derive from the abstract `ECS::Component` parent, which supplies virtual destruction, type/size access and synchronous data copying. Registry add/read/write/remove operations accept `Component&` references and retain only copied values, never the object or its virtual-table pointer. Inside each derived type, `RAVEN_COMPONENT(FullyQualifiedType, Field1, Field2, ...);` generates its name and declares its retained fields; omit the fields for a tag component. Scalars, approved engine values/IDs and arrays of approved values are supported. Custom value structs require an explicit ComponentValue declaration; borrowed views and owning types are rejected. The parent contains no rendering or gameplay data. Reusable components have separate headers under `Public/Raven/Components/`, with MeshHandle declared separately from Vulkan draw submissions. Both samples clean up their own entities. See [EngineModules.md](docs/EngineModules.md) for the architecture assessment and remaining limits.
+## Build and run
 
-## Source layout
-
-```text
-RavenEngine/
-  Public/Raven/       Engine headers shared with clients
-    Assets/           Asset IDs/references, catalog/cache contracts, and owned CPU images
-    Core/             Application, retained GameInstance, GameModule, and utilities
-    Components/       Reusable Transform, StaticMesh, Sprite and Camera components
-    ECS/              Abstract Component parent, field copying, Entity and Registry
-    Math/             Shared transform math
-    Platform/         Window and input contracts
-    Renderer/         Camera, vertices, draw data, and renderer interface
-    Scene/            Host-owned scenes, project metadata and live sessions
-  Private/            Engine implementation and internal headers
-    Assets/           Asset catalog/cache implementations and private image decoder
-    Core/             Application loop, utilities, logging implementation, and frame clock
-    ECS/              Registry identity, entity slots, generations, and lifecycle
-    Game/             Reloadable game logic and shared sample component definitions
-    Platform/         Native backend implementations
-    Renderer/         Vulkan resource owners and HLSL shaders
-    Samples/          Sample entry point, scene codecs, rules and camera controls
-    Scene/            Scene/project/session ownership and publication
-  CMakeLists.txt      Engine/sample targets, include visibility and build helper ordering
-cmake/               Automatic source discovery, shared defaults, content and game builds
-ThirdParty/stb/       Pinned image decoder, license, and upstream provenance
-Content/Textures/    Original PNG patterns used by the sample
-```
-
-Clients include headers such as `Raven/Core/Application.hpp` through the `RavenCore` target. Only `Public` is shared as an engine include directory. `VulkanContext` stores its implementation privately, and meshes are borrowed through an opaque reference; public renderer headers do not include internal Vulkan owners. See [EngineModules.md](docs/EngineModules.md) for exports and ownership.
-
-Windows input uses shared state rules and a pending/published buffer owned by each window. The Win32 event pump owns the thread message queue, while key translation and native mouse capture stay in the Windows backend. See [InputProcessing.md](docs/InputProcessing.md) for ownership and snapshot timing.
-
-Developer utilities include `Paths::GetContentPath()`, `GetShaderPath()`, executable paths, and binary/text file readers. Validated shaders are staged in `Content/Shaders` beside the executable; copying the executable, DLL, and `Content` together preserves shader lookup from any working directory. See [RuntimeUtilities.md](docs/RuntimeUtilities.md) for usage and application content-root configuration.
-
-`VulkanContext::CreateManagedTexture()` uploads RGBA8 textures in Linear or SRGB mode behind a releasable handle; `AssetStore` leases are the way game content reaches it. Texture descriptors and native image/view/sampler ownership stay private. See [TextureResources.md](docs/TextureResources.md) for the contract and GPU validation.
-
-Sprites (`SpriteComponent`) are render-world objects: opaque and cut-out sprites are culled on the GPU like meshes, and straight-alpha sprites are drawn back to front by explicit layer/order and camera depth in one instanced draw ([RenderingContentDesign.md](docs/RenderingContentDesign.md#b5--sprites-on-the-gpu-path-2026-11-27)). The sample shows overlapping transparent quads; `F1` or physical `O` toggles explicit ordering, arrows orbit, wheel zooms, Home/R resets, and Space pauses animation.
-
-Run with `--game Arena` for the M6C sample game: steer the craft with WASD or the arrows, jump with Space, turn the camera with Q/E and pause with Esc. Collect the cyan energy cells and avoid the red drones; the best score is kept in `out/User/Arena`. Ctrl+F5 and Ctrl+F9 quick-save and quick-load the world.
-
-`Images::Load()` decodes PNG/JPEG files into owned RGBA8 CPU pixels for texture creation. The pinned decoder is compiled privately into RavenCore; builds need no manual image-library download or additional decoder DLL. Its license is staged in `Licenses` beside the executable. The sample loads two catalog PNGs and displays them alongside the imported Blender cube, sphere, and ground slab. See [ImageLoading.md](docs/ImageLoading.md) for usage, format/size limits, and validation.
-
-Each game root's content gives every asset a stable UUID: imported files in a `.ravenasset` sidecar, scenes and sound events in their header; `Games/<Name>/Content/Project.ravenproject` holds the project settings and scene order. Scenes use one generic, self-describing format that `RavenSceneTool dump` and `apply` turn into text and back. AssetStore shares resources through host-owned leases; managed runtime handles reject stale generations and retire unused GPU resources after frame completion. The default development launch reloads source scenes and project metadata automatically. Legacy AssetResources/CreateTexture references keep their context-lifetime contract. See [SceneWorkflow.md](docs/SceneWorkflow.md) for adding content without C++ edits, complete launch commands, ownership and recovery, and [AssetSystem.md](docs/AssetSystem.md) for asset details.
-
-On Windows, the default development launch watches every engine shader stage and include. See the [Windows 3D workflow](docs/DevelopmentReload.md).
-
-In Perspective, press G to swap the cube and sphere mesh sources (F6 is the developer preview key). The development launch watches the game's source content root, independent of the launch directory. See [live Perspective mesh reload](docs/AssetSystem.md#live-perspective-mesh-reload).
-
-## Build on Windows
-
-Use MSVC with C++23 support (Visual Studio 2022 17.13 or newer). Configure and build through VS Code CMake Tools or a Visual Studio developer shell targeting x64:
+From a Visual Studio x64 developer prompt:
 
 ```powershell
 cmake --preset x64-debug
 cmake --build out/build/x64-debug
-.\out\build\x64-debug\RavenEngine\RavenEngine.exe
-.\out\build\x64-debug\RavenEngine\RavenEngine.exe --orbit
+ctest --preset x64-debug
 .\out\build\x64-debug\RavenEngine\RavenEngine.exe --game Arena
-.\out\build\x64-debug\RavenEngine\RavenEngine.exe --no-watch
 ```
 
-Run the tracked tests with `ctest --preset x64-debug`, or `ctest --preset x64-debug -LE gpu` to skip tests that need a Vulkan device. Tests enroll automatically from `Tests/**/<Name>Tests.cpp`; see [Tests/CMakeLists.txt](Tests/CMakeLists.txt). Run `out\build\x64-release\RavenEngine\EcsBenchmark.exe` for the ECS baseline recorded in [ECSDesign.md](docs/ECSDesign.md#performance-budgets). CI builds both x64 presets and runs the CPU tests on every push and pull request ([workflow](.github/workflows/windows.yml)).
+`RavenEngine.exe` runs one game root, Samples by default, with live reload; `--no-watch` runs built content. `x64-release` builds optimized. `x64-asan` (AddressSanitizer on the CPU tests) and `x64-analyze` (MSVC code analysis) are checking builds ([ReleaseDesign.md](docs/ReleaseDesign.md), R4). CI builds Debug, Release and the sanitizer build and runs the CPU tests on every push ([workflow](.github/workflows/windows.yml)); a Linux job compiles the shared code.
 
-Run the [Windows 3D smoke check](docs/InteractionGame.md#repeatable-windows-3d-smoke) with `pwsh -File scripts/Test-Windows3D.ps1 -Preset x64-debug` or `-Preset x64-release` after configuring that preset.
-Add `-DefaultLaunch` to exercise the stock executable with live source edits in an isolated source copy. The Release run also measures frame times. See the [validation commands](docs/DevelopmentReload.md#validation).
+Package a game for players with `python scripts/BuildPlayer.py --preset x64-release --profile arena` ([PlayerBuild.md](docs/PlayerBuild.md)).
 
-Build the [Windows x64 player folder](docs/PlayerBuild.md) with `python scripts/BuildPlayer.py --preset x64-release --profile public-preview`. Edit a build profile to control which levels go into the folder.
+## Layout
 
-Profile the development-only [Windows 3D benchmark](docs/Benchmark3D.md) with `python scripts/Benchmark-Windows3D.py measure current`.
+```text
+RavenEngine/
+  Public/Raven/     The engine's public headers: everything a game may include
+  Private/          Implementation: Core (application, frame pipeline, reload, jobs, logging), ECS,
+                    Scene, Assets, Renderer (Vulkan), Physics (Jolt), Audio, Text, UI, Tools, Host
+  Private/Platform/ Native backends per OS (Windows, Mac, Linux, Posix, Fallback)
+Games/<Name>/       A game root: Source (its module), Content (scenes and assets), Tools, CMakeLists.txt
+  Samples/          3D sample scenes and stress scenes
+  Arena/            The sample game, which is also the determinism and measurement harness
+ThirdParty/         Vendored libraries, byte-identical upstream copies, never edited
+cmake/              Build settings, source discovery, game builds, one settings file per library
+Tests/              Tracked tests (CTest) and benchmarks
+BuildProfiles/      Player package profiles
+docs/               Design notes and subsystem documents
+```
 
-Game code lives in its game root, outside the engine (`Games/Samples/Source`, `Games/Arena/Source`). In the default development launch, edit a game source or component header: the module rebuilds in the background and reloads, and component values migrate by field name. F5 explicitly reloads the built module. Build it while running with `cmake -P out/build/x64-debug/RavenEngine/GameBuild/<Name>/BuildGame.cmake`; a full engine build can try to overwrite loaded engine files. In the Samples game, use WASD and Q/E to move, right-drag to look, the wheel for FOV, and left-click to pick. Edit `FreeFlySpeed` to test camera movement reload.
+Source files enroll by folder; there are no per-file lists. Third-party code is never edited: each library's settings live in its `cmake/Raven<Lib>.cmake`, an update script replaces it, and CI checks every vendored file against its manifest.
 
-This is a trusted local development workflow for Windows/MSVC/single-config Ninja. Engine public-header or build-contract changes are rejected until the host is rebuilt and restarted. Module-owned persistent objects and untrusted plugins are outside this example. Game-only builds reuse the compiler/SDK environment captured during host configuration; runtime watching does not require a developer shell. See [EngineModules.md](docs/EngineModules.md) for ownership, compatibility, build logs and validation limits.
+## How it fits together
 
-## Coding rules
+- **Host and games.** One generic host runs a game root. A game is a DLL that registers its systems and components; the host owns the world, so a rebuilt DLL swaps in and keeps every component value ([EngineModules.md](docs/EngineModules.md), [DataModelDesign.md](docs/DataModelDesign.md)).
+- **The contract.** A game sees only `RavenEngine/Public`. A change there, or to the build files, changes the contract hash; the running host refuses such a module and asks for a rebuild and restart, so it never runs code built against other headers.
+- **ECS.** Components are plain, trivially copyable values in sparse-set pools, declared with `RAVEN_COMPONENT` and its field list. Systems run per fixed step or per frame and borrow views only during one update. Structural changes go through Commands applied at phase ends ([ECSDesign.md](docs/ECSDesign.md)).
+- **Content.** Every asset has a stable UUID: imported files (PNG, FBX, audio) in a `.ravenasset` sidecar, Raven's own formats (scenes, materials, sound events) in their header. Scenes are a generic, self-describing format that loads by field name across component changes; `RavenSceneTool dump` and `apply` turn them into text and back ([SceneWorkflow.md](docs/SceneWorkflow.md), [AssetSystem.md](docs/AssetSystem.md)).
+- **Rendering.** Vulkan 1.2 with dynamic rendering. A host-owned render world, synced from change ticks, feeds GPU culling and indirect draws, with bindless materials and per-material shaders ([RendererDesign.md](docs/RendererDesign.md), [GpuDrivenDesign.md](docs/GpuDrivenDesign.md), [RenderingContentDesign.md](docs/RenderingContentDesign.md)).
+- **Services.** Input mapping with rebinding, fixed-step simulation with determinism level 1, Jolt physics and character movers, the audio mixer, text and UI, user data and profiles, and a shared job system ([GameServicesDesign.md](docs/GameServicesDesign.md), [JobSystemDesign.md](docs/JobSystemDesign.md)).
+- **Diagnostics.** Each run writes a log; a crash writes a minidump with the log to the user-data folder, and players are told where it is ([ReleaseDesign.md](docs/ReleaseDesign.md)).
 
-Every change follows [docs/CodingRules.md](docs/CodingRules.md), eleven rules adopted by the owner on 2026-11-27.
+## Contributing
 
-## macOS/Linux contributor work
+Every change follows [docs/CodingRules.md](docs/CodingRules.md). Platform contributors start from the [port contract](docs/PlatformHandoff.md#port-contract-2026-11-27) and the [macOS build guide](docs/MacOSBuild.md). Keep tracked tests minimal: add one to guard behavior that an upcoming change rewrites.
 
-See the [platform contributor handoff](docs/PlatformHandoff.md) for work order and verification criteria against the current Windows implementation. The [macOS build guide](docs/MacOSBuild.md) documents dependencies and commands. Cocoa framebuffer support, executable paths, and keyboard/mouse input are implemented; earlier Debug checks confirmed rendering and Space/scroll/R controls. The Linux X11/XCB backend and Debug/Release presets are also merged. The current asset system's `Platform::FillRandomBytes` is implemented only on Windows, so macOS/Linux contributors must add that hook and its CMake connection before verifying current Debug/Release builds and both samples. Platform work can proceed alongside Windows ECS development. Mark support complete only after verifying native execution of the current code on each OS.
+## Licenses
 
-Windows Debug/Release builds and focused ECS/reload validation are recorded in [EngineModules.md](docs/EngineModules.md) and the milestone design notes. Historical logs and result summaries under ignored `out/validation/` are local evidence, not a regression suite available from a clean checkout. Temporary source snapshots, probe projects and generated validation builds are removed after use. Earlier renderer evidence remains in the subsystem documents.
+Players ship every vendored library's license and the fonts' OFL files in `Licenses/`. The libraries and their versions are listed in each `ThirdParty/<Library>/README.md`.

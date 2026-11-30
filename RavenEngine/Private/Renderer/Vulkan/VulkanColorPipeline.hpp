@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 
 #include <cstdint>
@@ -17,10 +18,12 @@ namespace Raven
 
 		// Set 0 is the bindless texture array (G4), set 1 the frame uniform (R4) and set 2 the GPU
 		// scene (G5). Vertices come from the shared pool; objects come from the scene set.
+		// vertexInputs are the ColorVertex attributes the vertex program reads, from its fixed
+		// interface (LitShaderInterfaces.hpp); only those are declared, so none goes unconsumed.
 		VulkanColorPipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat depthFormat,
 			VkDescriptorSetLayout textureLayout, VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout,
 			std::span<const std::uint32_t> vertexWords, std::span<const std::uint32_t> fragmentWords,
-			Mode mode = Mode::Fill, bool cutout = false);
+			std::span<const ShaderStageVariable> vertexInputs, Mode mode = Mode::Fill, bool cutout = false);
 		~VulkanColorPipeline();
 
 		VkPipeline Get() const { return m_Pipeline; }

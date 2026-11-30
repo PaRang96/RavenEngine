@@ -18,10 +18,13 @@ jobs:
     name: ${{ matrix.preset }}
     runs-on: windows-2025
     timeout-minutes: 30
+    # x64-asan runs the CPU tests with AddressSanitizer (docs/ReleaseDesign.md, R4). It reports
+    # without blocking: a finding is fixed or recorded, never a reason to hold a push.
+    continue-on-error: ${{ matrix.preset == 'x64-asan' }}
     strategy:
       fail-fast: false
       matrix:
-        preset: [x64-debug, x64-release]
+        preset: [x64-debug, x64-release, x64-asan]
 
     steps:
       - uses: actions/checkout@v4

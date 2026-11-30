@@ -370,21 +370,6 @@ namespace Raven
 			return result;
 		}
 
-		// What Sprite.vert.hlsl writes and Sprite.frag.hlsl reads: UV, tint and the texture's element.
-		std::vector<ShaderStageVariable> SpriteStageVariables()
-		{
-			return { { 0, 2 }, { 1, 4 }, { 2, 1, true } };
-		}
-
-		// Sprites (B0 contract 4): the lit vertex stage's resources, the quad's position, color and UV.
-		ShaderInterface SpriteVertexInterface()
-		{
-			auto result = LitVertexInterface();
-			result.Inputs = { { 0, 3 }, { 1, 3 }, { 3, 2 } };
-			result.Outputs = SpriteStageVariables();
-			return result;
-		}
-
 		ShaderInterface SpriteFragmentInterface()
 		{
 			ShaderInterface result;

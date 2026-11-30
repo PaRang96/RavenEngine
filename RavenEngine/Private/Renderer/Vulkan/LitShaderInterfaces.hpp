@@ -14,4 +14,8 @@ namespace Raven
 	std::vector<ShaderStageVariable> LitStageVariables();
 	ShaderInterface LitVertexInterface();
 	ShaderInterface LitFragmentInterface();
+	// Sprites (B0 contract 4) share the lit vertex stage's resources and vertex layout but read only
+	// the quad's position, color and UV; their pipelines declare exactly these inputs.
+	std::vector<ShaderStageVariable> SpriteStageVariables();
+	ShaderInterface SpriteVertexInterface();
 }

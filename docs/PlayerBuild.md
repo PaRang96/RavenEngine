@@ -1,25 +1,84 @@
 # Build a RavenEngine player folder
 
-From a Visual Studio x64 developer shell with Python 3, CMake, Ninja, and the Vulkan SDK available, run:
+A player folder is what a game ships: the game's executable, `RavenCore.dll`, the game module, its staged content, the licenses and a player `README.txt`. From a Visual Studio x64 developer prompt with Python 3, CMake, Ninja and the Vulkan SDK available:
 
 ```powershell
-python scripts/BuildPlayer.py --preset x64-release --profile public-preview
+python scripts/BuildPlayer.py --preset x64-release --profile arena
 ```
 
-The command builds and publishes `out/player/windows-x64/public-preview/`. Copy the entire folder and open `RavenEngine.exe`. The executable opens Puzzle with staged content and development watching disabled. Once a goal is completed, Enter continues to the next level (Collection); R restarts the active level. Both are the game's own scene requests (`GameServices::RequestNextScene` and `RequestRestart`). F3 and F4 are developer keys and do nothing in a player. The folder's `README.txt` lists native runtime prerequisites. The game DLL loads in place, so the folder may be read-only; player data goes to the OS per-user folder (review amendment, 2026-11-26, AA2-HR-05).
+The command builds the Release preset, then publishes two folders:
 
-## Select levels and assets
+- `out/player/windows-x64/arena/`, the package. Copy the whole folder and start `Arena.exe`. The first scene of the profile opens. The game module loads in place, with no copy and no file watching, so the folder may be read-only. Settings, saves, logs and crash reports go to the profile's data folder under `%LOCALAPPDATA%`, `RavenEngine\<game>` unless the profile names one (review amendment AA2-HR-05; docs/ReleaseDesign.md, R1, R2 and C9). Developer keys (F3 to F10, Ctrl+F5, Ctrl+F9) do nothing in a player, and its log omits their list.
+- `out/player/windows-x64/arena.symbols/`, the PDB files of the host, `RavenCore` and the game module, for exactly these binaries. They never go into the package. Keep them with the build: they turn a player's crash dump into call stacks with source lines.
 
-Build profiles live under `BuildProfiles/`. The `scenes` array contains an ordered list of UUIDs from the default game root's `Games/<Name>/Content/Project.ravenproject` (`RAVEN_DEFAULT_GAME`, Samples). Its first scene is the startup level. The packager reads each selected binary Perspective scene and includes its meshes, material textures, and completion audio. The sample's startup textures are included automatically. Put UUIDs for other textures, meshes, or audio that the game loads outside the scene document in the optional `assets` array.
+Each folder is assembled in an empty staging folder and replaces the previous one only after every check passes, so a removed level or file never lingers, and a failed build leaves the previous package as it was.
 
-The package contains the game's module and a generated `Content/Project.ravenproject` (`raven-project 3` with `content index`, so the player never scans) with the selected scenes and every asset their `AssetRef` fields reference. Levels outside the profile remain available in development. Each package is assembled in an empty staging folder before it replaces the previous generated output. This removes stale files when a level is removed from the profile. A failed build or staging check leaves the previous player folder available.
+## Profiles
+
+Build profiles live under `BuildProfiles/<name>.json`:
+
+```json
+{
+  "game": "Arena",
+  "title": "Arena",
+  "executable": "Arena",
+  "scenes": [ "ef01d1ef-83d0-4c29-8358-cee13d7fdd56" ],
+  "assets": []
+}
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `game` | The game root under `Games/` | The default game, `RAVEN_DEFAULT_GAME` (Samples) |
+| `title` | The window title players see | The game's name |
+| `executable` | The executable's name, without `.exe` | The game's name |
+| `scenes` | Scene UUIDs from the game's `Content/Project.ravenproject`, in order; the first opens at start | Required |
+| `assets` | Further asset UUIDs that the game loads by ID outside its scenes | None |
+| `dataFolder` | The player's data folder under the OS per-user folder (`%LOCALAPPDATA%` on Windows): one to three names, such as `"MyStudio/MyGame"`. Settings, saves, logs and crash reports go there | `RavenEngine/<game>` |
+| `cppRuntime` | `prerequisite`: players have the Visual C++ runtime installed. `bundled`: the package carries it ([below](#the-visual-c-runtime)) | `prerequisite` |
+
+The packager follows each scene's `AssetRef` fields (meshes, materials, textures, sound events and their clips) and stages everything they reach. It writes a generated `Content/Project.ravenproject` (`raven-project 3` with `content index`), so a player never scans its folders. Material shaders written in HLSL are compiled to SPIR-V for the player. Levels outside the profile stay available in development. `public-preview` packages Samples' Puzzle and Collection levels, and `arena` packages Arena.
+
+Choose `dataFolder` before a game's first release and never change it afterwards: a player's settings and saves stay in the old folder, and the game would start without them. Use your studio's and game's names, since players see the folder: the player `README.txt` and the crash message name it. Each name may use letters (any script), digits, spaces, hyphens, underscores and periods, at most 64 characters, with no space or period at either end; Windows' reserved names (`CON`, `NUL`, `COM1` and the like) fail the build. Development runs keep using `out/User/<game>/`.
+
+The folder's marker, `RavenPlayer.ravenlaunch` (`raven-player 3`), names the game, the title and the data folder; the host reads it to know it is a player, and refuses a data folder that would leave the per-user folder.
+
+## What players need
+
+Before publishing, the packager reads the import tables of every executable and DLL in the package. Each DLL they import must be in the package, be part of Windows, or be one of the named prerequisites, which it prints:
+
+- the Vulkan loader, installed with the graphics driver;
+- the Microsoft Visual C++ Redistributable (x64). It is in System32 on most machines only because some installer put it there, so it is a prerequisite, not part of Windows.
+
+A debug runtime or any other DLL a clean Windows machine lacks fails the build. The player `README.txt` (from `docs/WindowsPlayerReadme.txt`) lists the same prerequisites. A game's own native DLLs go beside the executable ([EngineModules.md](EngineModules.md)).
+
+### The Visual C++ runtime
+
+Every executable built with MSVC needs Microsoft's C++ runtime DLLs (`vcruntime140.dll`, `msvcp140.dll` and a few others). Choose per profile how players get them, by where the game is distributed (owner decision C8, docs/ReleaseDesign.md):
+
+- **`prerequisite`** (the default): players have it installed, centrally in System32, where Windows Update patches it. Microsoft recommends this. Choose it when a store or an installer installs the runtime: on Steam, tick Visual C++ under Redistributables in the app's Installation settings, and Steam installs it on first launch only when it is missing. An installer you build should run Microsoft's Redistributable.
+- **`bundled`**: the package carries the runtime DLLs it imports, copied from the redistributable folder of the Visual Studio toolset that built it (CMake's `InstallRequiredSystemLibraries` finds them), so they are at least as new as the code needs. Windows loads them from the game's folder first. Choose it for a plain folder or zip that players download and start. Microsoft's Visual Studio license allows shipping these files. The copies are never patched by Windows Update: to pick up a runtime security fix, update Visual Studio and rebuild the package. The packager prints which DLLs it bundled; they keep Microsoft's signature and `--sign-command` skips them.
+
+Unreal (its app-local prerequisites option) and Unity (its Copy Visual C++ runtime libraries setting) offer the same choice. The Universal CRT (`ucrtbase.dll`) is part of Windows 10 and 11 and is never bundled.
+
+## Sign a release
+
+Unsigned executables show Windows SmartScreen's "unknown publisher" warning when downloaded. Signing is the publishing developer's step, with their own certificate (owner decision O3, docs/ReleaseDesign.md). Pass the signing command, with `{file}` where the file goes:
+
+```powershell
+python scripts/BuildPlayer.py --preset x64-release --profile arena --sign-command "signtool sign /fd SHA256 /tr http://timestamp.example.com /td SHA256 /f MyCertificate.pfx /p <password> {file}"
+```
+
+`signtool` comes with the Windows SDK and is on PATH in a developer prompt. Every executable and DLL is signed after staging and before the package is replaced. A failed signature fails the build and keeps the previous package; the message names only the file, since the command may hold a password. Use your certificate provider's timestamp server, so signatures stay valid after the certificate expires. A cloud signing service works the same way: pass its signing command.
 
 ## Select a platform
 
-`--preset` selects the native CMake toolchain, architecture, and build configuration. `--profile` selects game content independently. The player command consumes the native files declared by the configured CMake backend. New platform support can supply its executable, libraries, and prerequisites through that backend and use the same content profile.
+`--preset` selects the native CMake toolchain, architecture and build configuration; `--profile` selects the game and content independently. The packager uses the files the configured CMake backend declares (`cmake/RavenPlayer.cmake`), so a new platform supplies its executable, libraries and prerequisites through that backend and reuses the profiles. The dependency check is Windows-only for now.
 
-Windows x64 Release is the verified player backend. The first profile packages the 3D sample. The macOS and Linux presets remain development presets until their game-module and player runtime support is ready. The separate development executable still opens the full project with hot reload on by default.
+Windows x64 Release is the verified player backend. The macOS and Linux presets remain development presets until their game-module and player runtime support is ready (M4).
 
 ## Verification
 
-The public preview was copied to a path with spaces and launched from a separate working directory with the developer tool paths removed. Puzzle and Collection each completed and restarted, and F4 cycled through the two selected levels. (That record, 2026-11-21, predates FD-29's developer context: since then F3 and F4 do nothing in a player, and the levels are reached through the game's scene requests instead.) An isolated build also added a private level with its own mesh, opened it in development, and explicitly included it once. Rebuilding the public profile removed the private level and its mesh from both the folder and the manifest. An unknown scene UUID failed staging and preserved the previous player's files. These checks ran on the development Windows machine. A separate clean-machine run is still a release check.
+- 2026-11-28 (docs/ReleaseDesign.md, R6): the Arena package was copied to a path with spaces, in a folder where the user cannot create or change files, and started from `C:\` with only Windows on PATH. It ran with the title "Arena", wrote its log to `%LOCALAPPDATA%\RavenEngine\Arena\Logs`, closed with exit code 0 and left its folder unchanged. A test certificate signed all three binaries, and a wrong password failed the build without touching the previous package. `public-preview` replaced its older folder.
+- 2026-11-21: the first public preview was copied to a path with spaces and launched from another working directory with the developer tool paths removed, and both levels completed and restarted. A private level added in an isolated build was included once explicitly, then removed with its mesh by the next build of the public profile. An unknown scene UUID failed staging and kept the previous player's files.
+- The clean-machine run is part of the M7 exit check (docs/ReleaseDesign.md, R8).

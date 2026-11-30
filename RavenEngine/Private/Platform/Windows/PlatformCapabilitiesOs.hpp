@@ -9,5 +9,6 @@ namespace Raven::Platform
 		.GameModuleReload = true,
 		.NativeDirectoryWatch = true,
 		.NativeKeyNames = true,
+		.CrashDumps = true,
 	};
 }

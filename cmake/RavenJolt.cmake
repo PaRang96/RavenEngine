@@ -70,7 +70,7 @@ function(raven_add_jolt)
     set_target_properties(Jolt PROPERTIES
         MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}"
         # Program-database debug information: Edit and Continue (/ZI) conflicts with the optimized Debug flags.
-        MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>"
+        MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:ProgramDatabase>"
         POSITION_INDEPENDENT_CODE ON
         # Linked into RavenCore without exporting anything (AA2-PLAT-04); no effect on Windows.
         C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON

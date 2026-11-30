@@ -14,6 +14,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -109,6 +110,62 @@ namespace
 		return true;
 	}
 
+	// Engine text is UTF-8; a path's string() is in the system code page and throws for characters it
+	// lacks (Core/PathText.hpp, which the host cannot include).
+	std::string PathText(const std::filesystem::path& path)
+	{
+		const auto text = path.u8string();
+		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+	}
+
+	// A packaged player's marker (scripts/BuildPlayer.py): which game it runs, the window title and
+	// its data folder under the OS per-user folder.
+	struct PlayerLaunch
+	{
+		std::string Game;
+		std::string Title;
+		std::filesystem::path DataFolder;
+	};
+
+	// The packager checks the name's characters; the host keeps it inside the per-user folder whatever
+	// the marker holds (docs/ReleaseDesign.md, C9).
+	std::filesystem::path ParseDataFolder(std::string_view text)
+	{
+		const std::filesystem::path folder(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+		bool valid = !folder.empty() && !folder.has_root_path();
+		for (const auto& part : folder)
+			valid = valid && part != "." && part != ".." && !part.empty();
+		if (!valid)
+			throw std::invalid_argument("Invalid player data folder: " + std::string(text));
+		return folder.lexically_normal();
+	}
+
+	// Returns nothing when this is no player folder. Version 1 markers name no field, and version 2
+	// no data folder.
+	std::optional<PlayerLaunch> ReadPlayerLaunch(const std::filesystem::path& path)
+	{
+		std::ifstream file(path, std::ios::binary);
+		if (!file)
+			return std::nullopt;
+		PlayerLaunch result{ GameBuild::DefaultGame, {}, {} };
+		std::string line;
+		std::getline(file, line);
+		if (line != "raven-player 1" && line != "raven-player 2" && line != "raven-player 3")
+			throw std::invalid_argument("Unknown player marker: " + line);
+		while (std::getline(file, line))
+			if (line.starts_with("game "))
+				result.Game = line.substr(5);
+			else if (line.starts_with("title "))
+				result.Title = line.substr(6);
+			else if (line.starts_with("data "))
+				result.DataFolder = ParseDataFolder(std::string_view(line).substr(5));
+		if (result.Title.empty())
+			result.Title = result.Game;
+		if (result.DataFolder.empty())
+			result.DataFolder = std::filesystem::path("RavenEngine") / result.Game;
+		return result;
+	}
+
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] "
 		"[--borderless <x> <y> <width> <height>] [--<game option>...]";
@@ -116,11 +173,14 @@ namespace
 
 int main(int argc, char* argv[])
 {
+	// Started once the user-data folder is known; it outlives the handlers below so their lines reach the file.
+	std::optional<LogSession> logs;
 	try
 	{
 		const auto executableDirectory = Paths::GetExecutableDirectory();
-		const bool playerBuild = std::filesystem::is_regular_file(executableDirectory / "RavenPlayer.ravenlaunch");
-		std::string game = GameBuild::DefaultGame;
+		const auto player = ReadPlayerLaunch(executableDirectory / "RavenPlayer.ravenlaunch");
+		const bool playerBuild = player.has_value();
+		std::string game = playerBuild ? player->Game : std::string(GameBuild::DefaultGame);
 		bool noWatch = playerBuild;
 		PresentationOptions presentation;
 		ApplicationConfig config;
@@ -180,7 +240,7 @@ int main(int argc, char* argv[])
 		else
 			config.ContentRoot = executableDirectory / "Games" / game / "Content";
 		if (!std::filesystem::is_regular_file(config.ContentRoot / "Project.ravenproject"))
-			throw std::invalid_argument("Unknown game '" + game + "': no Project.ravenproject in " + config.ContentRoot.string());
+			throw std::invalid_argument("Unknown game '" + game + "': no Project.ravenproject in " + PathText(config.ContentRoot));
 		// Path concatenation reads the UTF-8 suffix on every OS.
 		if (GameBuild::Enabled)
 			config.GameModulePath = executableDirectory / (std::filesystem::path(game) += GameBuild::ModuleSuffix);
@@ -192,7 +252,7 @@ int main(int argc, char* argv[])
 		// Players write to the OS per-user folder; development keeps its data in the ignored build tree,
 		// so test runs never touch a player's profile (docs/GameServicesDesign.md, FD-33).
 		if (playerBuild)
-			config.UserDataRoot = Paths::GetUserDataDirectory() / "RavenEngine" / game;
+			config.UserDataRoot = Paths::GetUserDataDirectory() / player->DataFolder;
 		else if (GameBuild::Enabled)
 			config.UserDataRoot = std::filesystem::path(GameBuild::Root) / "out" / "User" / game;
 		else
@@ -211,7 +271,7 @@ int main(int argc, char* argv[])
 		config.MaxFrameRate = presentation.MaxFrameRate;
 
 		WindowDesc description;
-		description.Title = playerBuild ? "RavenEngine" : "RavenEngine | " + game + (develop ? " | F5 reload" : "");
+		description.Title = playerBuild ? player->Title : "RavenEngine | " + game + (develop ? " | F5 reload" : "");
 		if (presentation.BorderlessSize)
 		{
 			description.Position = presentation.Position;
@@ -221,10 +281,22 @@ int main(int argc, char* argv[])
 		}
 		if (const char* trace = std::getenv("RAVEN_FRAME_TRACE"); trace && *trace)
 			config.FrameTracePath = trace;
+		// This run's log and crash reports go to the user-data folder (docs/ReleaseDesign.md, R1 and R2);
+		// the determinism check has none. Players are told where a crash report is, so they can send it.
+		LogSessionDesc session;
+		session.Header = "RavenEngine, game " + game + (playerBuild ? " (player)" : develop ? " (development)" : " (staged)");
+		if (!config.UserDataRoot.empty())
+		{
+			session.Folder = config.UserDataRoot / "Logs";
+			session.CrashFolder = config.UserDataRoot / "Crashes";
+		}
+		session.ShowCrashMessage = playerBuild;
+		logs.emplace(session);
 		Log(LogLevel::Info, "Game " + game + (develop ? ": edit Games/" + game + "/Source, the module rebuilds on save" :
 			(noWatch ? ": watching disabled, using staged content" : "")));
-		Log(LogLevel::Info, "Engine keys: F3 restart scene, F4 next scene, F5 reload game module, F7 render view, F8 pause, "
-			"Shift+F8 restart play, F9 step while paused, F10 colliders, Ctrl+F5 quick-save, Ctrl+F9 quick-load");
+		if (config.DeveloperInput)
+			Log(LogLevel::Info, "Engine keys: F3 restart scene, F4 next scene, F5 reload game module, F7 render view, F8 pause, "
+				"Shift+F8 restart play, F9 step while paused, F10 colliders, Ctrl+F5 quick-save, Ctrl+F9 quick-load");
 		Application app;
 		app.Run(description, config);
 		return 0;

@@ -7,13 +7,15 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace Raven
 {
 	VulkanColorPipeline::VulkanColorPipeline(const VulkanDevice& device,
 		VkFormat colorFormat, VkFormat depthFormat, VkDescriptorSetLayout textureLayout,
 		VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout, std::span<const std::uint32_t> vertexWords,
-		std::span<const std::uint32_t> fragmentWords, Mode mode, bool cutout)
+		std::span<const std::uint32_t> fragmentWords, std::span<const ShaderStageVariable> vertexInputs, Mode mode,
+		bool cutout)
 		: m_Device(device.Get())
 	{
 		if (m_Device == VK_NULL_HANDLE || colorFormat == VK_FORMAT_UNDEFINED || depthFormat == VK_FORMAT_UNDEFINED ||
@@ -45,13 +47,22 @@ namespace Raven
 			{
 				VkVertexInputBindingDescription{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX }
 			};
-			const std::array<VkVertexInputAttributeDescription, 4> attributes
+			// ColorVertex's attributes by location (Color.vert.hlsl's VertexInput).
+			constexpr std::array<VkVertexInputAttributeDescription, 4> vertexLayout
 			{
 				VkVertexInputAttributeDescription{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Position) },
 				VkVertexInputAttributeDescription{ 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Color) },
 				VkVertexInputAttributeDescription{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Normal) },
 				VkVertexInputAttributeDescription{ 3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ColorVertex, UV) }
 			};
+			std::vector<VkVertexInputAttributeDescription> attributes;
+			for (const auto& input : vertexInputs)
+			{
+				if (input.Location >= vertexLayout.size())
+					throw std::invalid_argument("A color pipeline's vertex program reads location " +
+						std::to_string(input.Location) + ", which ColorVertex does not have");
+				attributes.push_back(vertexLayout[input.Location]);
+			}
 			VkPipelineVertexInputStateCreateInfo vertexInput{};
 			vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 			vertexInput.vertexBindingDescriptionCount = static_cast<std::uint32_t>(bindings.size());

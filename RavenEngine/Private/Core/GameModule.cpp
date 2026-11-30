@@ -131,7 +131,7 @@ namespace Raven
 			std::uint64_t hash = HashOffset;
 			for (const auto& path : files)
 			{
-				for (unsigned char byte : path.generic_string())
+				for (unsigned char byte : GenericPathToUtf8(path))
 					AppendHashByte(hash, byte);
 				AppendHashByte(hash, 0);
 				HashFile(path, hash);
@@ -621,7 +621,7 @@ namespace Raven
 		state.Output->SetPaused(false);
 		state.Trace.BuildFinished = ReloadTrace::Now();
 		if (exitCode != 0)
-			ReportBuild(state, "Game build failed; keeping active code. See " + (state.Directory / "AutoBuild.log").string());
+			ReportBuild(state, "Game build failed; keeping active code. See " + PathToUtf8(state.Directory / "AutoBuild.log"));
 		// Recheck the build's inputs directly; the service may not have settled an edit yet.
 		const bool superseded = state.RebuildPending;
 		state.RebuildPending = true;
@@ -749,11 +749,11 @@ namespace Raven
 			// locked, so its removal fails harmlessly (AA2-HR-05).
 			std::error_code ignored;
 			for (const auto& entry : std::filesystem::directory_iterator(m_Impl->Path.parent_path(), ignored))
-				if (entry.is_directory(ignored) && entry.path().filename().string().starts_with(".raven-game-"))
+				if (entry.is_directory(ignored) && PathToUtf8(entry.path().filename()).starts_with(".raven-game-"))
 					std::filesystem::remove_all(entry.path(), ignored);
 			if (!std::filesystem::is_regular_file(m_Impl->BuildDirectory / "BuildGame.cmake"))
 				throw std::invalid_argument("Automatic builds need a game root this build configured: " +
-					m_Impl->Path.stem().string());
+					PathToUtf8(m_Impl->Path.stem()));
 			m_Impl->Watched = WatchedFolders(m_Impl->BuildDirectory);
 		}
 		if (!Reload())

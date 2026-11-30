@@ -28,7 +28,10 @@ Windows is the head platform, and platform code is only ever encapsulated (plann
 | Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | missing: connect it first (M4) | — |
 | Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
 | Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below | `Win32Window.cpp` | `Mac/CocoaWindow.mm`, `Linux/XcbWindow.cpp` | — |
+| Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
 | Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all false | — |
+
+`LoadGameLibrary` searches the module's folder, then the application folder, never PATH or the current directory (AA2-HR-07): a game's own native DLLs sit beside the executable. The macOS and Linux loaders get the same order from an `@loader_path` or `$ORIGIN` run path on the game module.
 
 **Landing a backend for an area:**
 1. Add the implementation under `Platform/<OS>/`, or under `Platform/Posix/` when macOS and Linux share it.

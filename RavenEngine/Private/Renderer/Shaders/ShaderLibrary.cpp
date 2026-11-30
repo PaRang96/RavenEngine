@@ -121,7 +121,7 @@ namespace Raven
 					std::error_code ignored;
 					for (const auto& entry : std::filesystem::directory_iterator(own.parent_path(), ignored))
 					{
-						if (entry.path() == own || !entry.path().filename().string().starts_with("raven-shader-"))
+						if (entry.path() == own || !PathToUtf8(entry.path().filename()).starts_with("raven-shader-"))
 							continue;
 						const auto time = entry.last_write_time(ignored);
 						if (!ignored && time < cutoff)
@@ -221,7 +221,7 @@ namespace Raven
 		void Accept(const ReloadRecord& record) override
 		{
 			for (const auto& path : record.Trigger)
-				m_Pending->Trigger.push_back(path.filename().string());
+				m_Pending->Trigger.push_back(PathToUtf8(path.filename()));
 			const std::scoped_lock lock(m_Library.m_ReadyMutex);
 			std::erase_if(m_Library.m_Ready, [&](const Candidate& ready) { return ready.Program == m_Program; });
 			m_Library.m_Ready.push_back(std::move(*m_Pending));
@@ -303,7 +303,7 @@ namespace Raven
 		for (std::size_t index = 0; index < m_Words.size(); ++index)
 		{
 			// "Color.frag.hlsl" builds to "Color.frag.spv".
-			const auto name = std::filesystem::path(Programs[index].Source).stem().string() + ".spv";
+			const auto name = PathToUtf8(std::filesystem::path(Programs[index].Source).stem()) + ".spv";
 			m_Words[index] = VulkanShaderModule::ReadWords(compiledDirectory / name);
 		}
 	}

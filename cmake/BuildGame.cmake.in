@@ -136,6 +136,36 @@ if(NOT repair_outputs AND EXISTS "${stamp}" AND EXISTS "${cache}" AND
     endif()
 endif()
 
+# Ninja decides what to recompile by file times, which coarse drives cannot order: FAT and exFAT
+# keep two-second modified times, so a source saved within two seconds of its object's compile can
+# look up to date, and the old code would link and activate as a success. The content hashes above
+# know better. A changed source's object and scan result are removed, so Ninja recompiles it whatever
+# the times say; that costs nothing, since a changed source recompiles anyway. A changed header has
+# no single object, so one saved within two seconds of the last completed build rebuilds the module
+# clean (docs/ReleaseDesign.md, R8).
+set(coarse_time_seconds 2)
+if(NOT repair_outputs AND EXISTS "${inputs_file}" AND EXISTS "${stamp}")
+    file(STRINGS "${inputs_file}" previous_entries ENCODING UTF-8)
+    file(TIMESTAMP "${stamp}" built_at "%s" UTC)
+    math(EXPR settled_at "${built_at} + ${coarse_time_seconds}")
+    foreach(entry IN LISTS input_entries)
+        if(entry IN_LIST previous_entries)
+            continue()
+        endif()
+        string(REGEX REPLACE "\\|[^|]*$" "" changed "${entry}")
+        if(changed IN_LIST RAVEN_GAME_SOURCES)
+            file(RELATIVE_PATH relative "${game_root}" "${changed}")
+            set(object "${build_directory}/CMakeFiles/@RAVEN_GAME_NAME@.dir/${relative}@CMAKE_CXX_OUTPUT_EXTENSION@")
+            file(REMOVE "${object}" "${object}.ddi")
+        elseif(EXISTS "${changed}")
+            file(TIMESTAMP "${changed}" modified "%s" UTC)
+            if(NOT modified GREATER settled_at)
+                set(repair_outputs true)
+            endif()
+        endif()
+    endforeach()
+endif()
+
 # Keep the last completed build record until a new build succeeds. It can
 # only be reused when inputs, cache and all output hashes still match; this
 # preserves cheap recovery after a compile failure without certifying it.
@@ -158,6 +188,8 @@ execute_process(
         [==[-DCMAKE_CXX_FLAGS_MINSIZEREL=@CMAKE_CXX_FLAGS_MINSIZEREL@]==]
         [==[-DRAVEN_USE_PCH=@RAVEN_USE_PCH@]==]
         [==[-DRAVEN_WARNINGS_AS_ERRORS=@RAVEN_WARNINGS_AS_ERRORS@]==]
+        [==[-DRAVEN_SANITIZE=@RAVEN_SANITIZE@]==]
+        [==[-DRAVEN_ANALYZE=@RAVEN_ANALYZE@]==]
     RESULT_VARIABLE configured)
 if(NOT configured EQUAL 0)
     message(FATAL_ERROR "Game module configuration failed: ${configured}")

@@ -55,4 +55,18 @@ namespace Raven
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
 		return result;
 	}
+
+	// What Sprite.vert.hlsl writes and Sprite.frag.hlsl reads: UV, tint and the texture's element.
+	std::vector<ShaderStageVariable> SpriteStageVariables()
+	{
+		return { { 0, 2 }, { 1, 4 }, { 2, 1, true } };
+	}
+
+	ShaderInterface SpriteVertexInterface()
+	{
+		auto result = LitVertexInterface();
+		result.Inputs = { { 0, 3 }, { 1, 3 }, { 3, 2 } };
+		result.Outputs = SpriteStageVariables();
+		return result;
+	}
 }

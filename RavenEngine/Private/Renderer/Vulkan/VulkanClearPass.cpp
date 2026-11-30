@@ -1,4 +1,5 @@
 #include "Renderer/Vulkan/VulkanClearPass.hpp"
+#include "Renderer/Vulkan/LitShaderInterfaces.hpp"
 #include "Core/FrameTrace.hpp"
 
 #include <limits>
@@ -39,7 +40,7 @@ namespace Raven
 		const auto create = [&](std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode)
 		{
 			return std::make_shared<const VulkanColorPipeline>(m_Device, m_ColorFormat, m_DepthFormat, m_TextureLayout,
-				m_FrameLayout, m_SceneLayout, shaders.Vertex, fragment, mode);
+				m_FrameLayout, m_SceneLayout, shaders.Vertex, fragment, LitVertexInterface().Inputs, mode);
 		};
 		auto pipelines = std::make_shared<LitPipelines>();
 		pipelines->Shaded = create(shaders.Shaded, VulkanColorPipeline::Mode::Fill);
@@ -54,7 +55,7 @@ namespace Raven
 		std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment) const
 	{
 		return std::make_shared<const VulkanColorPipeline>(m_Device, m_ColorFormat, m_DepthFormat, m_TextureLayout,
-			m_FrameLayout, m_SceneLayout, vertex, fragment, VulkanColorPipeline::Mode::Fill);
+			m_FrameLayout, m_SceneLayout, vertex, fragment, LitVertexInterface().Inputs, VulkanColorPipeline::Mode::Fill);
 	}
 
 	std::shared_ptr<const VulkanColorPipeline> VulkanClearPass::LitPipelineFactory::CreateSprite(
@@ -62,7 +63,7 @@ namespace Raven
 		bool cutout) const
 	{
 		return std::make_shared<const VulkanColorPipeline>(m_Device, m_ColorFormat, m_DepthFormat, m_TextureLayout,
-			m_FrameLayout, m_SceneLayout, vertex, fragment, mode, cutout);
+			m_FrameLayout, m_SceneLayout, vertex, fragment, SpriteVertexInterface().Inputs, mode, cutout);
 	}
 
 	VulkanClearPass::LitPipelineFactory VulkanClearPass::GetLitPipelineFactory() const

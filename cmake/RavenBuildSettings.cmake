@@ -42,6 +42,42 @@ foreach(raven_language IN ITEMS CXX OBJCXX)
 endforeach()
 unset(raven_language)
 
+# Configurations that write PDB files. Release does too, so a player's crash dump opens with source
+# lines from the symbols kept beside each package (docs/ReleaseDesign.md, R2). /OPT:REF and /OPT:ICF
+# restore what /DEBUG turns off, so Release code is the same as without debug information.
+set(RAVEN_DEBUG_INFO_CONFIGS "Debug,RelWithDebInfo,Release")
+if(MSVC)
+    add_link_options("$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF>")
+endif()
+
+# Checking builds (docs/ReleaseDesign.md, R4), each its own preset: x64-asan builds every target with
+# AddressSanitizer for the CPU tests, x64-analyze runs MSVC code analysis on Raven's own code.
+# Neither is a gate: findings are fixed or recorded, and a false positive never blocks a push.
+set(RAVEN_SANITIZE "" CACHE STRING "Sanitizer for every target: empty or address")
+set_property(CACHE RAVEN_SANITIZE PROPERTY STRINGS "" address)
+option(RAVEN_ANALYZE "Run MSVC code analysis (/analyze) on Raven's own targets" OFF)
+# Edit and Continue (/ZI, the engine's Debug default) needs incremental linking, which the sanitizer
+# cannot use.
+set(RAVEN_EDIT_AND_CONTINUE ON)
+if(RAVEN_SANITIZE STREQUAL "address")
+    if(MSVC)
+        add_compile_options(/fsanitize=address)
+        # The runtime checks (/RTC1, in CMake's Debug defaults) cannot be combined with the sanitizer.
+        foreach(language IN ITEMS C CXX)
+            string(REPLACE "/RTC1" "" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+        endforeach()
+        foreach(kind IN ITEMS EXE SHARED MODULE)
+            string(REPLACE "/INCREMENTAL" "/INCREMENTAL:NO" CMAKE_${kind}_LINKER_FLAGS_DEBUG "${CMAKE_${kind}_LINKER_FLAGS_DEBUG}")
+        endforeach()
+    else()
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address)
+    endif()
+    set(RAVEN_EDIT_AND_CONTINUE OFF)
+elseif(NOT RAVEN_SANITIZE STREQUAL "")
+    message(FATAL_ERROR "RAVEN_SANITIZE is empty or address, not '${RAVEN_SANITIZE}'")
+endif()
+
 # Every module uses the same dynamic CRT and explicit export annotations.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS OFF)
@@ -55,6 +91,11 @@ function(raven_apply_warnings target)
         # C4324: alignas padding is intended on GPU-facing records.
         # Sources are UTF-8; without /utf-8 MSVC reads them in the system code page (Korean on the laptop).
         target_compile_options(${target} PRIVATE /W4 /wd4324 /utf-8 $<$<BOOL:${RAVEN_WARNINGS_AS_ERRORS}>:/WX>)
+        # Analysis covers Raven's code; headers included with angle brackets (the standard library,
+        # Vulkan, vendored libraries) are left out.
+        if(RAVEN_ANALYZE)
+            target_compile_options(${target} PRIVATE /analyze /analyze:external- /external:anglebrackets /external:W0)
+        endif()
         # getenv is read once on the main thread; the _s variants add nothing here.
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()

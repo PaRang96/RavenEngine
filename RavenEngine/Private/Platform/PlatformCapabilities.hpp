@@ -20,6 +20,8 @@ namespace Raven::Platform
 		bool NativeDirectoryWatch = false;
 		// GetNativeKeyName names keys by the active layout (PlatformInput.hpp).
 		bool NativeKeyNames = false;
+		// InstallCrashHandler writes a crash dump beside the log (PlatformDiagnostics.hpp).
+		bool CrashDumps = false;
 	};
 }
 

@@ -1,0 +1,97 @@
+# Getting started on Windows
+
+This walks a new developer from a fresh clone to a running, changed and packaged game, in order. Each step says what you should see. Windows x64 is the head platform; macOS and Linux follow through the platform interfaces ([PlatformHandoff.md](PlatformHandoff.md)) and do not run games yet.
+
+## 1. Install the tools
+
+| Tool | Tested with | Notes |
+| --- | --- | --- |
+| Visual Studio with **Desktop development with C++** | Visual Studio 2026 (18), MSVC 14.51, on the test laptop; Visual Studio 2022 on CI | MSVC with C++23 (Visual Studio 2022 17.13 or newer). The workload brings CMake and Ninja. |
+| CMake | 4.3.1, bundled with Visual Studio; the floor is 3.28 | Put Visual Studio's CMake first on PATH if an older one is installed. |
+| Vulkan SDK | 1.4.357.0 on the laptop, 1.4.309.0 on CI | Provides the headers, the loader's import library, DXC and the validation layers. |
+| Python 3 | 3.10 | Runs the packaging, smoke and benchmark scripts. |
+| Git | 2.45 | |
+| A GPU with Vulkan 1.2 | NVIDIA RTX 3070 Ti Laptop GPU (the minimum spec), Intel Iris Xe | See [GPU requirements](PlatformHandoff.md#gpu-requirements). |
+
+## 2. Clone and build
+
+Open **x64 Native Tools Command Prompt for VS** (or **Developer PowerShell for VS**, x64), so `cl.exe` and `VSINSTALLDIR` are set. VS Code's CMake Tools sets them for you. Then:
+
+```powershell
+git clone https://github.com/PaRang96/RavenEngine.git
+cd RavenEngine
+cmake --preset x64-debug
+cmake --build out/build/x64-debug
+```
+
+The first build compiles the engine, the vendored libraries and both games' modules: about two minutes on the test laptop. Use `x64-release` for an optimized build. Check it:
+
+```powershell
+ctest --preset x64-debug
+```
+
+All tests should pass. On a machine without a Vulkan GPU, add `-LE gpu` to skip the tests that need one.
+
+## 3. Run the sample games
+
+```powershell
+.\out\build\x64-debug\RavenEngine\RavenEngine.exe
+.\out\build\x64-debug\RavenEngine\RavenEngine.exe --game Arena
+```
+
+The first command opens **Samples**, a set of 3D scenes: WASD and Q/E move, right-drag looks, the wheel changes the field of view, left-click picks, F4 goes to the next scene and F3 restarts it. The second opens **Arena**: WASD or the arrows steer the craft, Space jumps, Q/E turn the camera and Esc pauses; collect the cyan cells and avoid the red drones.
+
+Both are development launches: the engine watches the game's sources, content and shaders and reloads them while it runs. Other engine keys: F5 reloads the game module, F6 cycles UI previews, F7 the render view, F8 pauses play (F9 steps, Shift+F8 restarts), F10 shows colliders, Ctrl+F5 and Ctrl+F9 quick-save and quick-load. `--no-watch` runs the built content instead.
+
+Each run writes a log to `out/User/<game>/Logs` and, if it crashes, a report to `out/User/<game>/Crashes` ([ReleaseDesign.md](ReleaseDesign.md), R1 and R2).
+
+## 4. Change a game while it runs
+
+With Samples running, open `Games/Samples/Source/FreeFly.cpp` and change `FreeFlySpeed` from `4.0f` to `12.0f`. Save. Within about two seconds the log says `Game module activated, generation 2`, and the camera moves three times faster; the scene, the camera position and every component value stay as they were.
+
+What reloads while running:
+
+- **Game code** (`Games/<game>/Source`): the module rebuilds in the background and swaps in. A compile error keeps the running code and logs the error.
+- **Components:** add, remove or reorder fields of a game component; values carry over by field name ([DataModelDesign.md](DataModelDesign.md)).
+- **Content:** scenes, the project file, PNG, FBX, materials, material shaders and sound events, with the last good version kept when an edit is broken ([SceneWorkflow.md](SceneWorkflow.md), [AssetSystem.md](AssetSystem.md)).
+- **Engine shaders.**
+
+What needs a host rebuild and restart: any change under `RavenEngine/` (engine code or public headers) or `cmake/`. The running engine reports it instead of reloading. Build only the game while the engine runs with `cmake -P out/build/x64-debug/RavenEngine/GameBuild/<game>/BuildGame.cmake`; a full engine build would try to overwrite files the engine has loaded.
+
+To debug game code, attach Visual Studio to `RavenEngine.exe` and set breakpoints in the game's sources; see [Edit and Continue against runtime reload](EngineModules.md).
+
+## 5. Start your own game
+
+A game is a folder under `Games/` with its code, content and a three-line `CMakeLists.txt`. The quickest start is a copy of Arena:
+
+1. Copy `Games/Arena` to `Games/MyGame`.
+2. In `Games/MyGame/CMakeLists.txt`, change `project(ArenaGame ...)` to `project(MyGameGame ...)` and `raven_add_game(Arena)` to `raven_add_game(MyGame)`.
+3. Reconfigure and build: `cmake --preset x64-debug`, then `cmake --build out/build/x64-debug`.
+4. Run it: `.\out\build\x64-debug\RavenEngine\RavenEngine.exe --game MyGame`.
+
+Keep the C++ namespace `Arena` for now: scene files name components by their full name (`Arena::CraftComponent`), and a host runs one game at a time, so the copy's names cannot clash. To rename a component or its namespace later, list the old name with `RAVEN_COMPONENT_ALIASES` beside `RAVEN_COMPONENT`, and scenes keep loading ([SceneWorkflow.md](SceneWorkflow.md)).
+
+How games are written (systems, components, one file per object or screen) is in [GameServicesDesign.md](GameServicesDesign.md) and [CodingRules.md](CodingRules.md); the scene format and tools in [SceneWorkflow.md](SceneWorkflow.md).
+
+## 6. Package a game for players
+
+A build profile in `BuildProfiles/` names the game, its scenes and the window title; see [PlayerBuild.md](PlayerBuild.md). From the developer prompt:
+
+```powershell
+python scripts/BuildPlayer.py --preset x64-release --profile arena
+```
+
+This prints the prerequisites players need, then two folders:
+
+- `out/player/windows-x64/arena/`: the package. Copy the whole folder to a player's machine and start `Arena.exe`. It runs from any folder, read-only ones included, and its `README.txt` tells players what they need and what to send when it crashes.
+- `out/player/windows-x64/arena.symbols/`: the PDB files of exactly this build. Keep them with the build and never ship them: they turn a player's crash dump into call stacks with source lines.
+
+To sign the executables for a public release, add `--sign-command` with your own certificate; see [PlayerBuild.md](PlayerBuild.md#sign-a-release).
+
+## 7. When something goes wrong
+
+- **Configure fails with no compiler:** the prompt is not a Visual Studio developer prompt for x64.
+- **`Vulkan` not found:** install the Vulkan SDK and open a new prompt, so `VULKAN_SDK` is set.
+- **The engine reports "Game contract changed: rebuild and restart the host":** an engine header or build file changed; stop the engine, build, start again.
+- **A game edit does not reload:** read `out/build/x64-debug/RavenEngine/GameBuild/<game>/AutoBuild.log` for the compile error.
+- **The engine stopped:** its log and crash report are in `out/User/<game>/` (development) or the data folder that the player's `README.txt` names, `%LOCALAPPDATA%\RavenEngine\<game>\` unless its profile sets `dataFolder` (players). Open `crash.dmp` in Visual Studio with the build's symbols.

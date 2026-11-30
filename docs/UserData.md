@@ -6,7 +6,7 @@ Per-user files that outlive a play session: progress, unlocks, best scores, sett
 
 | Host | Folder |
 | --- | --- |
-| Player build | The OS per-user folder: Windows `%LOCALAPPDATA%\RavenEngine\<Game>`, macOS `~/Library/Application Support/RavenEngine/<Game>`, Linux `$XDG_DATA_HOME/RavenEngine/<Game>` (default `~/.local/share`) |
+| Player build | The OS per-user folder, under the build profile's `dataFolder` (such as `MyStudio/MyGame`, [PlayerBuild.md](PlayerBuild.md#profiles)), or `RavenEngine/<Game>` without one: Windows `%LOCALAPPDATA%\<folder>`, macOS `~/Library/Application Support/<folder>`, Linux `$XDG_DATA_HOME/<folder>` (default `~/.local/share`) |
 | Development (`--game`, with or without `--no-watch`) | `out/User/<Game>/` in the repository, ignored by Git, so test runs never touch a player's profile and wiping `out/` resets them |
 | Host without game builds | `User/<Game>/` beside the executable |
 

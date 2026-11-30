@@ -33,7 +33,7 @@ function(raven_add_game name)
     if(MSVC)
         # Debug info, so breakpoints bind in game code. /Zi rather than /ZI: the module is replaced by
         # reloading, not by Edit and Continue.
-        set_property(TARGET ${name} PROPERTY MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>")
+        set_property(TARGET ${name} PROPERTY MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:ProgramDatabase>")
     endif()
     # <format> dominates a one-file game edit; this PCH cut its compile from 1.75 to 1.0 s
     # (docs/HotReloadDesign.md, H5). Since M6C the game-facing engine headers (systems, input
@@ -53,7 +53,7 @@ function(raven_add_game name)
     set_property(TARGET ${name} APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${pdb}")
 
     # Expected runtime artifacts are derived from the target, not registered by hand.
-    # The supported Debug/RelWithDebInfo profiles produce a linker PDB.
+    # The configurations in RAVEN_DEBUG_INFO_CONFIGS produce a linker PDB.
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/GameOutputs.txt" CONTENT
-        "$<TARGET_FILE:${name}>\n$<$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>:${pdb}\n>")
+        "$<TARGET_FILE:${name}>\n$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:${pdb}\n>")
 endfunction()

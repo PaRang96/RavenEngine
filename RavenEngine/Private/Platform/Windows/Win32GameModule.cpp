@@ -19,8 +19,11 @@ namespace Raven::Platform
 
 	void* LoadGameLibrary(const std::filesystem::path& path)
 	{
+		// The module's own folder, then the application folder, where development and players both keep
+		// a game's own native DLLs (AA2-HR-07, docs/EngineModules.md), then System32. PATH and the
+		// current directory are never searched.
 		auto library = LoadLibraryExW(path.c_str(), nullptr,
-			LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+			LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 		if (!library)
 			Fail("Load game library");
 		return library;

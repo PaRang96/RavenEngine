@@ -62,7 +62,7 @@ namespace Raven
 			std::vector<std::byte> content;
 			for (const auto& file : files)
 			{
-				const auto name = file.lexically_relative(input.Path).generic_string();
+				const auto name = GenericPathToUtf8(file.lexically_relative(input.Path));
 				const auto* text = reinterpret_cast<const std::byte*>(name.data());
 				content.insert(content.end(), text, text + name.size());
 				content.push_back(std::byte{ 0 });
@@ -607,7 +607,7 @@ namespace Raven
 		record.LastPublish = publish;
 		std::string trigger;
 		for (const auto& path : record.Trigger)
-			trigger += (trigger.empty() ? "" : ", ") + path.filename().string();
+			trigger += (trigger.empty() ? "" : ", ") + PathToUtf8(path.filename());
 		return std::format("trigger {}; import {:.1f} ms, publish {:.1f} ms", trigger.empty() ? "-" : trigger,
 			record.LastImport.count(), publish.count());
 	}

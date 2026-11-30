@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core/PathText.hpp"
 #include "Raven/Assets/AssetRecord.hpp"
 #include "Raven/Assets/AssetRef.hpp"
 #include "Raven/ECS/Component.hpp"
@@ -108,7 +109,7 @@ namespace Raven
 
 	inline std::string LowercaseExtension(const std::filesystem::path& path)
 	{
-		auto extension = path.extension().string();
+		auto extension = PathToUtf8(path.extension());
 		std::transform(extension.begin(), extension.end(), extension.begin(),
 			[](unsigned char value) { return static_cast<char>(std::tolower(value)); });
 		return extension;

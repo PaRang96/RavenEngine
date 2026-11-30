@@ -6,6 +6,7 @@
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
 #include "Core/Paths.hpp"
+#include "Core/PathText.hpp"
 #include "Core/UserData.hpp"
 #include "Input/InputBindingsFile.hpp"
 #include "Input/InputRouter.hpp"
@@ -414,7 +415,7 @@ namespace Raven
 			// Game saves are written after the frame, never inside a fixed step (AA2-GP-05).
 			userData->SetDeferredSaves(true);
 			session.SetUserData(&*userData);
-			Log(LogLevel::Info, "User data folder: " + config.UserDataRoot.string());
+			Log(LogLevel::Info, "User data folder: " + PathToUtf8(config.UserDataRoot));
 		}
 		// Saves user data on every exit, also while a fatal error unwinds. That is deliberate: FD-06
 		// ends the process to avoid hiding corruption, but Save keeps a .bak, so at worst one file
@@ -839,7 +840,7 @@ namespace Raven
 			{
 				std::string trigger;
 				for (const auto& path : record.Trigger)
-					trigger += (trigger.empty() ? "" : ";") + path.filename().string();
+					trigger += (trigger.empty() ? "" : ";") + PathToUtf8(path.filename());
 				reloads << quote(record.Name) << ',' << record.ImporterVersion << ',' << record.Inputs.size() << ','
 					<< record.Imports << ',' << record.Failures << ',' << record.Superseded << ','
 					<< record.LastImport.count() << ',' << record.LastPublish.count() << ',' << quote(trigger) << ','

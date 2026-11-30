@@ -1,4 +1,5 @@
 #include "Core/UserData.hpp"
+#include "Core/PathText.hpp"
 
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
@@ -183,7 +184,7 @@ namespace Raven
 				file.Dirty = format != wanted;
 				if (index >= 2)
 				{
-					Log(LogLevel::Warning, "User data '" + std::string(name) + "' recovered from " + path.string());
+					Log(LogLevel::Warning, "User data '" + std::string(name) + "' recovered from " + PathToUtf8(path));
 					file.Dirty = true;
 				}
 				return;
@@ -199,8 +200,8 @@ namespace Raven
 					aside += ".damaged-" + Timestamp() + "-" + std::to_string(copy);
 				}
 				std::filesystem::rename(path, aside, error);
-				Log(LogLevel::Warning, "User data " + path.string() + " is damaged (" + failure.what() + "); moved to " +
-					aside.string() + (error ? " (move failed)" : "") + ". Its records take their defaults.");
+				Log(LogLevel::Warning, "User data " + PathToUtf8(path) + " is damaged (" + failure.what() + "); moved to " +
+					PathToUtf8(aside) + (error ? " (move failed)" : "") + ". Its records take their defaults.");
 				file.Records.clear();
 				file.Unknown.clear();
 			}
