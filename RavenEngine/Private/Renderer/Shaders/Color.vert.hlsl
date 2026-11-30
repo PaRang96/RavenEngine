@@ -90,22 +90,26 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 	output.Normal = RavenOffsetNormal(hook, output.Normal);
 #endif
 #endif
+	// Precise: the camera's depth prepass runs this program in another pipeline, and the shaded pass must meet
+	// exactly the depth it wrote (docs/VisualQualityDesign.md, V6 light cost).
+	precise float4 position;
 	if (RavenView.Index == 0)
-		output.Position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
+		position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
 			+ RavenFrameData.ViewProjection[2] * world.z + RavenFrameData.ViewProjection[3];
 	else if (RavenView.Index < RAVEN_FIRST_LOCAL_SHADOW_VIEW)
 	{
 		const uint cascade = (RavenView.Index - 1) * 4;
-		output.Position = RavenFrameData.ShadowViewProjection[cascade] * world.x +
+		position = RavenFrameData.ShadowViewProjection[cascade] * world.x +
 			RavenFrameData.ShadowViewProjection[cascade + 1] * world.y +
 			RavenFrameData.ShadowViewProjection[cascade + 2] * world.z + RavenFrameData.ShadowViewProjection[cascade + 3];
 	}
 	else
 	{
 		const RavenShadowMatrix matrix = RavenShadowMatrices[RavenView.Index - RAVEN_FIRST_LOCAL_SHADOW_VIEW];
-		output.Position = matrix.Columns[0] * world.x + matrix.Columns[1] * world.y + matrix.Columns[2] * world.z +
+		position = matrix.Columns[0] * world.x + matrix.Columns[1] * world.y + matrix.Columns[2] * world.z +
 			matrix.Columns[3];
 	}
+	output.Position = position;
 	output.PreviousClip = RavenFrameData.PreviousViewProjection[0] * previousWorld.x +
 		RavenFrameData.PreviousViewProjection[1] * previousWorld.y + RavenFrameData.PreviousViewProjection[2] * previousWorld.z +
 		RavenFrameData.PreviousViewProjection[3];

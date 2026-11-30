@@ -58,9 +58,16 @@ namespace Raven
 
 		// The frame set's bindings 1 to 4 for a slot.
 		std::array<VkDescriptorBufferInfo, 4> GetBuffers(std::size_t slot) const;
+		// The listed lights and the view depths, in metres, between which they reach.
+		struct Listed
+		{
+			std::uint32_t Count = 0;
+			float NearDepth = 0.0f;
+			float FarDepth = 0.0f;
+		};
 		// Writes the lights that reach the camera's frustum into the slot's buffer, and the shadow tiles of the nearest
-		// that cast shadows, and returns the light count. The slot's previous frame has completed.
-		std::uint32_t Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& viewProjection,
+		// that cast shadows. The slot's previous frame has completed.
+		Listed Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& view, const Mat4& viewProjection,
 			Vec3 cameraPosition);
 		// The lights whose shadows the slot's frame draws, after its Upload.
 		std::span<const ShadowLight> GetShadows(std::size_t slot) const;

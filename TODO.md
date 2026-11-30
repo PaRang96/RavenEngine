@@ -246,7 +246,7 @@ Design, decisions and step order: [VisualQualityDesign.md](docs/VisualQualityDes
 - [x] V3: cascaded sun shadows with per-cascade GPU culling.
 - [x] V4: skies and image-based lighting, with time of day. Open: a cheaper computed-sky rebuild for a sun that moves every frame (0.5 ms now).
 - [x] V5: exposure, tone mapping and color in real-world units.
-- [ ] V6: clustered point and spot lights. V6a (point, sphere, spot, rect, clustered, unshadowed) and V6b (shadows for the eight nearest casting lights, and the per-mesh Shadows setting) built 2026-11-30 ([record](docs/VisualQualityDesign.md#v6b--local-light-shadows-2026-11-30)). Open: trim the light loop's cost (2.1 ms at 256 lights or in Hall, +0.25 ms since V6b).
+- [x] V6: local lights. *Done 2026-12-01: point, sphere, spot and rect, clustered; shadows for the eight nearest casting lights and the per-mesh Shadows setting; the cost trimmed with depth slices fitted to the lights and a depth prepass (Hall 4.5 -> 2.7–3.1 ms GPU) ([record](docs/VisualQualityDesign.md#v6--light-cost-trimmed-2026-12-01)).*
 - [ ] V7: ambient occlusion (GTAO) and height fog.
 - [ ] V8: bloom, decals, outlines and the screen mask hook.
 - [x] V9: TAA and SMAA as a setting (moved ahead of V4 at the owner's request). Open: the sharpening slider, a history reset on camera cuts, and SMAA in the player's settings (T15).

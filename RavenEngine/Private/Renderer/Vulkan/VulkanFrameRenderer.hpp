@@ -36,9 +36,12 @@ namespace Raven
 	class VulkanTextureDescriptors;
 
 	// Records, submits and presents each frame (docs/VisualQualityDesign.md, T2): the frame is a render
-	// graph of nine passes. Prepare applies the GPU scene's uploads and culls it into indirect commands for
-	// the camera and each shadow cascade; Lights lists each cluster's local lights (V6); Environment builds the sky's maps when they change (V4); Shadows draws the cascades' casters into the shadow atlas (T8);
-	// Scene draws the lit meshes, sprites and debug lines into an HDR image with depth; Exposure measures its
+	// graph of up to twelve passes. Prepare applies the GPU scene's uploads and culls it into indirect commands
+	// for the camera, each shadow cascade and each shadowed local light; Lights lists each cluster's local lights
+	// (V6); Environment builds the sky's maps when they change (V4); Shadows draws the cascades' casters into the
+	// shadow atlas (T8); Local shadows draws the shadowed local lights' tiles (V6b); Depth writes the camera's
+	// depth, so Scene, which draws the lit meshes, sprites and debug lines into an HDR image, lights each pixel
+	// once; Exposure measures its
 	// luminance for automatic exposure (V5); Depth range reduces
 	// that depth to the range later frames fit their cascades to; Temporal blends the scene into the history
 	// of earlier frames (V-C); Output turns the
@@ -140,6 +143,9 @@ namespace Raven
 			// Shadow casters, depth only, and cut-out casters (docs/VisualQualityDesign.md, T8).
 			std::shared_ptr<const VulkanColorPipeline> Shadow;
 			std::shared_ptr<const VulkanColorPipeline> ShadowCutout;
+			// The camera's depth prepass of opaque meshes, on the lit vertex program; Shaded then draws prepassed.
+			// Cut-out meshes skip the prepass and draw ShadedCutout as before, so no alpha test has to match.
+			std::shared_ptr<const VulkanColorPipeline> Depth;
 		};
 
 		// Creates lit pipelines for given attachment formats; usable on a worker thread.
@@ -150,8 +156,10 @@ namespace Raven
 			// A material shader's shaded pipeline (B0 contract 7).
 			std::shared_ptr<const VulkanColorPipeline> CreateMaterial(std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> fragment) const;
-			// The shadow caster of a material shader with a vertex offset, which moves its shadow too.
+			// The shadow caster of a material shader with a vertex offset, which moves its shadow too, and its depth
+			// prepass pipeline.
 			std::shared_ptr<const VulkanColorPipeline> CreateMaterialShadow(std::span<const std::uint32_t> vertex) const;
+			std::shared_ptr<const VulkanColorPipeline> CreateMaterialDepth(std::span<const std::uint32_t> vertex) const;
 			// A sprite pipeline (B0 contract 4): Fill for opaque sprites, Fill with cutout, or Blend.
 			std::shared_ptr<const VulkanColorPipeline> CreateSprite(std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode, bool cutout) const;
@@ -239,13 +247,15 @@ namespace Raven
 		void ReplaceSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
 			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend);
-		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters
-		// likewise, null for materials without a vertex offset, which cast with the lit shadow pipeline.
+		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters and
+		// depth prepass pipelines likewise, null for materials without a vertex offset, which use the lit ones.
 		void SetMaterialPipelines(std::vector<std::shared_ptr<const VulkanColorPipeline>> pipelines,
-			std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows) noexcept
+			std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows,
+			std::vector<std::shared_ptr<const VulkanColorPipeline>> depths) noexcept
 		{
 			m_MaterialPipelines = std::move(pipelines);
 			m_MaterialShadows = std::move(shadows);
+			m_MaterialDepths = std::move(depths);
 		}
 		// The render graph's passes in order, for timing reports.
 		std::span<const std::string> GetPassNames() const noexcept { return m_Graph->GetPassNames(); }
@@ -306,6 +316,12 @@ namespace Raven
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
+		void RecordDepth(const VulkanRenderGraph::PassContext& context) const;
+		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines).
+		static bool UsesDepthPrepass(RenderView view) noexcept
+		{
+			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe;
+		}
 		void RecordSky(const VulkanRenderGraph::PassContext& context) const;
 		void RecordScene(const VulkanRenderGraph::PassContext& context) const;
 		void RecordTemporal(const VulkanRenderGraph::PassContext& context) const;
@@ -331,6 +347,7 @@ namespace Raven
 		std::shared_ptr<const LitPipelines> m_LitPipelines;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialPipelines;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialShadows;
+		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialDepths;
 		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
 		// Owned by the context; outlive the renderer.
 		VulkanGpuScene& m_Scene;

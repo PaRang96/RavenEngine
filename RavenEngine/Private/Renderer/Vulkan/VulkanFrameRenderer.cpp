@@ -100,7 +100,7 @@ namespace Raven
 				m_FrameLayout, m_SceneLayout, shaders.Vertex, fragment, LitVertexInterface().Inputs, mode, cutout);
 		};
 		auto pipelines = std::make_shared<LitPipelines>();
-		pipelines->Shaded = create(shaders.Shaded, VulkanColorPipeline::Mode::Fill);
+		pipelines->Shaded = create(shaders.Shaded, VulkanColorPipeline::Mode::Prepassed);
 		pipelines->ShadedCutout = create(shaders.Shaded, VulkanColorPipeline::Mode::Fill, true);
 		pipelines->Unlit = create(shaders.Unlit, VulkanColorPipeline::Mode::Fill);
 		pipelines->Normals = create(shaders.Normals, VulkanColorPipeline::Mode::Fill);
@@ -115,7 +115,19 @@ namespace Raven
 			VK_FORMAT_UNDEFINED, m_DepthFormat,
 			m_TextureLayout, m_FrameLayout, m_SceneLayout, shaders.ShadowVertex, shaders.Shadow,
 			ShadowVertexInterface().Inputs, VulkanColorPipeline::Mode::Shadow, false, m_DepthClamp);
+		// The depth prepass runs the lit vertex program itself, so the shaded pass meets exactly the depth it wrote.
+		pipelines->Depth = std::make_shared<const VulkanColorPipeline>(m_Device, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
+			m_DepthFormat, m_TextureLayout, m_FrameLayout, m_SceneLayout, shaders.Vertex, std::span<const std::uint32_t>{},
+			LitVertexInterface().Inputs, VulkanColorPipeline::Mode::Depth);
 		return pipelines;
+	}
+
+	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateMaterialDepth(
+		std::span<const std::uint32_t> vertex) const
+	{
+		return std::make_shared<const VulkanColorPipeline>(m_Device, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, m_DepthFormat,
+			m_TextureLayout, m_FrameLayout, m_SceneLayout, vertex, std::span<const std::uint32_t>{}, LitVertexInterface().Inputs,
+			VulkanColorPipeline::Mode::Depth);
 	}
 
 	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateMaterialShadow(
@@ -132,7 +144,7 @@ namespace Raven
 	{
 		return std::make_shared<const VulkanColorPipeline>(m_Device, m_ColorFormat, SceneMotionFormat, m_DepthFormat,
 			m_TextureLayout,
-			m_FrameLayout, m_SceneLayout, vertex, fragment, LitVertexInterface().Inputs, VulkanColorPipeline::Mode::Fill);
+			m_FrameLayout, m_SceneLayout, vertex, fragment, LitVertexInterface().Inputs, VulkanColorPipeline::Mode::Prepassed);
 	}
 
 	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateSprite(
@@ -435,9 +447,13 @@ namespace Raven
 		VulkanRenderGraph::Attachment color{ m_SceneColor, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		// The clear color in linear light, as the 8-bit sRGB target received it before.
 		color.Clear.color = { { 0.03f, 0.08f, 0.18f, 1.0f } };
-		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
-		// Reverse-Z (T5): the far plane is depth 0.
-		depth.Clear.depthStencil = { 0.0f, 0 };
+		// The camera's depth first (V6 light cost): the scene pass then lights each pixel once. Reverse-Z (T5): the
+		// far plane is depth 0.
+		VulkanRenderGraph::Attachment prepass{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
+		prepass.Clear.depthStencil = { 0.0f, 0 };
+		graph.AddPass({ "Depth", {}, prepass, false, {},
+			[this](const VulkanRenderGraph::PassContext& context) { RecordDepth(context); } });
+		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		motion.Clear.color = { { 65504.0f, 65504.0f, 0.0f, 0.0f } };
@@ -571,6 +587,7 @@ namespace Raven
 		m_Graph.reset();
 		m_MaterialPipelines.clear();
 		m_MaterialShadows.clear();
+		m_MaterialDepths.clear();
 		m_SpritePipelines.reset();
 		m_DebugLines.reset();
 		m_Overlay.reset();
@@ -594,8 +611,20 @@ namespace Raven
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
 		// The local lights that reach the view (V6).
 		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
-		m_LightCounts[m_FrameIndex] = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.UnjitteredViewProjection, viewer);
-		frameData.LocalLights.X = std::bit_cast<float>(m_LightCounts[m_FrameIndex]);
+		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Frame.View, queue.UnjitteredViewProjection,
+			viewer);
+		m_LightCounts[m_FrameIndex] = listed.Count;
+		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
+		if (listed.Count != 0)
+		{
+			// The depth slices cover only the depths the lights reach: nearer and farther pixels, which no light
+			// reaches, fall into the first and last slices.
+			const float nearDepth = std::max(std::max(listed.NearDepth, frameData.ClusterProjection.Z), 0.01f);
+			const float farDepth = std::max(std::min(listed.FarDepth, frameData.ClusterProjection.W), nearDepth * 1.5f);
+			const float scale = static_cast<float>(ClusterSlices) / std::log2(farDepth / nearDepth);
+			frameData.Clusters.X = scale;
+			frameData.Clusters.Y = -std::log2(nearDepth) * scale;
+		}
 		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
 			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
 			1.0f / static_cast<float>(LocalShadowTile * LocalShadowTileRows) };
@@ -786,6 +815,27 @@ namespace Raven
 					recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices(), FirstLocalShadowView + tile);
 			}
 		}
+	}
+
+	void VulkanFrameRenderer::RecordDepth(const VulkanRenderGraph::PassContext& context) const
+	{
+		const auto& recording = m_Recording;
+		if (!UsesDepthPrepass(recording.View))
+			return;
+		const auto& meshes = *recording.Meshes;
+		const auto& lit = *m_LitPipelines;
+		// Every opaque mesh range, with its material's own vertex program where it moves vertices. Material shaders
+		// draw cut-out materials opaque, as in the scene pass; the engine's cut-out ranges skip the prepass.
+		m_Scene.RecordDraw(context.Commands, context.Slot, VulkanGpuScene::CameraView,
+			[&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
+			{
+				if (key.Kind != DrawKindMesh)
+					return nullptr;
+				if (key.Shader != 0 && key.Shader <= m_MaterialPipelines.size() && m_MaterialPipelines[key.Shader - 1])
+					return key.Shader <= m_MaterialDepths.size() && m_MaterialDepths[key.Shader - 1] ?
+						m_MaterialDepths[key.Shader - 1].get() : lit.Depth.get();
+				return key.Blend == DrawBlendCutout ? nullptr : lit.Depth.get();
+			}, recording.Bindless, recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices());
 	}
 
 	void VulkanFrameRenderer::RecordScene(const VulkanRenderGraph::PassContext& context) const

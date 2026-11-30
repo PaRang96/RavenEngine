@@ -434,7 +434,7 @@ Built in three increments, each built in Debug and Release and checked against t
 - **Samples:** Sponza adapts automatically; Overlook uses the sample warm evening grade (`Content/Grading/WarmEvening.png`, written by `scripts/MakeGradingTable.py`).
 - **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass; Release runs of Materials, Overlook and Sponza log no validation message.
 - **Measurements** (laptop, 2560 x 1440, TAA, three runs each): Overlook 2.59–2.60 ms of GPU time (V4 2.55–2.56), Hall 1.95 ms (V4 1.93–1.94), both at 165 FPS; the 50k field 5.51–5.69 ms at 134–136 FPS (V4 5.35–5.50). The tone map with AgX and the grading table costs 0.09 ms; the exposure pass is not recorded for a manual camera.
-- **Open, carried from V4:** the field's shadow pass measured 1.03–1.08 ms, against 0.67–0.75 ms in V3 and V9 and 0.95–0.99 ms in V4, with nothing it draws changed; still inside its 2.0 ms budget. Its cause is to be found before the exit check (V10).
+- **Open, carried from V4:** the field's shadow pass measured 1.03–1.08 ms, against 0.67–0.75 ms in V3 and V9 and 0.95–0.99 ms in V4, with nothing it draws changed; still inside its 2.0 ms budget. Its cause is to be found before the exit check (V10). *Resolved 2026-12-01 ([light cost](#v6--light-cost-trimmed-2026-12-01)): not a growth. Within one run the pass reads either about 0.7 or about 1.0 ms, in streaks, with nothing moving and without jitter; in the slow frames the passes after it read faster by about as much. The GPU overlaps the shadow pass with the independent passes around it, which V4 and V6 added, and the timestamps between passes share that time out differently from frame to frame. The frame's total is the cost to judge.*
 
 ### V6 — Local lights: decisions (2026-11-30)
 
@@ -486,3 +486,23 @@ The owner chose to build the shadows before trimming the light cost ("the shadow
   - **Cost of the shadows themselves:** about 0.25 ms on the field (0.12 ms drawing, 0.12 ms more culling) and 0.4 ms in Hall (0.13 ms drawing, about 0.3 ms sampling).
   - **Cost to scenes without shadowed lights:** the scene pass with 256 unshadowed lights grew from 5.57–5.68 ms (V6a) to 5.90 ms, about 0.25 ms, from the larger light loop; it belongs with the light-cost trim. Scenes without local lights (Overlook) are unchanged.
   - CPU preparation is unchanged (2.7–2.8 ms p95 on the field).
+
+### V6 — Light cost trimmed (2026-12-01)
+
+The owner asked to trim the light cost after the V6 commit. Measured first with a probe over a Release snapshot, switching parts of the shading off: on the 50k field the 256 lights cost 2.6 ms of the scene pass; in Hall the 16 lights cost 3.0 ms, of which shadow sampling was 1.0 ms.
+
+- **Depth slices fitted to the lights:** the clusters' 24 depth slices ran from the camera's near plane (0.1 m) to its far one (600 m on the field), about 26 m deep each at 60 m, so each held lights no pixel in it reaches. They now span only the depths the listed lights reach; nearer and farther pixels, which no light reaches, fall in the first and last slices. Field scene pass 5.8 -> 4.6 ms; Hall unchanged, since its lights really do overlap every pixel.
+- **Depth prepass:** a `Depth` pass now writes the camera's depth for every opaque mesh with the lit vertex program itself (its position marked `precise`), and the scene pass shades only surfaces whose depth equals it (`Mode::Prepassed`), so each pixel is lit once instead of once per surface drawn over it. Cut-out meshes skip the prepass and draw as before, so no alpha test has to match. Material shaders with a vertex offset write their prepass with their own vertex program. It is also the depth V7's ambient occlusion needs before lighting. Hall's scene pass went from 4.5 to 2.3 ms; on the field, which is limited by vertex work (50k spheres and cubes) and has little overdraw, the pass costs 2.4 ms and the scene pass shrinks by about as much.
+- **Kept as is:** the rect light's code in the common loop (taking it out saved 0.1 ms in Hall, nothing on the field) and the 3 x 3 shadow filter (0.65 ms for Hall's eight shadowed lights after the prepass; a cheaper filter belongs to the quality settings, V10).
+- **Checked:** CPU tests 8/8, the GPU test 1/1, and the Debug live check twice; Debug Hall shows no seams or speckles from the prepass. A first live run timed out once after Hall loaded while the cut-out prepass pipeline still left a vertex output unread (a validation warning); with cut-outs out of the prepass both runs passed with no validation message.
+- **Measurements** (laptop, 2560 x 1440, TAA, three runs each):
+
+  | Case | GPU typical (p50), before -> after | Scene pass | Depth pass | FPS, before -> after |
+  | --- | --- | --- | --- | --- |
+  | 50k field, every object moving, 256 lights, 8 shadowed | 8.36–8.55 -> 8.48–8.67 ms | 5.80–5.89 -> 3.19–3.35 ms | 2.34–2.44 ms | 100–102 -> 107–110 |
+  | Same, no light casts | 8.28–8.32 -> 8.30–8.73 ms | 5.90–5.91 -> 3.21–3.38 ms | 2.41–2.47 ms | 103.5–106 -> 106–111 |
+  | Hall, 16 lights, 8 shadowed | 4.52–4.56 -> 2.69–3.14 ms | 3.78–3.81 -> 1.86–2.32 ms | 0.03–0.05 ms | 164–165 (display limit) |
+  | Overlook, no lights | 2.75–2.77 -> 2.35–2.41 ms | 1.86–1.87 -> 1.12–1.23 ms | 0.28–0.32 ms | 165 (display limit) |
+
+  - The lights' share of the field's scene pass is now about 0.65 ms (2.6 before). The field's GPU total is unchanged, since the prepass's vertex work equals what the scene pass saved; vertex cost there waits for mesh detail levels, after M8.
+  - CPU preparation on the field read 3.0–3.7 ms p95 (2.7–2.8 before), inside its 5 ms budget; the trim adds only a per-light depth to the upload and one recorded pass, so this is to be watched in the exit check (V10).

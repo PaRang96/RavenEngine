@@ -19,7 +19,8 @@ namespace Raven
 		bool cutout, bool depthClamp)
 		: m_Device(device.Get())
 	{
-		const bool shadow = mode == Mode::Shadow;
+		// Shadow and Depth pipelines have no color attachment.
+		const bool shadow = mode == Mode::Shadow || mode == Mode::Depth;
 		if (m_Device == VK_NULL_HANDLE || (colorFormat == VK_FORMAT_UNDEFINED) != shadow ||
 			depthFormat == VK_FORMAT_UNDEFINED || textureLayout == VK_NULL_HANDLE || frameLayout == VK_NULL_HANDLE ||
 			sceneLayout == VK_NULL_HANDLE || (fragmentWords.empty() && !shadow))
@@ -96,7 +97,7 @@ namespace Raven
 			raster.cullMode = VK_CULL_MODE_NONE;
 			raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
 			raster.lineWidth = 1.0f;
-			if (shadow)
+			if (mode == Mode::Shadow)
 			{
 				// Casters move away from the sun (reverse-Z: toward depth 0) by a slope-scaled amount, so lit
 				// surfaces at a grazing angle do not shadow themselves; the receiver's normal offset does the
@@ -123,8 +124,10 @@ namespace Raven
 			depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 			depth.depthTestEnable = VK_TRUE;
 			depth.depthWriteEnable = mode == Mode::Fill || shadow ? VK_TRUE : VK_FALSE;
-			// Reverse-Z (T5): nearer fragments have greater depth.
-			depth.depthCompareOp = mode == Mode::Lines ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
+			// Reverse-Z (T5): nearer fragments have greater depth. A prepassed surface matches the depth its own
+			// vertex program wrote.
+			depth.depthCompareOp = mode == Mode::Lines ? VK_COMPARE_OP_GREATER_OR_EQUAL :
+				mode == Mode::Prepassed ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_GREATER;
 
 			VkPipelineColorBlendAttachmentState color{};
 			color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -141,7 +144,7 @@ namespace Raven
 			}
 			// Motion is written only by surfaces that own the pixel.
 			VkPipelineColorBlendAttachmentState motion{};
-			if (mode == Mode::Fill)
+			if (mode == Mode::Fill || mode == Mode::Prepassed)
 				motion.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
 			const std::array<VkPipelineColorBlendAttachmentState, 2> attachments{ color, motion };
 			const std::array<VkFormat, 2> formats{ colorFormat, motionFormat };

@@ -11,6 +11,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace Raven
@@ -160,8 +161,8 @@ namespace Raven
 		return std::span(m_Shadows.at(slot)).first(m_ShadowCounts.at(slot));
 	}
 
-	std::uint32_t VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& viewProjection,
-		Vec3 cameraPosition)
+	VulkanLights::Listed VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& view,
+		const Mat4& viewProjection, Vec3 cameraPosition)
 	{
 		// The lights whose reach touches the view, nearest first when there are more than the buffer holds.
 		const ViewFrustum frustum(viewProjection);
@@ -186,9 +187,17 @@ namespace Raven
 			m_Order.resize(MaxLocalLights);
 		}
 		auto* records = reinterpret_cast<GpuLocalLight*>(m_Lights.at(slot)->GetMapped());
+		Listed listed;
+		listed.Count = static_cast<std::uint32_t>(m_Order.size());
+		listed.NearDepth = std::numeric_limits<float>::max();
 		for (std::size_t written = 0; written < m_Order.size(); ++written)
 		{
 			const auto& light = lights[m_Order[written].second];
+			// Its reach along the camera's forward axis.
+			const float depth = -(view(2, 0) * light.Position.X + view(2, 1) * light.Position.Y +
+				view(2, 2) * light.Position.Z + view(2, 3));
+			listed.NearDepth = std::min(listed.NearDepth, depth - light.Range);
+			listed.FarDepth = std::max(listed.FarDepth, depth + light.Range);
 			GpuLocalLight record{};
 			record.PositionRange = { light.Position.X, light.Position.Y, light.Position.Z, light.Range };
 			// Point, sphere and spot: intensity in candela, as if the light shone everywhere, so a spot's cone does not
@@ -278,7 +287,7 @@ namespace Raven
 			tile += tiles;
 		}
 		m_ShadowCounts.at(slot) = shadowCount;
-		return static_cast<std::uint32_t>(m_Order.size());
+		return listed;
 	}
 
 	void VulkanLights::Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet frameSet) const

@@ -229,6 +229,7 @@ namespace Raven
 			std::shared_ptr<const VulkanColorPipeline> Pipeline;
 			// Its shadow caster when it moves vertices (docs/VisualQualityDesign.md, T8).
 			std::shared_ptr<const VulkanColorPipeline> Shadow;
+			std::shared_ptr<const VulkanColorPipeline> Depth;
 			// What the pipeline was built from; a difference rebuilds it.
 			std::uint64_t BuiltRevision = 0;
 			std::uint64_t BuiltVertex = 0;
@@ -803,8 +804,10 @@ namespace Raven
 		const auto vertex = m_Shaders.Get(ShaderProgram::LitVertex);
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> published;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows;
+		std::vector<std::shared_ptr<const VulkanColorPipeline>> depths;
 		published.reserve(m_MaterialPipelines.size());
 		shadows.reserve(m_MaterialPipelines.size());
+		depths.reserve(m_MaterialPipelines.size());
 		for (auto& entry : m_MaterialPipelines)
 		{
 			// Only materials on the engine's vertex program follow its reloads.
@@ -823,16 +826,23 @@ namespace Raven
 					auto pipeline = factory.CreateMaterial(entry.VertexWords.empty() ? vertex
 						: std::span<const std::uint32_t>(entry.VertexWords), entry.Words);
 					std::shared_ptr<const VulkanColorPipeline> shadow;
+					std::shared_ptr<const VulkanColorPipeline> depth;
 					if (!entry.VertexWords.empty())
+					{
 						shadow = factory.CreateMaterialShadow(entry.VertexWords);
+						depth = factory.CreateMaterialDepth(entry.VertexWords);
+					}
 					const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
 					// Submitted frames may still draw with the previous pipelines (R3).
 					if (entry.Pipeline)
 						m_Timeline.Retire(std::move(entry.Pipeline));
 					if (entry.Shadow)
 						m_Timeline.Retire(std::move(entry.Shadow));
+					if (entry.Depth)
+						m_Timeline.Retire(std::move(entry.Depth));
 					entry.Pipeline = std::move(pipeline);
 					entry.Shadow = std::move(shadow);
+					entry.Depth = std::move(depth);
 					Log(LogLevel::Info, "Material shader pipeline built: " + entry.Shader.ToString() + " in " +
 						std::to_string(time.count()) + " ms");
 				}
@@ -846,8 +856,9 @@ namespace Raven
 			}
 			published.push_back(entry.Pipeline);
 			shadows.push_back(entry.Shadow);
+			depths.push_back(entry.Depth);
 		}
-		m_Renderer->SetMaterialPipelines(std::move(published), std::move(shadows));
+		m_Renderer->SetMaterialPipelines(std::move(published), std::move(shadows), std::move(depths));
 	}
 
 	void VulkanContext::Impl::ResetSwapchain()

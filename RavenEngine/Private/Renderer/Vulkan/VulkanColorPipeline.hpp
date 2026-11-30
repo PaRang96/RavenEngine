@@ -16,7 +16,10 @@ namespace Raven
 		// straight alpha over the scene, depth-tested without writing depth: blended sprites (B0 contract 4).
 		// Shadow writes depth only, with slope-scaled bias and, where the device has it, depth clamping, into a
 		// shadow cascade (docs/VisualQualityDesign.md, T8); its fragment program, if any, only discards.
-		enum class Mode { Fill, Lines, Blend, Shadow };
+		// Depth writes the camera's depth only, before the scene pass, with the same vertex program as the lit
+		// pipelines; Prepassed then shades only the surfaces whose depth equals it, so each pixel is lit once
+		// (docs/VisualQualityDesign.md, V6 light cost).
+		enum class Mode { Fill, Lines, Blend, Shadow, Depth, Prepassed };
 
 		// Set 0 is the bindless texture array (G4), set 1 the frame uniform (R4) and set 2 the GPU
 		// scene (G5). Vertices come from the shared pool; objects come from the scene set. Every layout has
