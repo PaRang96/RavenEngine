@@ -1,0 +1,10 @@
+raven-material 1
+# Painted metal roofs, tinted by the base color. Poly Haven metal_plate (CC0), docs/VisualQualityDesign.md V2.
+id 52be37cb-8926-4cb7-b7aa-d6fa3c1f14be
+texture base-color 7fc0f317-6e92-4e15-8ca7-6cbd02bd646d repeat
+texture normal 17cc1837-09b5-4366-840d-3515496a4003 repeat
+texture orm c67f159a-725b-47d4-a09a-d95f4c14097d repeat
+metallic 0
+roughness 1
+uv-scale 3 3
+lit

@@ -29,6 +29,9 @@ namespace Samples
 		// Entities created from now on get sequential IDs, so the scene file keeps their creation
 		// order (its rows are sorted by ID) and a loaded scene's pools follow it.
 		void UseSequentialIds() noexcept { m_NextId = 1; }
+		// A scene that only shows what it authors (the M8 showcase scenes, docs/VisualQualityDesign.md, V0):
+		// no transparency demo quads and no orbiting camera.
+		void OmitDemoExtras() noexcept { m_DemoExtras = false; }
 
 		void Group(const std::string& name, const Raven::ECS::TransformComponent& transform);
 		void Mesh(const std::string& name, Raven::AssetId mesh, const Raven::ECS::TransformComponent& transform,
@@ -37,6 +40,7 @@ namespace Samples
 		// A model's node hierarchy as entities (docs/RenderingContentDesign.md, FD-23): a group named `name`
 		// placed by `transform`, and below it one entity per node, "<name>/<node path>", with the node's
 		// transform and, for a part, its mesh. A part named in `tints` takes that tint instead of `tint`.
+		// A glTF part takes its own material file instead of `material`.
 		void Model(const std::string& name, const std::filesystem::path& file, const Raven::ECS::TransformComponent& transform,
 			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
 			const std::vector<std::pair<std::string, Raven::Vec4>>& tints = {});
@@ -77,6 +81,7 @@ namespace Samples
 		float m_BeaconRadius = 0.0f;
 		bool m_AuthoredMotion = false;
 		bool m_HasGoal = false;
+		bool m_DemoExtras = true;
 		Raven::AssetRef<Raven::AudioAsset> m_WinSound;
 		// Zero: random IDs.
 		std::uint64_t m_NextId = 0;

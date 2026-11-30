@@ -8,13 +8,18 @@
 // Shader outputs also depend on the toolchain (DXC version and flags); a cache must key on it too.
 namespace Raven::ImporterVersion
 {
-	inline constexpr std::uint32_t Png = 1;
-	inline constexpr std::uint32_t Fbx = 1;
+	// 2: JPEG as well (docs/VisualQualityDesign.md, V2).
+	inline constexpr std::uint32_t Png = 2;
+	// Radiance HDR skies (docs/VisualQualityDesign.md, V4).
+	inline constexpr std::uint32_t Sky = 1;
+	// Models: 2 adds MikkTSpace tangents and glTF 2.0 (docs/VisualQualityDesign.md, V2).
+	inline constexpr std::uint32_t Fbx = 2;
 	// Audio clips and sound events (docs/GameServicesDesign.md, C8).
 	inline constexpr std::uint32_t Audio = 1;
 	inline constexpr std::uint32_t Scene = 1;
 	// Material files (docs/RenderingContentDesign.md, FD-18).
-	inline constexpr std::uint32_t Material = 1;
+	// 2: the physically based fields (docs/VisualQualityDesign.md, V2).
+	inline constexpr std::uint32_t Material = 2;
 	inline constexpr std::uint32_t Project = 1;
 	inline constexpr std::uint32_t Hlsl = 1;
 	// Change notices only: the game module builds and verifies its own output.

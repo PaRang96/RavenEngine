@@ -130,9 +130,10 @@ namespace Raven
 		// Cycles the lit-mesh debug views (docs/HotReloadDesign.md, H3).
 		if (requests.CycleRenderView)
 		{
-			constexpr std::array<std::pair<RenderView, const char*>, 4> views{ {
+			constexpr std::array<std::pair<RenderView, const char*>, 5> views{ {
 				{ RenderView::Shaded, "shaded" }, { RenderView::Unlit, "unlit" },
-				{ RenderView::Normals, "normals" }, { RenderView::Wireframe, "wireframe" } } };
+				{ RenderView::Normals, "normals" }, { RenderView::Wireframe, "wireframe" },
+				{ RenderView::ShadowCascades, "shadow cascades" } } };
 			auto index = static_cast<std::size_t>(m_Renderer.GetRenderView());
 			do
 				index = (index + 1) % views.size();
@@ -540,12 +541,56 @@ namespace Raven
 		else
 			m_Audio.ClearListener();
 		m_Audio.Update();
+		// The scene's first light, exposed by the camera that draws the frame (docs/VisualQualityDesign.md, V-D).
+		const auto* exposureLens = camera.IsNull() ? nullptr : access.TryGet<const ECS::CameraComponent>(camera);
+		const float exposure = exposureLens ? exposureLens->ExposureEv100 : SceneLighting{}.ExposureEv100;
 		SceneLighting lighting;
-		access.View<const ECS::LightingComponent>().Each([&lighting](ECS::Entity, const ECS::LightingComponent& value)
+		lighting.ExposureEv100 = exposure;
+		// The camera's look; its grading table is a texture the scene leases (docs/VisualQualityDesign.md, V5).
+		SceneLook look;
+		if (exposureLens)
 		{
-			lighting = value.GetLighting();
+			const auto& lens = *exposureLens;
+			look.AutoExposure = lens.ExposureMode == ECS::CameraExposureMode::Automatic;
+			look.Compensation = lens.ExposureCompensation;
+			look.MinEv100 = lens.AutoExposureMinEv100;
+			look.MaxEv100 = lens.AutoExposureMaxEv100;
+			look.AdaptationSeconds = lens.AdaptationSeconds;
+			look.ToneMapper = static_cast<std::uint32_t>(lens.ToneMapper);
+			look.Contrast = lens.Contrast;
+			look.Saturation = lens.Saturation;
+			look.WhiteBalance = lens.WhiteBalance;
+			if (lens.GradingTable.IsValid())
+			{
+				auto& active = m_Session->GetActive();
+				const auto* table = active.FindAsset(lens.GradingTable.Id);
+				if (!table || table->GetKind() != AssetKind::Texture)
+					table = active.TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id, AssetKind::Texture);
+				if (table && table->IsReady())
+					look.GradingTable = table->GetTexture().GetBindlessIndex();
+			}
+		}
+		AssetId skyId;
+		access.View<const ECS::LightingComponent>().Each([&lighting, &skyId, exposure](ECS::Entity,
+			const ECS::LightingComponent& value)
+		{
+			lighting = value.GetLighting(exposure);
+			skyId = value.Sky.Id;
 			return false;
 		});
+		lighting.Look = look;
+		// A sky photograph is leased with the scene like any asset; it lights the frame once it has loaded
+		// (docs/VisualQualityDesign.md, V4).
+		if (skyId.IsValid())
+		{
+			lighting.UsesSkyImage = true;
+			auto& active = m_Session->GetActive();
+			const auto* lease = active.FindAsset(skyId);
+			if (!lease || lease->GetKind() != AssetKind::Sky)
+				lease = active.TryUseAsset(m_Project.GetCatalog(), skyId, AssetKind::Sky);
+			if (lease && lease->IsReady())
+				lighting.Sky = lease->GetSky();
+		}
 		// Authored lighting can hold any finite value (dump/apply); invalid lighting draws with the
 		// default and is reported once until it changes (FD-06).
 		try

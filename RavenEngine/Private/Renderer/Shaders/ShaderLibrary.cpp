@@ -51,6 +51,21 @@ namespace Raven
 			{ "DebugLine.frag.hlsl", "ps_6_0", "PSMain" },
 			{ "Overlay.vert.hlsl", "vs_6_0", "VSMain" },
 			{ "Overlay.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "ToneMap.vert.hlsl", "vs_6_0", "VSMain" },
+			{ "ToneMap.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "Shadow.vert.hlsl", "vs_6_0", "VSMain" },
+			{ "Shadow.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "DepthRange.comp.hlsl", "cs_6_0", "CSMain" },
+			{ "Temporal.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "SmaaEdges.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "SmaaWeights.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "SmaaBlend.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "EnvironmentSky.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "EnvironmentSpecular.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "EnvironmentIrradiance.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "BrdfLut.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "Sky.frag.hlsl", "ps_6_0", "PSMain" },
+			{ "ExposureHistogram.comp.hlsl", "cs_6_0", "CSMain" },
 		} };
 
 		const ProgramDesc& Describe(ShaderProgram program)

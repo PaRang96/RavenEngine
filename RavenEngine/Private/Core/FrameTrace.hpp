@@ -2,6 +2,7 @@
 
 #include "Raven/Core/Api.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,9 @@ namespace Raven
 		double Gpu = 0;
 		// GPU time of the scene upload and culling passes, from the same frame as Gpu.
 		double GpuCull = 0;
+		// GPU time of each render-graph pass in order, from the same frame as Gpu (docs/VisualQualityDesign.md,
+		// T2); the renderer logs the pass names once. Gpu is their sum.
+		std::array<double, 12> GpuPasses{};
 		std::size_t VisibleMeshes = 0;
 		std::size_t DrawCalls = 0;
 		std::uint64_t GameGeneration = 0;

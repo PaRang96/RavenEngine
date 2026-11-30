@@ -10,7 +10,7 @@
 
 namespace Raven
 {
-	VulkanDebugLinePipeline::VulkanDebugLinePipeline(const VulkanDevice& device, VkFormat colorFormat,
+	VulkanDebugLinePipeline::VulkanDebugLinePipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat motionFormat,
 		VkFormat depthFormat, VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> vertexWords,
 		std::span<const std::uint32_t> fragmentWords)
 		: m_Device(device.Get())
@@ -72,14 +72,19 @@ namespace Raven
 			depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 			depth.depthTestEnable = VK_TRUE;
 			depth.depthWriteEnable = VK_FALSE;
-			depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+			// Reverse-Z (T5): nearer fragments have greater depth.
+			depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
 			VkPipelineColorBlendAttachmentState color{};
 			color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 				VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+			VkPipelineColorBlendAttachmentState motion{};
+			motion.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+			const std::array<VkPipelineColorBlendAttachmentState, 2> attachments{ color, motion };
+			const std::array<VkFormat, 2> formats{ colorFormat, motionFormat };
 			VkPipelineColorBlendStateCreateInfo blend{};
 			blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-			blend.attachmentCount = 1;
-			blend.pAttachments = &color;
+			blend.attachmentCount = 2;
+			blend.pAttachments = attachments.data();
 
 			VkPipelineLayoutCreateInfo layoutInfo{};
 			layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -94,8 +99,8 @@ namespace Raven
 
 			VkPipelineRenderingCreateInfoKHR rendering{};
 			rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
-			rendering.colorAttachmentCount = 1;
-			rendering.pColorAttachmentFormats = &colorFormat;
+			rendering.colorAttachmentCount = 2;
+			rendering.pColorAttachmentFormats = formats.data();
 			rendering.depthAttachmentFormat = depthFormat;
 			VkGraphicsPipelineCreateInfo info{};
 			info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;

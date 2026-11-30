@@ -1,7 +1,7 @@
 #include "Raven/Material.hlsli"
 
 // Debug view: base color only, without lighting (docs/HotReloadDesign.md, H3).
-float4 PSMain(RavenFragmentInput input) : SV_Target0
+RavenSceneOutput PSMain(RavenFragmentInput input)
 {
-	return float4(RavenSampleBaseColor(input).rgb, 1.0);
+	return RavenOutput(input, float4(RavenSampleBaseColor(input).rgb, 1.0));
 }

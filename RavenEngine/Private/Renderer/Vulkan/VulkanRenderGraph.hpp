@@ -1,0 +1,165 @@
+#pragma once
+
+#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanMemory.hpp"
+#include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace Raven
+{
+	class VulkanTextureDescriptors;
+
+	// How a pass reads an image through the bindless array (docs/VisualQualityDesign.md, T2).
+	enum class RenderImageRead : std::uint8_t
+	{
+		Fragment,
+		Compute,
+		// The previous frame's copy, from the other slot, in a fragment shader: temporal history
+		// (docs/VisualQualityDesign.md, V-C). Its contents are undefined until a frame of the other slot
+		// has written it.
+		FragmentPrevious,
+	};
+
+	// The frame as an ordered list of passes and the images they use (docs/VisualQualityDesign.md, T2).
+	// Passes declare their attachments and the images they read; the graph creates the images, begins and
+	// ends rendering, places every barrier between passes and frames, and times each pass on the GPU.
+	// Images exist once per frame slot, so consecutive frames in flight never wait on each other's
+	// images. The graph is built once per output size: the frame renderer that owns it is recreated with
+	// the swapchain. Pass order is the declaration order; a pass records its own commands.
+	class VulkanRenderGraph
+	{
+	public:
+		static constexpr std::size_t FrameSlots = 2;
+		using ImageId = std::uint32_t;
+		// The swapchain image this frame presents. Passes that write it draw in display space.
+		static constexpr ImageId Output = 0;
+
+		struct ImageDesc
+		{
+			std::string Name;
+			VkFormat Format = VK_FORMAT_UNDEFINED;
+			// A fixed size, such as a shadow atlas; zero follows the output's size.
+			VkExtent2D Extent{};
+		};
+
+		struct Attachment
+		{
+			ImageId Image = Output;
+			VkAttachmentLoadOp Load = VK_ATTACHMENT_LOAD_OP_CLEAR;
+			VkClearValue Clear{};
+		};
+
+		struct PassContext
+		{
+			VkCommandBuffer Commands = VK_NULL_HANDLE;
+			std::size_t Slot = 0;
+			// The attachments' size; the output's for a pass without attachments.
+			VkExtent2D Extent{};
+		};
+		using Recorder = std::function<void(const PassContext&)>;
+
+		struct PassDesc
+		{
+			std::string Name;
+			// Rendering begins with these when either is set; a pass without attachments records outside
+			// rendering (compute, copies).
+			std::vector<Attachment> Colors;
+			std::optional<Attachment> Depth;
+			// Depth is tested but not written.
+			bool DepthReadOnly = false;
+			std::vector<std::pair<ImageId, RenderImageRead>> Reads;
+			Recorder Record;
+		};
+
+		VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
+			VulkanTextureDescriptors& bindless, VkExtent2D extent, VkFormat outputFormat,
+			std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews);
+		~VulkanRenderGraph();
+
+		// Declares an image, created once per slot by Compile.
+		ImageId AddImage(ImageDesc desc);
+		// Every attachment of a pass has the same size.
+		void AddPass(PassDesc pass);
+		// Creates the declared images, their bindless elements and the timing queries.
+		void Compile();
+
+		// The bindless element through which shaders read image in slot; 0 for an image no pass reads.
+		std::uint32_t GetBindlessElement(ImageId image, std::size_t slot) const;
+		// The slot whose images a frame in slot reads as the previous frame's.
+		static constexpr std::size_t PreviousSlot(std::size_t slot) noexcept { return (slot + FrameSlots - 1) % FrameSlots; }
+		VkFormat GetFormat(ImageId image) const;
+		VkExtent2D GetExtent() const noexcept { return m_Extent; }
+		VkExtent2D GetExtent(ImageId image) const;
+		std::span<const std::string> GetPassNames() const noexcept { return m_PassNames; }
+
+		// Records every pass for slot, drawing into swapchain image outputImage and leaving it ready
+		// to present. Timestamps every pass boundary when timed.
+		void Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage, bool timed);
+		// After the slot's previous frame has completed: GPU nanoseconds per pass of the last timed frame
+		// in the slot, or false when there is none.
+		bool ReadTimings(std::size_t slot, std::vector<double>& nanoseconds);
+
+		VulkanRenderGraph(const VulkanRenderGraph&) = delete;
+		VulkanRenderGraph& operator=(const VulkanRenderGraph&) = delete;
+
+	private:
+		// Where an image's last use left it.
+		struct ImageState
+		{
+			VkImageLayout Layout = VK_IMAGE_LAYOUT_UNDEFINED;
+			VkPipelineStageFlags2KHR Stages = VK_PIPELINE_STAGE_2_NONE_KHR;
+			VkAccessFlags2KHR Access = VK_ACCESS_2_NONE_KHR;
+			bool Writes = false;
+		};
+
+		struct SlotImage
+		{
+			VkImage Image = VK_NULL_HANDLE;
+			VulkanMemory::Allocation Allocation;
+			VkImageView View = VK_NULL_HANDLE;
+			std::uint32_t Bindless = 0;
+			ImageState State;
+		};
+
+		struct Image
+		{
+			ImageDesc Desc;
+			VkImageUsageFlags Usage = 0;
+			bool Depth = false;
+			std::array<SlotImage, FrameSlots> Slots;
+		};
+
+		void Transition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, ImageState& state,
+			const ImageState& next, bool discard) const;
+		void Destroy() noexcept;
+
+		const VulkanDevice& m_DeviceOwner;
+		const VulkanPhysicalDevice& m_PhysicalDevice;
+		VulkanTextureDescriptors& m_Bindless;
+		VkDevice m_Device = VK_NULL_HANDLE;
+		VkExtent2D m_Extent{};
+		VkFormat m_OutputFormat = VK_FORMAT_UNDEFINED;
+		std::vector<VkImage> m_OutputImages;
+		std::vector<VkImageView> m_OutputViews;
+		// Index 0 stands for the output; its slots stay empty.
+		std::vector<Image> m_Images;
+		std::vector<PassDesc> m_Passes;
+		// Per pass: the size its attachments share.
+		std::vector<VkExtent2D> m_PassExtents;
+		std::vector<std::string> m_PassNames;
+		// Per pass: whether a later pass of the frame uses its depth attachment, so the pass stores it.
+		std::vector<bool> m_StoreDepth;
+		bool m_Compiled = false;
+		VkQueryPool m_Timestamps = VK_NULL_HANDLE;
+		std::uint32_t m_TimestampBits = 0;
+		std::array<bool, FrameSlots> m_Timed{};
+	};
+}

@@ -7,6 +7,7 @@
 #include "Renderer/MaterialFile.hpp"
 #include "Raven/Assets/AssetRecord.hpp"
 #include "Raven/Assets/Image.hpp"
+#include "Raven/Renderer/SkyImage.hpp"
 #include "Raven/Renderer/MeshHandle.hpp"
 #include "Raven/Renderer/TextureHandle.hpp"
 #include "Raven/Renderer/TextureDesc.hpp"
@@ -24,7 +25,7 @@ namespace Raven
 		// ReloadService::HashContent of Bytes, computed where the file was decoded (a worker, for background
 		// loads and reloads), so starting the asset's watch never hashes a large file on the main thread.
 		std::uint64_t BytesHash = 0;
-		std::variant<FbxMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader> Data;
+		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage> Data;
 	};
 
 	struct ManagedAsset
@@ -48,6 +49,8 @@ namespace Raven
 		std::shared_ptr<const SoundEvent> Sound;
 		std::shared_ptr<const MaterialDefinition> Material;
 		std::shared_ptr<const MaterialShader> Shader;
+		// A sky stays decoded on the CPU; the renderer builds its lighting from it (docs/VisualQualityDesign.md, V4).
+		std::shared_ptr<const SkyImage> Sky;
 		// Bumped by every committed reload and by a background load's arrival, so holders of a lease can
 		// tell new contents.
 		std::uint64_t Revision = 0;

@@ -1,0 +1,45 @@
+// Automatic exposure's measurement (docs/VisualQualityDesign.md, V5): a histogram of the scene's luminance in
+// cd/m², 128 bins of log2 luminance from 2^-10 to 2^20, from one pixel in each 4 x 4 block. The scene holds
+// exposed values, so each is divided by the exposure the frame used.
+
+[[vk::binding(0, 0)]] Texture2D<float4> RavenTextures[];
+[[vk::binding(0, 1)]] RWStructuredBuffer<uint> Bins;
+
+struct ExposureConstants
+{
+	uint Element;
+	uint Width;
+	uint Height;
+	// One over the exposure the frame was drawn with.
+	float InverseExposure;
+};
+
+[[vk::push_constant]] ExposureConstants Exposure;
+
+static const uint BinCount = 128;
+static const float MinLog = -10.0;
+static const float LogRange = 30.0;
+
+groupshared uint GroupBins[BinCount];
+
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+	if (index < BinCount)
+		GroupBins[index] = 0u;
+	GroupMemoryBarrierWithGroupSync();
+	const uint2 texel = id.xy * 4u + 1u;
+	if (texel.x < Exposure.Width && texel.y < Exposure.Height)
+	{
+		const float3 color = RavenTextures[Exposure.Element].Load(int3(texel, 0)).rgb;
+		const float luminance = dot(color, float3(0.2126, 0.7152, 0.0722)) * Exposure.InverseExposure;
+		if (luminance > 0.0 && !isinf(luminance) && !isnan(luminance))
+		{
+			const float position = saturate((log2(luminance) - MinLog) / LogRange);
+			InterlockedAdd(GroupBins[min(uint(position * BinCount), BinCount - 1u)], 1u);
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (index < BinCount && GroupBins[index] != 0u)
+		InterlockedAdd(Bins[index], GroupBins[index]);
+}

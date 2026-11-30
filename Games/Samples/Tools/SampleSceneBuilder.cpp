@@ -97,7 +97,14 @@ namespace Samples
 				for (const auto& [partName, value] : tints)
 					if (partName == node.Name)
 						partTint = value;
-				Mesh(names.back(), node.Part, local, partTint, material);
+				// A glTF part brings its own material file; FBX parts take the given material.
+				auto partMaterial = material;
+				if (node.Material.IsValid())
+				{
+					partMaterial.Material.Id = node.Material;
+					partMaterial.Lit = true;
+				}
+				Mesh(names.back(), node.Part, local, partTint, partMaterial);
 			}
 			else
 				Group(names.back(), local);
@@ -235,8 +242,10 @@ namespace Samples
 		m_Registry.Add(state, AttemptComponent{});
 		DemoComponent demo;
 		demo.WinSound = m_WinSound;
-		demo.OrbitAnimation = !m_AuthoredMotion;
+		demo.OrbitAnimation = m_DemoExtras && !m_AuthoredMotion;
 		m_Registry.Add(state, demo);
+		if (!m_DemoExtras)
+			return CaptureScene(m_Scene);
 
 		// The transparency demo: two opaque and two overlapping transparent quads.
 		const AssetRef<TextureAsset> grid{ AssetId::Parse("7a590cee-ec82-4a27-927f-860e64619c19") };

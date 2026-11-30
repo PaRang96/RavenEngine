@@ -17,6 +17,7 @@ namespace Raven
 	class JobSystem;
 	class VulkanContext;
 	class VulkanTexture;
+	struct SkyImage;
 	class AudioPlayer;
 	struct ManagedAsset;
 	struct SoundEvent;
@@ -41,6 +42,8 @@ namespace Raven
 		RAVEN_API const SoundEvent* GetSoundEvent() const noexcept;
 		// A material asset's parsed contents; null for other kinds.
 		RAVEN_API const MaterialDefinition* GetMaterial() const noexcept;
+		// A sky asset's decoded image, shared with the renderer that lights with it; null for other kinds.
+		RAVEN_API std::shared_ptr<const SkyImage> GetSky() const noexcept;
 		// A material shader asset's compiled program and parameters; null for other kinds.
 		RAVEN_API const MaterialShader* GetMaterialShader() const noexcept;
 		// Changes with every reload committed to the asset, and when a background load arrives; holders

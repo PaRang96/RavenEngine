@@ -13,10 +13,21 @@ struct FragmentInput
 	[[vk::location(2)]] nointerpolation uint Texture : TEXCOORD1;
 };
 
-float4 PSMain(FragmentInput input) : SV_Target0
+// Sprites leave their motion to the camera (RavenCameraMotion in Raven/Material.hlsli); the blended
+// pipeline does not write it.
+struct FragmentOutput
+{
+	float4 Color : SV_Target0;
+	float2 Motion : SV_Target1;
+};
+
+FragmentOutput PSMain(FragmentInput input)
 {
 	const float4 color = RavenSampleClamped(input.Texture, input.UV) * input.Tint;
 	if (RavenSpriteCutout && color.a < 0.5)
 		discard;
-	return color;
+	FragmentOutput output;
+	output.Color = color;
+	output.Motion = float2(65504.0, 65504.0);
+	return output;
 }

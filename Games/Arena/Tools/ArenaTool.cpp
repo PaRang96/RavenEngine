@@ -289,10 +289,14 @@ namespace
 		arena.Add(camera, ECS::ActiveCameraComponent{});
 		arena.Add(camera, rig);
 
+		// An afternoon sun and clear sky in real-world units (docs/VisualQualityDesign.md, V-D); the camera's
+		// default exposure, EV100 15, suits it.
 		ECS::LightingComponent sun;
-		sun.Ambient = { 0.4f, 0.42f, 0.48f };
 		sun.Direction = Normalize(Vec3{ -0.35f, 0.5f, -1.0f });
-		sun.Color = { 0.75f, 0.72f, 0.65f };
+		sun.SunIlluminance = 90000.0f;
+		sun.SunTemperature = 5600.0f;
+		sun.SkyLuminance = 7000.0f;
+		sun.SkyTemperature = 9000.0f;
 		arena.Add(arena.Create("sun"), sun);
 
 		const auto state = arena.Create("$arena");

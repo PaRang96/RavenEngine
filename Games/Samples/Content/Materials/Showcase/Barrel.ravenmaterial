@@ -1,0 +1,10 @@
+raven-material 1
+# Metal-banded barrels. Poly Haven metal_plate (CC0), docs/VisualQualityDesign.md V2.
+id 87d80a6b-2d78-4328-83a0-89ccfcd94fe2
+texture base-color 7fc0f317-6e92-4e15-8ca7-6cbd02bd646d repeat
+texture normal 17cc1837-09b5-4366-840d-3515496a4003 repeat
+texture orm c67f159a-725b-47d4-a09a-d95f4c14097d repeat
+metallic 1
+roughness 1
+uv-scale 2 2
+lit

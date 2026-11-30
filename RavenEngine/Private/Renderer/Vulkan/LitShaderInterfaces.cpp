@@ -11,31 +11,46 @@ namespace Raven
 	std::vector<std::uint32_t> FrameOffsets()
 	{
 		return { offsetof(FrameUniformData, ViewProjection), offsetof(FrameUniformData, View),
-			offsetof(FrameUniformData, CameraPosition), offsetof(FrameUniformData, Ambient),
-			offsetof(FrameUniformData, LightDirection), offsetof(FrameUniformData, LightColor),
-			offsetof(FrameUniformData, Time) };
+			offsetof(FrameUniformData, CameraPosition), offsetof(FrameUniformData, SunDirection),
+			offsetof(FrameUniformData, SunIlluminance), offsetof(FrameUniformData, SkyLuminance),
+			offsetof(FrameUniformData, Exposure), offsetof(FrameUniformData, Time),
+			offsetof(FrameUniformData, ShadowViewProjection), offsetof(FrameUniformData, ShadowEnds),
+			offsetof(FrameUniformData, ShadowBlendStarts), offsetof(FrameUniformData, ShadowTexels),
+			offsetof(FrameUniformData, Shadow), offsetof(FrameUniformData, Debug),
+			offsetof(FrameUniformData, PreviousViewProjection), offsetof(FrameUniformData, Jitter),
+			offsetof(FrameUniformData, Environment) };
 	}
 
-	// RavenFragmentInput in Raven/Material.hlsli, version 2 (B0 contract 1).
+	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):
+	// location 3 is the tangent, and locations 4 and 5 are retired.
 	std::vector<ShaderStageVariable> LitStageVariables()
 	{
-		return { { 0, 3 }, { 1, 2 }, { 2, 3 }, { 3, 4 }, { 4, 3 }, { 5, 3 }, { 6, 1, true }, { 7, 1, true }, { 8, 3 } };
+		return { { 0, 3 }, { 1, 2 }, { 2, 3 }, { 3, 4 }, { 6, 1, true }, { 7, 1, true }, { 8, 3 }, { 9, 4 } };
+	}
+
+	// What Shadow.vert.hlsl writes: the lit stage's UV and material locations.
+	std::vector<ShaderStageVariable> ShadowStageVariables()
+	{
+		return { { 1, 2 }, { 7, 1, true } };
 	}
 
 	// The fixed interfaces reloaded shaders are checked against (docs/HotReloadDesign.md, H2).
 	ShaderInterface LitVertexInterface()
 	{
 		ShaderInterface result;
-		result.Inputs = { { 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 2 } };
+		result.Inputs = { { 0, 3 }, { 1, 3 }, { 2, 3 }, { 3, 2 }, { 4, 4 } };
 		result.Outputs = LitStageVariables();
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
 		// The vertex stage sees the objects, visible slots and materials of the scene set, and a material's
 		// vertex offset may read its values (B0 contract 2).
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
-			if (buffer.Binding <= 2 || buffer.Binding == RavenSceneMaterialValuesBinding)
+			if (buffer.Binding <= 2 || buffer.Binding == RavenSceneMaterialValuesBinding ||
+				buffer.Binding == RavenScenePreviousObjectsBinding)
 				result.Buffers.push_back(std::move(buffer));
 		using Kind = ShaderImageBinding::Kind;
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+		// The view being drawn (Color.vert.hlsl's RavenView): 0 is the camera, then the shadow cascades.
+		result.PushConstantOffsets = { 0 };
 		return result;
 	}
 
@@ -46,13 +61,33 @@ namespace Raven
 		ShaderInterface result;
 		result.Kind = ShaderInterface::Stage::Fragment;
 		result.Inputs = LitStageVariables();
-		result.Outputs = { { 0, 4 } };
+		// The color and the motion (docs/VisualQualityDesign.md, V-C).
+		result.Outputs = { { 0, 4 }, { 1, 2 } };
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
 			if (buffer.Binding == RavenSceneMaterialsBinding || buffer.Binding == RavenSceneMaterialValuesBinding)
 				result.Buffers.push_back(std::move(buffer));
 		using Kind = ShaderImageBinding::Kind;
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+		return result;
+	}
+
+	// The shadow pass's vertex program (Shadow.vert.hlsl): position and UV in; UV and material out.
+	ShaderInterface ShadowVertexInterface()
+	{
+		auto result = LitVertexInterface();
+		result.Inputs = { { 0, 3 }, { 3, 2 } };
+		result.Outputs = ShadowStageVariables();
+		return result;
+	}
+
+	// The shadow pass's cut-out fragment shader (Shadow.frag.hlsl): what Shadow.vert.hlsl writes, the
+	// materials, no output.
+	ShaderInterface ShadowFragmentInterface()
+	{
+		auto result = LitFragmentInterface();
+		result.Inputs = ShadowStageVariables();
+		result.Outputs.clear();
 		return result;
 	}
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Raven/Assets/AssetRef.hpp"
 #include "Raven/ECS/Component.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Components/TransformComponent.hpp"
@@ -18,6 +19,26 @@ namespace Raven::ECS
 		Orthographic = 1,
 	};
 
+	// How the camera sets its exposure (docs/VisualQualityDesign.md, V5). Pinned values, only appended.
+	enum class CameraExposureMode : std::uint8_t
+	{
+		// ExposureEv100 as set.
+		Manual = 0,
+		// Adapts to the scene's brightness like an eye, within the limits, offset by ExposureCompensation.
+		Automatic = 1,
+	};
+
+	// How the camera turns light into display colors (docs/VisualQualityDesign.md, V5, T12). Pinned values.
+	enum class CameraToneMapper : std::uint8_t
+	{
+		// Bright colors roll off softly toward white, keeping their hue (Blender's default since 4.0).
+		AgX = 0,
+		// Colors below the highlights stay exactly as authored (Khronos PBR Neutral), for products and UI art.
+		Neutral = 1,
+		// The film industry's look, with more contrast and saturation (ACES, Hill's fit).
+		Aces = 2,
+	};
+
 	struct CameraComponent : Component
 	{
 		CameraProjectionMode ProjectionMode = CameraProjectionMode::Perspective;
@@ -28,10 +49,34 @@ namespace Raven::ECS
 
 		float NearPlane = 0.1f;
 		float FarPlane = 100.0f;
+		// Exposure in EV100 (docs/VisualQualityDesign.md, V-D): about 15 in sunlight, 12 overcast, 7 indoors,
+		// 0 on a moonlit night. Higher values make the image darker, as on a real camera.
+		float ExposureEv100 = 15.0f;
+
+		// The look (docs/VisualQualityDesign.md, V5).
+		CameraExposureMode ExposureMode = CameraExposureMode::Manual;
+		// Automatic exposure: added EV, the EV100 range it stays in, and the seconds it takes to adapt most of
+		// the way, as an eye does.
+		float ExposureCompensation = 0.0f;
+		float AutoExposureMinEv100 = -4.0f;
+		float AutoExposureMaxEv100 = 18.0f;
+		float AdaptationSeconds = 1.0f;
+		CameraToneMapper ToneMapper = CameraToneMapper::AgX;
+		// 1 keeps the image as lit; above it, darks get darker and lights lighter around middle grey.
+		float Contrast = 1.0f;
+		// 0 is grey, 1 as lit, above 1 more colorful.
+		float Saturation = 1.0f;
+		// The color temperature in kelvin that appears white, as on a camera: set it to the light's to neutralize
+		// that light's tint; lower values cool the image, higher ones warm it.
+		float WhiteBalance = 6500.0f;
+		// A color grading table, as a linear texture of N slices of N x N side by side (N^2 wide, N high),
+		// applied to display colors; none leaves them as they are.
+		AssetRef<TextureAsset> GradingTable;
 
 		RAVEN_COMPONENT(Raven::ECS::CameraComponent,
 			ProjectionMode, VerticalFovRadians, OrthographicHeight,
-			NearPlane, FarPlane);
+			NearPlane, FarPlane, ExposureEv100, ExposureMode, ExposureCompensation, AutoExposureMinEv100,
+			AutoExposureMaxEv100, AdaptationSeconds, ToneMapper, Contrast, Saturation, WhiteBalance, GradingTable);
 
 		Mat4 GetProjection(float aspect) const
 		{

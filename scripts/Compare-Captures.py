@@ -77,7 +77,7 @@ def wait_for_frame(path, process, timeout):
     raise RuntimeError(f"Timed out waiting for {path}")
 
 
-def capture(directory, preset, timeout):
+def capture(directory, preset, timeout, scenes=SCENES):
     executable = ROOT / "out/build" / preset / "RavenEngine/RavenEngine.exe"
     if not executable.is_file():
         raise SystemExit(f"Build {preset} first: {executable} is missing")
@@ -85,7 +85,7 @@ def capture(directory, preset, timeout):
     # The engine runs from its own folder, so the screenshot layer needs an absolute path.
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    for name in SCENES:
+    for name in scenes:
         if name not in ids:
             raise SystemExit(f"{name} is not a scene of Games/Samples/Content")
         frames = directory / f"{name}.frames"
@@ -176,6 +176,8 @@ def main():
     capture_mode.add_argument("directory", type=Path)
     capture_mode.add_argument("--preset", default="x64-release", choices=("x64-debug", "x64-release"))
     capture_mode.add_argument("--timeout", type=float, default=60)
+    capture_mode.add_argument("--scenes", nargs="+", default=list(SCENES),
+                              help="scene names under Games/Samples/Content/Levels (default: the six reference scenes)")
     compare_mode = modes.add_parser("compare", help="compare candidate captures with references")
     compare_mode.add_argument("reference", type=Path)
     compare_mode.add_argument("candidate", type=Path)
@@ -183,7 +185,7 @@ def main():
     compare_mode.add_argument("--max-delta", type=int, default=2)
     args = parser.parse_args()
     if args.mode == "capture":
-        capture(args.directory, args.preset, args.timeout)
+        capture(args.directory, args.preset, args.timeout, args.scenes)
         return 0
     return 1 if compare(args.reference, args.candidate, args.max_fraction, args.max_delta) else 0
 

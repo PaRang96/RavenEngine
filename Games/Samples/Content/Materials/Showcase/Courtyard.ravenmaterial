@@ -1,0 +1,10 @@
+raven-material 1
+# The courtyard's stone paving. Poly Haven stone_tiles (CC0), docs/VisualQualityDesign.md V2.
+id e47fce16-2c02-4ce3-b7a6-8c2eea266101
+texture base-color f524a705-7d40-4ff5-aa2a-228ff8dde696 repeat
+texture normal 654a9ab2-1561-4d04-9523-aa72d5bc70a9 repeat
+texture orm c30dce90-8249-420f-8b80-9c261591e1b6 repeat
+metallic 0
+roughness 1
+uv-scale 15 15
+lit

@@ -20,6 +20,7 @@ namespace Raven
 	// Bindings of the scene set that material shaders read (Shaders/GpuScene.hlsli).
 	inline constexpr std::uint32_t RavenSceneMaterialsBinding = 2;
 	inline constexpr std::uint32_t RavenSceneMaterialValuesBinding = 7;
+	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
 	class VulkanFrameTimeline;
 	class VulkanUploadRing;
 	struct VulkanMeshData;
@@ -31,6 +32,10 @@ namespace Raven
 	// (docs/RenderingContentDesign.md, B0 contract 3). Blended sprites are culled and sorted back to
 	// front on the CPU and drawn by one instanced draw (B0 contract 4). The context owns one; it
 	// follows whichever world it is given.
+	//
+	// The world's buffers are shared; each view has its own visible list, indirect commands and sets
+	// (docs/VisualQualityDesign.md, T3). View 0 is the camera, which alone draws blended sprites and
+	// reports its visible count; shadow views follow.
 	class VulkanGpuScene
 	{
 	public:
@@ -44,6 +49,23 @@ namespace Raven
 
 		// Set 2 of the lit pipeline and set 0 of the culling passes.
 		VkDescriptorSetLayout GetLayout() const noexcept { return m_Layout; }
+
+		// The camera's view; shadow views take the indices after it.
+		static constexpr std::uint32_t CameraView = 0;
+		// Creates views up to count (never fewer than the camera's); their buffers follow the world.
+		void ReserveViews(std::uint32_t count);
+		std::uint32_t GetViewCount() const noexcept { return static_cast<std::uint32_t>(m_Views.size()); }
+
+		// One view to cull this frame: its planes, (x, y, z, w) with visible bounds where dot + w >= 0, were
+		// pushed into the slot's upload ring at PlaneOffset. A camera has its frustum's six; a shadow cascade its
+		// caster volume (docs/VisualQualityDesign.md, T8).
+		static constexpr std::uint32_t MaxCullPlanes = 16;
+		struct CullView
+		{
+			std::uint32_t View = CameraView;
+			VkDeviceSize PlaneOffset = 0;
+			std::uint32_t PlaneCount = 0;
+		};
 
 		// What reloaded shaders must match (docs/HotReloadDesign.md, H2): the scene buffers as
 		// this class writes them, bound at the given set, and each compute pass's interface.
@@ -62,18 +84,18 @@ namespace Raven
 		// Writes the planned records into the slot's ring after its Begin, and names the ring and
 		// buffers in the slot's set. The slot's previous frame has completed.
 		void Upload(std::size_t slot, VulkanUploadRing& ring);
-		// Outside rendering: apply uploads, then cull into the indirect commands.
-		void RecordPrepare(VkCommandBuffer commands, std::size_t slot, const Mat4& viewProjection) const;
-		// Inside rendering, with the lit pipeline's bindless and frame sets: every pipeline range with
-		// the pipeline pipelineFor gives it, skipping ranges it gives none. Material shaders (B4) pick
+		// Outside rendering: apply uploads, then cull every given view into its indirect commands.
+		void RecordPrepare(VkCommandBuffer commands, std::size_t slot, std::span<const CullView> views) const;
+		// Inside rendering, with the lit pipeline's bindless and frame sets: every pipeline range of view
+		// with the pipeline pipelineFor gives it, skipping ranges it gives none. Material shaders (B4) pick
 		// one per range; debug views draw the meshes with one.
 		using PipelineFor = std::function<const VulkanColorPipeline*(const DrawPipelineKey&)>;
-		void RecordDraw(VkCommandBuffer commands, std::size_t slot, const PipelineFor& pipelineFor,
+		void RecordDraw(VkCommandBuffer commands, std::size_t slot, std::uint32_t view, const PipelineFor& pipelineFor,
 			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices) const;
-		// The visible blended sprites, back to front in one draw (B0 contract 4).
+		// The camera's visible blended sprites, back to front in one draw (B0 contract 4).
 		void RecordBlended(VkCommandBuffer commands, std::size_t slot, const VulkanColorPipeline& pipeline,
 			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices) const;
-		// After rendering: copy the commands for the visible-count readback.
+		// After culling: copy the camera's commands for the visible-count readback.
 		void RecordReadback(VkCommandBuffer commands, std::size_t slot) const;
 		// The frame was submitted: its upload is now part of the GPU state.
 		void Commit(std::size_t slot) noexcept;
@@ -117,9 +139,17 @@ namespace Raven
 			std::uint32_t Count = 0;
 		};
 
+		// What one view culls into: its visible list and commands, and the sets that name them.
+		struct ViewBuffers
+		{
+			Storage Visible;
+			Storage Commands;
+			VkDescriptorPool Pool = VK_NULL_HANDLE;
+			std::array<VkDescriptorSet, FrameSlots> Sets{};
+		};
+
 		struct Slot
 		{
-			VkDescriptorSet Set = VK_NULL_HANDLE;
 			std::shared_ptr<const VulkanBuffer> Readback;
 			std::uint32_t ReadbackGroups = 0;
 			// Which of the read-back commands draw sprites.
@@ -133,6 +163,8 @@ namespace Raven
 			VkDeviceSize ValuesOffset = 0;
 			VkDeviceSize BlendOffset = 0;
 			VkBuffer Ring = VK_NULL_HANDLE;
+			// Whether the previous transforms are copied after this frame's upload rather than before it.
+			bool PreviousAfterUpload = true;
 		};
 
 		// One blended sprite in this frame's sort, as two unsigned keys: layer and order, then far-to-near
@@ -159,18 +191,18 @@ namespace Raven
 		VulkanFrameTimeline& m_Timeline;
 		VkDevice m_Device = VK_NULL_HANDLE;
 		VkDescriptorSetLayout m_Layout = VK_NULL_HANDLE;
-		VkDescriptorPool m_Pool = VK_NULL_HANDLE;
 		VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
 		std::shared_ptr<const ComputePipelines> m_Pipelines;
 		Storage m_Objects;
-		Storage m_Visible;
+		// The object records as the previous frame drew them, for motion vectors (docs/VisualQualityDesign.md, V-C).
+		Storage m_Previous;
 		Storage m_Materials;
 		// The materials' values (B0 contract 1); filled with B4's material shaders.
 		Storage m_Values;
 		Storage m_Meshes;
-		// The command templates; copied over the commands every frame, since Cull accumulates.
+		// The command templates; copied over each view's commands every frame, since Cull accumulates.
 		Storage m_Templates;
-		Storage m_Commands;
+		std::vector<ViewBuffers> m_Views;
 		std::array<Slot, FrameSlots> m_Slots{};
 
 		// The current frame's plan. The mesh table, command order, ranges and templates persist
@@ -197,7 +229,7 @@ namespace Raven
 		std::uint64_t m_UploadedValuesRevision = ~0ull;
 		std::vector<std::uint32_t> m_MaterialSlots;
 		std::vector<GpuMaterialData> m_MaterialRecords;
-		// This frame's blended sprites, back to front, after the culled instance regions in Visible.
+		// This frame's blended sprites, back to front, after the culled instance regions in the camera's Visible.
 		std::vector<BlendEntry> m_BlendEntries;
 		std::vector<std::uint32_t> m_BlendSlots;
 		std::uint32_t m_BlendBase = 0;

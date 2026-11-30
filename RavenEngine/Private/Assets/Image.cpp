@@ -4,7 +4,9 @@
 #include "Raven/Core/Log.hpp"
 #include "Core/PathText.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -13,8 +15,9 @@
 
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+// Radiance HDR for sky photographs (docs/VisualQualityDesign.md, V4).
+#define STBI_ONLY_HDR
 #define STBI_NO_STDIO
-#define STBI_NO_LINEAR
 #define STBI_FAILURE_USERMSG
 #define STBI_MAX_DIMENSIONS 16384
 #define STB_IMAGE_STATIC
@@ -25,6 +28,34 @@ namespace Raven::Images
 {
 	namespace
 	{
+		// IEEE half precision, rounded to nearest; values beyond its range become its largest.
+		std::uint16_t ToHalf(float value)
+		{
+			const auto bits = std::bit_cast<std::uint32_t>(value);
+			const std::uint32_t sign = (bits >> 16) & 0x8000u;
+			const std::int32_t exponent = static_cast<std::int32_t>((bits >> 23) & 0xFFu) - 127 + 15;
+			std::uint32_t mantissa = bits & 0x7FFFFFu;
+			if (((bits >> 23) & 0xFFu) == 0xFFu)
+				return static_cast<std::uint16_t>(sign | (mantissa != 0 ? 0x7E00u : 0x7BFFu));
+			if (exponent >= 31)
+				return static_cast<std::uint16_t>(sign | 0x7BFFu);
+			if (exponent <= 0)
+			{
+				if (exponent < -10)
+					return static_cast<std::uint16_t>(sign);
+				mantissa |= 0x800000u;
+				const auto shift = static_cast<std::uint32_t>(14 - exponent);
+				std::uint32_t half = mantissa >> shift;
+				if ((mantissa >> (shift - 1)) & 1u)
+					++half;
+				return static_cast<std::uint16_t>(sign | half);
+			}
+			std::uint32_t half = (static_cast<std::uint32_t>(exponent) << 10) | (mantissa >> 13);
+			if (mantissa & 0x1000u)
+				++half;
+			return static_cast<std::uint16_t>(sign | std::min(half, 0x7BFFu));
+		}
+
 		constexpr std::size_t MaxEncodedBytes = 64 * 1024 * 1024;
 		constexpr std::uint64_t MaxDecodedBytes = 256 * 1024 * 1024;
 
@@ -79,6 +110,8 @@ namespace Raven::Images
 			throw ImageError(attemptedPath, "Decoded RGBA8 image exceeds the 256 MiB limit");
 		if (stbi_is_16_bit_from_memory(encoded, encodedLength))
 			throw ImageError(attemptedPath, "16-bit images are not supported by the RGBA8 loader");
+		if (stbi_is_hdr_from_memory(encoded, encodedLength))
+			throw ImageError(attemptedPath, "a high-dynamic-range image is a sky, not a texture");
 
 		// Keep decoder options local to this call's thread, including CgBI PNG normalization.
 		stbi_set_flip_vertically_on_load_thread(0);
@@ -110,5 +143,78 @@ namespace Raven::Images
 		(void)options;
 #endif
 		return image;
+	}
+
+	SkyImage DecodeSky(std::span<const std::byte> bytes, const std::filesystem::path& attemptedPath)
+	{
+		if (bytes.empty() || bytes.size() > MaxEncodedBytes || bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+			throw ImageError(attemptedPath, "A sky image must be between 1 byte and 64 MiB");
+		const auto* encoded = reinterpret_cast<const stbi_uc*>(bytes.data());
+		const int encodedLength = static_cast<int>(bytes.size());
+		if (!stbi_is_hdr_from_memory(encoded, encodedLength))
+			throw ImageError(attemptedPath, "a sky must be a Radiance HDR (.hdr) image");
+		int width = 0;
+		int height = 0;
+		if (!stbi_info_from_memory(encoded, encodedLength, &width, &height, nullptr))
+			throw ImageError(attemptedPath, DecoderError());
+		// An equirectangular sky is twice as wide as tall.
+		if (width < 16 || height < 8 || width != height * 2 || width > STBI_MAX_DIMENSIONS)
+			throw ImageError(attemptedPath, "A sky must be an equirectangular image twice as wide as tall, 16 to 16384 wide");
+		stbi_set_flip_vertically_on_load_thread(0);
+		int decodedWidth = 0;
+		int decodedHeight = 0;
+		const std::unique_ptr<float, decltype(&stbi_image_free)> decoded(
+			stbi_loadf_from_memory(encoded, encodedLength, &decodedWidth, &decodedHeight, nullptr, 3), &stbi_image_free);
+		if (!decoded)
+			throw ImageError(attemptedPath, DecoderError());
+		if (decodedWidth != width || decodedHeight != height)
+			throw ImageError(attemptedPath, "Decoded dimensions differ from the image header");
+
+		SkyImage sky;
+		sky.Width = static_cast<std::uint32_t>(width);
+		sky.Height = static_cast<std::uint32_t>(height);
+		const std::size_t texels = std::size_t{ sky.Width } * sky.Height;
+		sky.Pixels.resize(texels * 4);
+		std::vector<float> luminance(texels);
+		std::size_t brightest = 0;
+		for (std::size_t texel = 0; texel < texels; ++texel)
+		{
+			const float* rgb = decoded.get() + texel * 3;
+			const float r = std::isfinite(rgb[0]) ? std::max(rgb[0], 0.0f) : 0.0f;
+			const float g = std::isfinite(rgb[1]) ? std::max(rgb[1], 0.0f) : 0.0f;
+			const float b = std::isfinite(rgb[2]) ? std::max(rgb[2], 0.0f) : 0.0f;
+			sky.Pixels[texel * 4 + 0] = ToHalf(r);
+			sky.Pixels[texel * 4 + 1] = ToHalf(g);
+			sky.Pixels[texel * 4 + 2] = ToHalf(b);
+			sky.Pixels[texel * 4 + 3] = ToHalf(1.0f);
+			luminance[texel] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+			if (luminance[texel] > luminance[brightest])
+				brightest = texel;
+		}
+		// The sun is a few texels thousands of times brighter than the rest: anything above 64 times the median
+		// counts as sun, and the mean over the sphere weighs each row by the solid angle it covers.
+		std::vector<float> sorted(luminance);
+		std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(texels / 2), sorted.end());
+		const float median = std::max(sorted[texels / 2], 1.0e-6f);
+		sky.ClampLuminance = 64.0f * median;
+		double weighted = 0.0;
+		double weights = 0.0;
+		for (std::uint32_t row = 0; row < sky.Height; ++row)
+		{
+			const double solidAngle = std::sin((static_cast<double>(row) + 0.5) / sky.Height * 3.14159265358979);
+			for (std::uint32_t column = 0; column < sky.Width; ++column)
+			{
+				weighted += solidAngle * std::min(luminance[std::size_t{ row } * sky.Width + column], sky.ClampLuminance);
+				weights += solidAngle;
+			}
+		}
+		sky.AverageLuminance = static_cast<float>(std::max(weighted / weights, 1.0e-6));
+		const double u = (static_cast<double>(brightest % sky.Width) + 0.5) / sky.Width;
+		const double v = (static_cast<double>(brightest / sky.Width) + 0.5) / sky.Height;
+		const double azimuth = (0.5 - u) * 2.0 * 3.14159265358979;
+		const double zenith = v * 3.14159265358979;
+		sky.SunDirection = { static_cast<float>(std::cos(azimuth) * std::sin(zenith)),
+			static_cast<float>(std::sin(azimuth) * std::sin(zenith)), static_cast<float>(std::cos(zenith)) };
+		return sky;
 	}
 }

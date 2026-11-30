@@ -3,9 +3,12 @@
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
+#include "Renderer/ShadowCascades.hpp"
+#include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -17,6 +20,19 @@ namespace Raven
 	struct VulkanDrawQueue
 	{
 		FrameUniformData Frame{};
+		// The sun's shadow cascades, which the frame uniform also carries (docs/VisualQualityDesign.md, T8).
+		ShadowCascades Shadows;
+		// The camera without this frame's jitter, and whether temporal anti-aliasing starts without history
+		// (docs/VisualQualityDesign.md, V-C).
+		Mat4 UnjitteredViewProjection;
+		bool ResetHistory = true;
+		// The sky (docs/VisualQualityDesign.md, V4); none while a photograph is still loading, when the sky lights
+		// every surface evenly instead.
+		std::optional<VulkanEnvironment::Inputs> Environment;
+		// The sun's illuminance at the ground and its angular radius, for the computed sky's disc.
+		float SunIlluminance = 0.0f;
+		// The camera's look (docs/VisualQualityDesign.md, V5).
+		SceneLook Look;
 		// Developer lines, borrowed for the frame (FD-32 collider view).
 		std::span<const DebugLineVertex> DebugLines;
 		// Screen-space 2D quads drawn last (docs/UIDesign.md, section 4), borrowed for the frame.
@@ -34,7 +50,22 @@ namespace Raven
 		std::vector<TextureUpload> Uploads;
 	};
 
-	// The frame uniform: camera, lighting and the renderer's clock.
-	void BuildVulkanDrawQueue(VulkanDrawQueue& queue, const Mat4& view, const Mat4& viewProjection,
-		const SceneLighting& lighting = {}, float seconds = 0.0f, float delta = 0.0f);
+	// The camera's motion for temporal anti-aliasing (docs/VisualQualityDesign.md, V-C).
+	struct VulkanTemporalView
+	{
+		// The previous frame's view-projection without jitter; empty starts without history.
+		std::optional<Mat4> Previous;
+		// This frame's sub-pixel offset, in pixels within [-0.5, 0.5].
+		float JitterX = 0.0f;
+		float JitterY = 0.0f;
+		std::uint32_t Width = 1;
+		std::uint32_t Height = 1;
+	};
+
+	// The frame uniform: camera, lighting, the sun's shadow cascades, the camera's motion and the renderer's
+	// clock. The renderer fills in the shadow atlas's element and the debug view.
+	void BuildVulkanDrawQueue(VulkanDrawQueue& queue, const Mat4& view, const Mat4& projection,
+		const SceneLighting& lighting = {}, const ShadowSettings& shadows = {}, bool depthClamp = false,
+		std::optional<ShadowFit> fit = std::nullopt, const VulkanTemporalView& temporal = {}, float seconds = 0.0f,
+		float delta = 0.0f);
 }

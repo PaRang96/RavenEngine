@@ -52,19 +52,30 @@ namespace Raven
 		std::array<std::uint32_t, 4> Textures{};
 		// The sampler of each texture slot: the single clamp sampler until B3's sampler set.
 		std::array<std::uint32_t, 4> Samplers{};
-		// Bit 0: lit.
+		// Bit 0: lit. Bit 1: cut out below AlphaCutoff.
 		std::uint32_t Flags = 0;
 		// The material's values, after the records in the same buffer: none until B4's shaders.
 		std::uint32_t ValueOffset = 0;
 		std::uint32_t ValueCount = 0;
-		std::uint32_t Padding = 0;
+		float AlphaCutoff = 0.0f;
+		// The physically based surface (docs/VisualQualityDesign.md, T6): metallic, perceptual roughness,
+		// normal-map scale and occlusion strength. Textures 1 to 3 are the normal map, the packed
+		// occlusion-roughness-metallic map and the emissive map; element 0 means none.
+		Vec4 Surface{ 0.0f, 0.5f, 1.0f, 1.0f };
+		// Linear emissive color in RGB and its luminance in cd/m² in W.
+		Vec4 Emissive{ 1.0f, 1.0f, 1.0f, 0.0f };
+		// Texture coordinates become uv * XY + ZW.
+		Vec4 UvTransform{ 1.0f, 1.0f, 0.0f, 0.0f };
 	};
 
 	static_assert(std::is_trivially_copyable_v<GpuMaterialData>);
-	static_assert(sizeof(GpuMaterialData) == 64);
+	static_assert(sizeof(GpuMaterialData) == 112);
 	static_assert(offsetof(GpuMaterialData, Flags) == 48);
+	static_assert(offsetof(GpuMaterialData, Surface) == 64);
 
 	inline constexpr std::uint32_t GpuMaterialLit = 1;
+	// Drawn by the cut-out pipeline (docs/VisualQualityDesign.md, V2).
+	inline constexpr std::uint32_t GpuMaterialCutout = 2;
 
 	// Bit 0 hides the object (culling skips it); bit 1 records that its Tint or inline material
 	// values are not finite, which also hides it.

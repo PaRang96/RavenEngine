@@ -38,6 +38,11 @@ SPRITES = {
 }
 # Every generated scene also carries the Gallery's four transparency-demo sprites.
 DEMO_SPRITES = 4
+# The M8 showcase scenes (docs/VisualQualityDesign.md, V0), measured at the display's native resolution.
+SHOWCASE = {
+    "Overlook": "4a40e415-d516-4327-b91a-e9929d85f293",
+    "Hall": "3c98e81c-66cb-472d-96a2-cf97d1bf1e36",
+}
 EXTENT = 1280, 720
 RATE = .65
 RELEASE = "x64-release"
@@ -65,7 +70,8 @@ def generate():
 
 def read_frames(path):
     with path.open(newline="") as file:
-        return [{key: float(value) if key in ("delta_seconds", "benchmark_phase", "gpu_ns", "gpu_cull_ns") else int(value)
+        return [{key: float(value) if key in ("delta_seconds", "benchmark_phase", "gpu_ns", "gpu_cull_ns")
+                 or key.startswith("gpu_pass_") else int(value)
                  for key, value in row.items()} for row in csv.DictReader(file) if row["drawable"] == "1"]
 
 
@@ -103,7 +109,7 @@ def select_view(app, view):
 
 
 def profile(executable, directory, count, animated, watching, seconds, capture=False, place=None, view="shaded",
-            options=()):
+            options=(), all_visible=True):
     args = ["--scene", SCENE_IDS[count], *options]
     if not watching:
         args.append("--no-watch")
@@ -129,7 +135,10 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
     frames = read_frames(directory / "frames.csv")
     window = [row for row in frames if start <= row["start_ns"] < end and row["presented_ns"]]
     check(len(window) >= (4 if capture else 20), "Too few presented frames for a timing distribution")
-    check({row["visible_meshes"] for row in window} == {count}, f"Unexpected visible mesh count for {count}")
+    # The field layout shows part of the grid, so only the wall checks that every mesh is drawn.
+    visible = {row["visible_meshes"] for row in window}
+    check(visible == {count} if all_visible else 0 < min(visible) <= count + 1,
+          f"Unexpected visible mesh count for {count}")
     calls = {row["draw_calls"] for row in window}
     check(len(calls) == 1 and min(calls) > 0, "Draw count drifted during the workload")
     rates = [rate(a, b) for a, b in zip(window, window[1:])]
@@ -190,7 +199,7 @@ def measure(report, seconds, repeats):
     return results
 
 
-def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="scattered"):
+def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="scattered", layout="wall"):
     source = report / "source"
     source.mkdir()
     copy_source_tree(ROOT, source)
@@ -204,7 +213,7 @@ def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="sc
             # The snapshot's own scene tool writes the scene; the rebuild stages it with the project.
             level = f"Levels/Benchmark-{stress}.ravenscene"
             subprocess.run([str(runtime(source, preset) / "SamplesTool.exe"), "create-benchmark",
-                            str(source / CONTENT / level), str(stress), animation],
+                            str(source / CONTENT / level), str(stress), animation, layout],
                            stdout=output, stderr=subprocess.STDOUT, check=True)
             with (source / CONTENT / "Project.ravenproject").open("a", encoding="utf-8", newline="\n") as project:
                 project.write(f'scene {STRESS[stress]}\n')
@@ -256,6 +265,33 @@ def sprite_profile(executable, directory, count, seconds):
               "scene_gather": distribution(row["scene_gather_ns"] for row in window),
               "renderer_prepare": distribution(row["render_prepare_ns"] for row in window),
               "record_submit": distribution(row["record_submit_ns"] for row in window),
+              "gpu": distribution(gpu)}
+    (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
+def showcase_profile(executable, directory, name, seconds, place, options):
+    with SMOKE["run_sample"](executable, directory, ["--scene", SHOWCASE[name], "--no-watch", *options]) as app:
+        place(app)
+        app.marker(f"Loaded level '{name}.ravenscene'".encode())
+        time.sleep(1.5)
+        start = time.perf_counter_ns()
+        time.sleep(seconds)
+        end = time.perf_counter_ns()
+        place(app)
+        time.sleep(.15)  # Give the last measured slot time to deliver its timestamp pair.
+    frames = read_frames(directory / "frames.csv")
+    window = [row for row in frames if start <= row["start_ns"] < end and row["presented_ns"]]
+    check(len(window) >= 20, "Too few presented frames for a timing distribution")
+    timestamps = {row["gpu_frame_ns"]: row["gpu_ns"] for row in frames if row["gpu_frame_ns"]}
+    gpu = [timestamps[row["start_ns"]] for row in window if row["start_ns"] in timestamps]
+    check(len(gpu) >= len(window) - 2 and min(gpu) > 0, "Completed GPU timestamps are missing")
+    waits = [row["fence_wait_ns"] + row["acquire_wait_ns"] + row["present_wait_ns"] for row in window]
+    intervals = [b["start_ns"] - a["start_ns"] for a, b in zip(window, window[1:])]
+    result = {"scene": name, "frames": len(window), "draw_calls": sorted({row["draw_calls"] for row in window}),
+              "visible_meshes": sorted({row["visible_meshes"] for row in window}),
+              "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "frame": distribution(intervals),
+              "cpu_preparation": distribution(row["work_ns"] - wait for row, wait in zip(window, waits)),
               "gpu": distribution(gpu)}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
@@ -344,8 +380,20 @@ def main():
     scale.add_argument("--static", action="store_true", help="Pause the rotators (M3 100k static target)")
     scale.add_argument("--view", choices=VIEWS, default="shaded", help="Render view selected with F7 before measuring")
     scale.add_argument("--max-fps", type=int, default=0, help="Frame-rate cap passed to the host (0: none)")
+    scale.add_argument("--anti-aliasing", choices=("taa", "smaa", "none"), default="taa",
+                       help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
+    scale.add_argument("--layout", choices=("wall", "field"), default="wall",
+                       help="Stress scenes: an upright grid in view (wall), or a grid on the ground under a high camera, "
+                            "casting sun shadows (field)")
     scale.add_argument("--animation", choices=("scattered", "contiguous", "all"), default="scattered",
                        help="Which stress objects rotate and where they sit in the scene file")
+    showcase = modes.add_parser("showcase", help="The M8 showcase scenes at the display's native resolution (V0)")
+    showcase.add_argument("label")
+    showcase.add_argument("--scene", action="append", choices=tuple(SHOWCASE))
+    showcase.add_argument("--seconds", type=float, default=4)
+    showcase.add_argument("--repeats", type=int, default=3)
+    showcase.add_argument("--anti-aliasing", choices=("taa", "smaa", "none"), default="taa",
+                          help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
     sprites = modes.add_parser("sprites", help="The 10k-sprite budget scene against its control (M6B B1)")
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
@@ -363,6 +411,27 @@ def main():
     elif args.mode == "sprites":
         check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
         result = {"label": args.label, "resolution": EXTENT, **sprite_budget(report, args.seconds, args.repeats)}
+    elif args.mode == "showcase":
+        from Windows3DHighRefresh import cases, fastest_display
+
+        check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
+        display = fastest_display(SMOKE["USER"])
+        source = build_snapshot(report)
+        samples = []
+        for trial in range(1, args.repeats + 1):
+            for name in (args.scene or list(SHOWCASE)):
+                for case, options, place in cases(display, ["auto-fifo"], trial, SMOKE["USER"]):
+                    row = showcase_profile(runtime(source) / "RavenEngine.exe", report / f"{name}-{case}", name,
+                                           args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing])
+                    log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
+                    check(f"Swapchain created: {display.width} x {display.height}," in log,
+                          "The renderer did not use the selected display resolution")
+                    samples.append({"run": f"{name}-{case}", **row})
+                    print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
+                          f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
+                          flush=True)
+        result = {"label": args.label, "display": display.name, "hz": display.hz,
+                  "resolution": [display.width, display.height], "samples": samples}
     elif args.mode == "reload":
         result = hot_reload(report, args.meshes)
         print(json.dumps(result, indent=2), flush=True)
@@ -371,15 +440,17 @@ def main():
 
         check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
         display = fastest_display(SMOKE["USER"])
-        source = build_snapshot(report, stress=args.meshes, animation=args.animation)
+        source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout)
         selected = args.case or ["auto-fifo"]
         samples = []
         for trial in range(1, args.repeats + 1):
             for name, options, place in cases(display, selected, trial, SMOKE["USER"]):
                 if args.max_fps:
                     options += ["--max-fps", str(args.max_fps)]
+                options += ["--anti-aliasing", args.anti_aliasing]
                 row = profile(runtime(source) / "RavenEngine.exe", report / name, args.meshes, not args.static, True,
-                              args.seconds, place=place, view=args.view, options=options)
+                              args.seconds, place=place, view=args.view, options=options,
+                              all_visible=args.layout == "wall")
                 log = (report / name / "run.log").read_text(encoding="utf-8", errors="replace")
                 _, adapter, mode = name.split("-", 2)
                 selected_adapter = next(line.split("Selected GPU: ", 1)[1] for line in log.splitlines()
@@ -394,7 +465,8 @@ def main():
                 check(row["draw_calls"] == (6 if args.view == "wireframe" else 4), "Unexpected benchmark draw count")
                 samples.append({"run": name, "adapter": selected_adapter, "present": mode, **row})
                 print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
-        result = {"label": args.label, "view": args.view, "animation": args.animation, "max_fps": args.max_fps, "display": display.name, "hz": display.hz,
+        result = {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
+                  "max_fps": args.max_fps, "display": display.name, "hz": display.hz,
                   "resolution": [display.width, display.height], "samples": samples}
     else:
         debug = runtime(preset="x64-debug")

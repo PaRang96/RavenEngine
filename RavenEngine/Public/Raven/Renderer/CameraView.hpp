@@ -42,6 +42,8 @@ namespace Raven
 
 	// Uses a rigid view and a symmetric Raven Vulkan projection. Pixel coordinates
 	// start at the top left. The ray starts on the near plane and has unit length direction.
+	// Raven's projections are reverse-Z (docs/VisualQualityDesign.md, T5): depth is 1 on the near plane
+	// and 0 on the far plane.
 	inline std::optional<Ray> ScreenPointToRay(const CameraView& camera,
 		std::uint32_t width, std::uint32_t height, double pixelX, double pixelY)
 	{
@@ -52,8 +54,11 @@ namespace Raven
 		if (projection(0, 0) == 0.0f || projection(1, 1) == 0.0f || projection(2, 2) == 0.0f)
 			return std::nullopt;
 
-		// Clip Z is zero on the near plane. Clip W changes with depth in perspective only.
-		const float nearZ = -projection(2, 3) / projection(2, 2);
+		// Clip Z equals clip W on the near plane (depth 1). Clip W changes with depth in perspective only.
+		const float nearDenominator = projection(2, 2) - projection(3, 2);
+		if (nearDenominator == 0.0f)
+			return std::nullopt;
+		const float nearZ = (projection(3, 3) - projection(2, 3)) / nearDenominator;
 		const float nearW = projection(3, 2) * nearZ + projection(3, 3);
 		const float x = static_cast<float>(2.0 * pixelX / width - 1.0) / projection(0, 0);
 		const float y = static_cast<float>(2.0 * pixelY / height - 1.0) / projection(1, 1);
@@ -129,7 +134,8 @@ namespace Raven
 		return view;
 	}
 
-	// Symmetric view region: verticalSize is the full visible height in world units.
+	// Symmetric view region: verticalSize is the full visible height in world units. Reverse-Z: depth 1 on
+	// the near plane, 0 on the far plane, for even precision over the whole range (T5).
 	inline Mat4 OrthographicVulkanRH(float verticalSize, float aspect,
 		float nearPlane, float farPlane)
 	{
@@ -150,13 +156,15 @@ namespace Raven
 		result(0, 0) = toFloat(2.0 / (static_cast<double>(verticalSize) * aspect));
 		// Match the perspective path's positive-height Vulkan viewport.
 		result(1, 1) = toFloat(-2.0 / verticalSize);
-		result(2, 2) = toFloat(-1.0 / depthRange);
-		result(2, 3) = toFloat(-static_cast<double>(nearPlane) / depthRange);
+		result(2, 2) = toFloat(1.0 / depthRange);
+		result(2, 3) = toFloat(static_cast<double>(farPlane) / depthRange);
 		if (result(0, 0) == 0.0f || result(1, 1) == 0.0f || result(2, 2) == 0.0f)
 			throw std::invalid_argument("Orthographic parameters produce a degenerate projection");
 		return result;
 	}
 
+	// Reverse-Z (T5): depth 1 on the near plane and 0 on the far plane. With a float depth buffer this
+	// spreads precision evenly over distance instead of crowding it near the camera.
 	inline Mat4 PerspectiveVulkanRH(float verticalFovRadians, float aspect,
 		float nearPlane, float farPlane)
 	{
@@ -171,8 +179,8 @@ namespace Raven
 		result(0, 0) = focalScale / aspect;
 		// Positive-height Vulkan viewport: world/camera up must map toward the screen top.
 		result(1, 1) = -focalScale;
-		result(2, 2) = farPlane / (nearPlane - farPlane);
-		result(2, 3) = nearPlane * result(2, 2);
+		result(2, 2) = nearPlane / (farPlane - nearPlane);
+		result(2, 3) = farPlane * result(2, 2);
 		result(3, 2) = -1.0f;
 		for (const auto& column : result.Columns)
 			for (const float value : column)

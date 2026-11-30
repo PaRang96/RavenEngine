@@ -139,7 +139,7 @@ namespace Raven
 			{
 				const auto scratch = std::filesystem::temp_directory_path() / ("raven-shader-" + AssetId::Generate().ToString());
 				const auto shaderSource = ResolveAssetPath(source, record.SourcePath);
-				auto compiled = CompileHlsl(shaderSource, "ps_6_0", "PSMain", scratch);
+				auto compiled = CompileMaterialFragment(shaderSource, scratch / "fragment");
 				CompiledHlsl vertex;
 				if (compiled.Error.empty() && DeclaresVertexOffset(Files::ReadBinary(shaderSource, 1024 * 1024)))
 					vertex = CompileOffsetVertex(shaderSource, scratch / "vertex");

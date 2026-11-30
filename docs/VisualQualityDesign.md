@@ -1,0 +1,437 @@
+# M8 — Visual quality: design note
+
+Status: **decided 2026-11-30** (owner decisions V-A to V-G; T1–T18 delegated, for confirmation at the joint review). Decisions: V-A (b), the modern standard; V-B (a), 60 FPS at high quality; V-C (d), TAA with an SMAA setting; V-D: no look workflow now (with the editor), real-world units; V-E (b), glTF import and public test assets; V-F as recommended; V-G (a), built directly with one joint review. Nothing is built yet.
+
+The owner asked for visual improvement next: shadows and better visuals overall, compared with engines whose look is "beautifully controlled". This note plans one milestone, M8. It takes the renderer from today's flat, single-pass look to a modern, physically based look that designers control from one place, without giving up the engine's two strengths: 50,000 GPU-driven objects on the minimum-spec laptop, and live reload of everything.
+
+The direction is already decided (ROADMAP planning decision 17, [FD-26](RenderingContentDesign.md#fd-26--lighting-in-v1)): physically based materials plus global illumination, reached through directional shadows first. M6B kept that path open: four texture slots that fit the PBR set, a lighting function behind `RavenApplyLighting` in `Raven/Material.hlsli`, and tangents planned to join the vertex with PBR. M8 builds that path up to global illumination, which stays the step after M8 (section 9).
+
+Windows is the head platform (planning decision 21); macOS and Linux follow through the platform interfaces. Nothing here is platform-specific beyond Vulkan 1.2, which MoltenVK covers.
+
+## 1. What exists (checked 2026-11-30)
+
+- **One pass, straight to the screen.** `VulkanClearPass::Record` begins one dynamic-rendering pass on the swapchain image (`B8G8R8A8_SRGB`, hardware sRGB encoding) with a 32-bit depth buffer, one sample per pixel. Inside it: lit indirect draws, sprites, blended sprites, debug lines, the UI overlay. No image is rendered offscreen; depth is not kept after the pass.
+- **Lighting:** Lambert diffuse from one sun plus a flat ambient color: `albedo * (ambient + sunColor * max(dot(N, L), 0))`. No specular highlight, no shadow, no sky. Light comes from the first `LightingComponent` through the frame uniform.
+- **Materials:** a 64-byte GPU record with a base color, four bindless texture slots (only base color is used by the engine shader), per-slot samplers and up to sixteen `float4` values for material shaders. Textures are RGBA8, sRGB or linear by sidecar, with GPU mips. Anisotropic filtering is off.
+- **Vertices:** 44 bytes (position, color, normal, UV); no tangent.
+- **GPU-driven path:** 128-byte object records, frustum culling of one view into fixed-count indirect commands. Visible lists and commands are single per-world buffers: the per-view split that FD-25 asked for is not in the code yet.
+- **Cost today:** about 2.5–3.0 ms of GPU time per frame for the 50k benchmark at the laptop's native 2560 × 1440, at 165 FPS ([ReleaseDesign.md](ReleaseDesign.md#r8--exit-check-2026-11-28)). Three GPU timestamps per frame (start, after culling, end).
+- **Iteration:** every engine shader and every material shader reloads live, checked against the C++ layouts (`ShaderInterface`). F7 cycles shaded, unlit, normals and wireframe views.
+- **Image checks:** six scenes compared against reference captures within 2/255 per channel. Any lighting change moves most pixels, so each step that changes the look rebaselines them deliberately, as B4 did.
+
+## 2. What "beautifully controlled" takes
+
+A modern look comes from a handful of parts that only work well together. Each is listed with what it changes on screen.
+
+| Part | What players see | Today |
+| --- | --- | --- |
+| Directional shadows | Objects sit on the ground; shapes read clearly; time of day becomes possible | None |
+| Physically based materials (PBR) | Metal looks like metal, plastic like plastic; highlights and reflections that respond to light and view | Diffuse only |
+| Normal maps and tangents | Surface detail (seams, scratches, bricks) without extra geometry | None |
+| Sky and image-based lighting (IBL) | Ambient light and reflections that come from the sky, so objects belong to their environment | One flat ambient color |
+| HDR rendering, exposure and tone mapping | Bright sun and dark shade in one image without washing out; a film-like, controlled color response | 8-bit, straight to screen |
+| Ambient occlusion | Contact shading in corners and under objects | None |
+| Bloom | Bright lights and highlights glow softly | None |
+| Fog and atmosphere | Depth and distance; mood | None |
+| Anti-aliasing | Clean edges; no shimmering on thin or shiny details | None |
+| One "look" per scene | Designers set exposure, color, fog, bloom and sky in one place and see it live | Light component only (the workflow comes with the editor, V-D) |
+
+### How other engines do it
+
+| Engine | Lighting model | Shadows | Global illumination | Anti-aliasing | Look control |
+| --- | --- | --- | --- | --- | --- |
+| Unreal 5 | PBR, deferred | Virtual shadow maps | Lumen (software and hardware ray tracing) | TSR (temporal upscaling) | Post-process volumes; physical camera |
+| Unity URP | PBR, forward or Forward+ | Cascaded shadow maps | Baked lightmaps, probes | FXAA, SMAA, TAA, MSAA | Volume profiles |
+| Godot 4 | PBR, Forward+ | Cascaded shadow maps | SDFGI, VoxelGI, baked lightmaps | MSAA, FXAA, TAA | Environment resource (tone map, glow, fog, adjustments) |
+| Bevy | PBR, forward | Cascaded shadow maps | Light probes, experimental solari | MSAA, FXAA, SMAA, TAA | Camera components (tone mapping, bloom, exposure) |
+
+The shared core of Unity URP, Godot 4 and Bevy is the same: physically based materials in the glTF metallic-roughness model, cascaded sun shadows, sky-based ambient light and reflections, HDR with a filmic tone mapper, screen-space ambient occlusion, bloom, fog, anti-aliasing, and one per-scene resource that controls the look. Unreal adds film-grade features (virtual shadows, Lumen, temporal upscaling) at a cost the minimum-spec laptop cannot carry at 50k objects. **M8 targets that shared core**, built so that global illumination and temporal upscaling can follow without rework.
+
+## 3. Target genres: RTS and RPG
+
+The owner's target genres for Raven are RTS and RPG (2026-11-30). No such game is being built now: M8 stays a general renderer milestone with engine samples only, but what those genres need sets its priorities:
+
+| Need | RTS | RPG | Effect on M8 (general engine features) |
+| --- | --- | --- | --- |
+| Camera | High and tilted, over a wide area | Third person, close to the ground, and indoors | Shadow cascades tuned for both: a wide middle range from above, sharp detail near a close camera |
+| Many objects | Hundreds to thousands of units and buildings | Crowds, props, foliage | GPU culling per shadow cascade (T8) keeps every object casting a shadow |
+| Many lights | Explosions, spells, night battles | Torches, lamps, interiors, spells | Point and spot lights move into M8 (V-F), clustered so hundreds stay affordable |
+| Time of day | Day and night maps | Day and night cycle | The procedural sky updates sun, sky light and reflections as the sun moves (T9) |
+| Readability | Selection circles, health bars, fog of war, unit outlines | Interaction highlights, ground markers | Decals and outlines as general features (V-F); a screen mask hook a game fills for fog of war |
+| Ground | Large terrain | Large terrain | Not a renderer-effects feature: terrain is its own milestone after M8, built on M8's materials and shadows |
+| Characters | Animated units | Animated characters | Skeletal animation is not in v1 (decision 10); both genres need it, so it is the main candidate after M8 |
+
+Frame rate matters differently than in an action game: strategy and role-playing games are usually played at 60 FPS, so image quality takes priority over very high frame rates (V-B). The showcase scenes (V0) are engine samples that put these situations on screen, not game content.
+
+## 4. Constraints
+
+- **The minimum-spec laptop** (i7-12700H, RTX 3070 Ti Laptop GPU) must meet every target, at its native 2560 × 1440.
+- **Scale stays:** the 50k benchmark keeps working, culled on the GPU, including into shadow views.
+- **Live iteration stays:** every new shader, the scene's lighting and camera settings and the sky reload while the game runs, with last-good recovery.
+- **No throwaway:** each step builds a part that later steps keep. Global illumination (next) and temporal upscaling must slot in without replacing M8's parts.
+- **Third-party code is never edited.** A new library comes in as a byte-identical upstream copy with its settings in `cmake/Raven<Lib>.cmake`, a swap script, and access only through Raven's own seam.
+- **Threads and processes are studied** for each part (section 7).
+
+## 5. Owner decisions
+
+These change what players or designers see, the scope, or what is downloaded. They are brought one at a time.
+
+**V-A decided 2026-11-30 (owner): (b), the modern standard.**
+
+**V-B decided 2026-11-30 (owner): (a), 60 FPS at high quality and about 120 FPS at medium.** Standing rule from the owner: 60 FPS on the minimum-spec laptop is always the minimum, unless a specific reason is given and accepted.
+
+**V-C decided 2026-11-30 (owner): (d), TAA by default, with SMAA as a player setting.**
+
+**V-D decided 2026-11-30 (owner):** "About the lookdev, do not consider now. It should be considered with editor. Unit should follow real world unit." M8 builds no look-development workflow: no look asset and no blending volumes. Its settings stay plain scene components, like today's `LightingComponent` (option (a)), so they reload with the scene and an editor can author them later without a format change; the look workflow (a shared look asset, blending volumes, presets) is designed together with the editor. Every value uses real-world units (option (i)): illuminance in lux, luminous power in lumens, exposure in EV, color temperature in kelvin.
+
+**V-E decided 2026-11-30 (owner): (b), glTF 2.0 import through cgltf (vendored unmodified) plus public test assets** (Khronos glTF sample models, Poly Haven HDR skies). Each download is asked for separately, with its source and size, and each asset's license is recorded beside it. FBX import stays as it is.
+
+**V-F decided 2026-11-30 (owner): the recommended split.** Everything listed below as in M8 is built in M8; the later items wait for their triggers.
+
+**V-G decided 2026-11-30 (owner): (a).** All of M8 is built directly, step by step, each step verified before the next, with one joint review at the end and no review in between; nothing is pushed without the owner's approval. Each download still waits for the owner's yes.
+
+### V-A — The visual target
+
+| Option | What it means | Strengths | Costs |
+| --- | --- | --- | --- |
+| (a) Clean stylized | Better shading, shadows and tone mapping on today's simple materials | Least work; fits simple-shape games | Does not reach "modern"; PBR comes later anyway (decision 17) |
+| (b) **Modern standard (recommended)** | The shared core of Unity URP, Godot 4 and Bevy (section 2) | Matches what players expect from current games; standard assets (glTF, Blender, Substance) look right; keeps the GI path | The full milestone of work |
+| (c) High-end realistic | (b) plus ray-traced shadows and reflections or real-time GI now | Closest to Unreal | Ray tracing excludes macOS and older GPUs; 50k at native resolution is out of reach on the laptop; much larger scope |
+
+### V-B — The frame-rate target on the minimum-spec laptop
+
+This sets the GPU budget for everything in M8, at 2560 × 1440.
+
+| Option | GPU budget per frame | Strengths | Costs |
+| --- | --- | --- | --- |
+| (a) **60 FPS at high quality, about 120 FPS at medium (recommended for the target genres)** | 16.6 ms at high; 8.3 ms at medium | Every effect at full quality, the usual target for strategy and role-playing games; players who want more frames choose medium | High quality is not 120 FPS on the laptop |
+| (b) 120 FPS for typical scenes, 60 FPS for the 50k benchmark | 8.3 ms typical; 16.6 ms at 50k | Smooth for fast action games | Effects at high quality must fit 8.3 ms, so shadows and AO lose detail |
+| (c) 165 FPS everywhere | 6 ms | Matches today's speed | Little room: shadows and post effects at reduced quality |
+
+### V-C — Anti-aliasing
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) MSAA 4× | Sharp, stable geometry edges; no smearing | Does not fix shimmer on shiny or thin details; about 4× the color and depth memory; costly at 1440p with HDR; does not lead to upscaling |
+| (b) FXAA or SMAA (one-frame post filter) | Cheap; no motion data needed | Softens the whole image; weak on moving details |
+| (c) **TAA, temporal anti-aliasing (recommended)** | Cleans edges and shiny-detail shimmer; also smooths shadows and AO; the base for later upscaling (FSR, DLSS, a render scale) that buys back GPU time | Needs motion vectors (previous transforms for 50k objects) and camera jitter; can ghost or blur if tuned badly, so a sharpening pass and careful rejection come with it |
+| (d) TAA plus SMAA as a fallback setting | Players who dislike temporal blur can switch | A second path to keep working |
+
+### V-D — How designers control the look
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) Settings on components, as today's `LightingComponent` | Simple; already exists | Spread over entities; hard to share a look between scenes |
+| (b) A per-scene look asset, `.ravenlook`: sun, sky, exposure, tone mapping, color grading, fog, bloom and AO strength, hot-reloaded and shared by scenes; components keep only what moves (the sun's direction for time of day) | One place to set and compare the look; reloads live; scenes share a look; like Godot's Environment and Unity's Volume profile | A new asset kind |
+| (c) (b) plus local volumes that blend looks by camera position | Interiors and exteriors each get their own look | Blending and volumes; an editor helps more than text |
+
+And the units designers type, inside the same decision:
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (i) **Physical units (chosen):** sun in lux, exposure in EV, light colors as temperature in kelvin, with named presets ("noon", "overcast", "sunset") | Values from photography and other engines carry over; IBL and future GI stay consistent | Unfamiliar numbers (100,000 lux for sun); presets hide that |
+| (ii) Artist units: brightness from 0 to 10, exposure as a multiplier | Familiar | Lights and sky drift out of balance; GI later needs a rework |
+
+### V-E — Test content and the glTF format
+
+A physically based renderer can only be judged with physically based assets. Today Raven imports FBX, whose PBR material data differs between tools.
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) FBX only, own test assets | No new dependency | Few PBR test assets; FBX PBR materials need per-tool guessing |
+| (b) **Add glTF 2.0 import (chosen)**, through cgltf (MIT license, one header, vendored unmodified), plus free public test assets: Khronos glTF sample models (free; each model lists its license, mostly CC-BY 4.0 or CC0) and Poly Haven HDR skies (CC0) | glTF is the PBR standard that Blender, Substance and Sketchfab export; its sample models are how other engines check their PBR; real skies show IBL properly | A new importer; downloads, each asked for separately with its size |
+| (c) (b) without downloads: only assets made in Blender here | No downloads | Slow to make; less proof |
+
+### V-F — Scope of M8
+
+**Recommended in M8:** HDR target and tone mapping, PBR materials with normal maps, cascaded sun shadows, sky and IBL with time of day, many point and spot lights (clustered forward, a few of them shadowed), ambient occlusion, bloom, height fog, anti-aliasing (V-C), decals and outlines, a screen mask hook for game effects such as fog of war, lighting and camera settings as scene components in real-world units (V-D), debug views for each part, quality settings (low, medium, high) for players.
+
+**Recommended after M8, each with a trigger:**
+
+| Feature | Trigger |
+| --- | --- |
+| Global illumination (light bouncing between surfaces), starting with probe-based GI (DDGI-style) | M8 accepted; it reuses the sky, shadows and HDR |
+| Look-development workflow: a shared look asset, blending volumes, presets (V-D) | Designed with the editor |
+| Skeletal animation (not in v1, decision 10) | Both target genres need animated units and characters; the main candidate after M8 |
+| Terrain (heightmap, texture layers, foliage) | Both target genres need large ground; built on M8's materials and shadows |
+| Screen-space reflections | Wet or polished floors become a target |
+| Volumetric light shafts | A game's look calls for them |
+| Temporal upscaling (FSR 2/3 or a render scale) | GPU budget pressure, or a weaker minimum spec |
+| Block-compressed textures (BC7, BC5) | Texture memory or load time shows (O5's cook trigger) |
+
+### V-G — Build mode
+
+As for M5, M6B and M7: (a) **build all of M8 directly, step by step, with one joint review at the end; push only on approval (recommended)**; (b) a review after each step.
+
+## 6. Delegated technical choices (recorded for confirmation)
+
+Judged by business alignment and expandability, as delegated.
+
+| # | Choice | Why |
+| --- | --- | --- |
+| T1 | **Stay forward** (Forward+ ready), with a depth prepass, rather than deferred. | Transparent and opaque objects shade the same way; MSAA stays possible; the laptop's bandwidth is spared; many lights later come by clustering (Godot 4, Unity URP Forward+, Doom). |
+| T2 | **A small render graph** in `Private/Renderer`: passes declare the images they read and write; the graph orders passes, places barriers, aliases transient images and times each pass on the GPU. | M8 brings about ten passes, past FD-25's "about four" point. Correct transitions by construction; GI, upscaling and editor viewports add passes without rewiring. |
+| T3 | **The per-view split** (FD-25): per-world GPU state (objects, materials, meshes) separated from per-view state (visible list, commands, frustum). The cull shader runs once per view: the camera plus each shadow cascade. | Shadows need four extra views; future editor viewports and reflection probes reuse it. |
+| T4 | **HDR target** `R16G16B16A16_SFLOAT`; the swapchain receives the tone-mapped image from a final pass, and the UI draws after it in display space. | The standard; the UI keeps its exact colors. |
+| T5 | **Reverse-Z depth** (near = 1, far = 0) with a 32-bit float buffer. | Far better depth precision for large outdoor scenes and shadows; cheapest to switch now, before more passes depend on it. |
+| T6 | **PBR model:** glTF metallic-roughness: base color, normal, packed occlusion-roughness-metallic, emissive, in today's four slots. GGX specular with Smith visibility and Schlick Fresnel, energy compensation for rough metals. | The glTF standard maps one to one; the slots were reserved for exactly this in M6B. |
+| T7 | **Tangents** in the vertex (44 → 60 bytes with a `float4` tangent), generated with MikkTSpace (zlib license, vendored unmodified) when a mesh has none. | Normal maps baked in Blender or Substance only look right with MikkTSpace tangents. |
+| T8 | **Cascaded shadow maps:** four cascades in one 4096 × 4096 depth atlas at high quality, texel-snapped so they do not shimmer, culled on the GPU per cascade, filtered with PCF, with a cascade debug view. | The standard in Unity, Godot and Bevy; GPU culling keeps 50k objects affordable in four extra views. |
+| T9 | **IBL** precomputed on the GPU when a sky loads: a prefiltered specular cube map, diffuse light as spherical harmonics, and a BRDF lookup table made once. Skies are HDR images (`.hdr`, decoded by the vendored stb_image with its HDR switch set in Raven's own `Image.cpp`) or a procedural sky. | No offline step; a sky edit reloads in about a second. |
+| T10 | **Ambient occlusion:** GTAO at half resolution with a depth-aware blur. | Better than plain SSAO at the same cost; feeds the later GI. |
+| T11 | **Bloom:** a physically based downsample and upsample chain (Call of Duty style) on the HDR image. | Energy-preserving; no threshold artifacts. |
+| T12 | **Tone mapping:** AgX as the default, with Khronos PBR Neutral and ACES selectable on the camera's settings component; exposure manual in EV, or automatic from a GPU luminance histogram. | AgX keeps bright colors from turning to flat white or neon (Blender's default since 4.0); Neutral keeps product colors true. |
+| T13 | **Anisotropic filtering** 16× on both samplers. | Sharp floors at grazing angles, almost free. |
+| T14 | **Debug views** added to F7: shadows and cascades, AO only, roughness, metallic, normals in world space, overdraw. GPU time per pass on screen. | Each part is checked and tuned live. |
+| T16 | **Clustered forward lights:** lights and decals binned into a 3D grid over the view (screen tiles by depth slices) by compute; each pixel reads only its cluster's lights. Shadowed local lights use a shared shadow atlas, a small number per frame. | Hundreds of lights at a fixed cost per pixel (Doom 2016, Godot 4, Unity Forward+); decals reuse the same lists. |
+| T17 | **Decals** in the clustered lists, blended in the material lighting; **outlines** from an object ID image and an edge pass. | No deferred G-buffer needed; selection and highlight work for any game. |
+| T18 | **SMAA** from the reference implementation (Jimenez et al., MIT license: shader and precomputed area and search textures), vendored unmodified in `ThirdParty/smaa` with `cmake/RavenSmaa.cmake`; Raven compiles it with DXC and binds it through its own pass. | The published, tuned version; no reimplementation to maintain. |
+| T15 | **Quality settings** low, medium, high (shadow resolution and distance, AO resolution, bloom steps), stored in the player's profile. | Players on weaker machines keep the game smooth. |
+
+## 7. Step order
+
+Each step ends with its check and the captures rebaselined deliberately when the look changes.
+
+1. **V0 — Measure.** Per-pass GPU timestamps; showcase scenes in Samples as the visual reference: a wide view from a high, tilted camera over many simple units and buildings at sunset, and a torch-lit interior opening onto a night courtyard with metal, wood and cloth; today's numbers at 2560 × 1440.
+2. **V1 — Frame foundation.** Render graph (T2), HDR target and final tone-map pass (T4, neutral until V5), reverse-Z (T5), the per-view split (T3), anisotropic filtering (T13). The look is unchanged except for the tone mapper.
+3. **V2 — PBR materials.** Tangents (T7), the GGX model (T6), material file version 2 with metallic, roughness, normal, occlusion and emissive; glTF import if V-E chooses it; FBX PBR mapping where its data allows.
+4. **V3 — Sun shadows.** Cascaded shadow maps with per-cascade GPU culling (T8), filtering, debug view.
+5. **V4 — Sky and IBL.** HDR and procedural skies, the precomputed maps (T9), the sky drawn behind the scene; the flat ambient color becomes a fallback.
+6. **V5 — Exposure, tone mapping and color.** Scene components in real-world units (V-D): the sun in lux and kelvin, the sky, and camera settings for exposure in EV (manual and automatic), tone mappers (T12), and color adjustments (contrast, saturation, white balance, an optional grading LUT).
+7. **V6 — Local lights.** Point and spot lights clustered by screen tile and depth (T16), a few with shadows, and light components with physical units.
+8. **V7 — Ambient occlusion and fog.** GTAO (T10) and height fog with sun scattering.
+9. **V8 — Bloom, decals and outlines.** Bloom (T11); decals projected into the clustered lists (T17); outlines from an object ID pass; the screen mask hook.
+10. **V9 — Anti-aliasing.** TAA (V-C): motion vectors from previous transforms kept by the render world, camera jitter, history rejection and a sharpening slider. SMAA as the player's alternative (T18).
+11. **V10 — Quality settings and exit check.** (T15), every measurement, the captures, both showcase scenes, and the 50k benchmark.
+
+## 8. Threads and processes
+
+- **CPU:** recording stays on one thread: the GPU-driven path records a few dozen commands per pass, about 0.1 ms. The render graph is built once and changes only when settings change. The per-view cull is GPU work. Recording per pass on the job system becomes worthwhile only with editor viewports; the graph keeps passes independent so it can be added then.
+- **GPU:** ambient occlusion, bloom and the luminance histogram are compute passes. Running them on an async compute queue beside the shadow pass is the measured option in V10: it can hide 0.5–1 ms, but the gain depends on the driver, so it is only kept if it measures.
+- **Loading:** IBL precomputation is GPU work at sky load; glTF and texture decoding run on the job system's background priority, as today's assets do.
+- **Processes:** none needed; shader compilation already runs DXC out of process.
+
+## 9. Budgets and exit checklist (Windows, minimum-spec laptop, 2560 × 1440)
+
+Budgets follow V-B; with the recommended (a):
+
+| Measure | Budget |
+| --- | --- |
+| Showcase scenes, high quality | GPU ≤ 16.6 ms on slow frames (p95), 60 FPS |
+| Showcase scenes, medium quality | GPU ≤ 8.3 ms on slow frames (p95), 120 FPS |
+| 50k benchmark, every effect on, high quality | GPU ≤ 16.6 ms on slow frames (p95), 60 FPS |
+| 256 point and spot lights in view, 8 of them shadowed | Within the scene budgets above |
+| 50k benchmark, CPU | No regression against M7 |
+| Shadows (four cascades) | ≤ 2.0 ms at 50k |
+| AO, bloom, tone mapping and AA together | ≤ 2.0 ms |
+| A lighting, camera or sky edit | Visible within 1 s while running |
+
+Exit checklist:
+
+- [ ] Both showcase scenes show shadows, PBR materials with normal maps, the sky with IBL, AO, bloom, fog, tone mapping and anti-aliasing, within budget.
+- [ ] glTF sample models (if V-E) match their published reference renders in look.
+- [ ] The 50k benchmark within budget, with no CPU regression.
+- [ ] Every new shader, the scene's lighting and camera components and skies reload live with last-good recovery.
+- [ ] Each part has a debug view; GPU time per pass is visible.
+- [ ] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner.
+- [ ] Quality settings switch at runtime and are saved.
+- [ ] Docs: a lighting guide for designers (real-world units, typical values, the components).
+
+## 10. After M8: global illumination
+
+The next step builds on M8's parts: probe-based GI (DDGI-style irradiance probes updated by compute, ray-traced in software against a simplified scene or with hardware ray queries where present) reuses the shadows, the sky, HDR and the per-view split. The decision comes after M8 is accepted.
+
+## 11. Implementation record
+
+### V0 — Showcase scenes and today's numbers (2026-11-30)
+
+- **Showcase scenes** in Samples, generated by `SamplesTool create-overlook` and `create-hall` and listed after Physics in the F4 order. Both use the sample cube and sphere only, so they are engine samples, not game content:
+  - **Overlook** (`Levels/Overlook.ravenscene`): a 240 m field from a high camera tilted 41° down, two bases of houses, halls and towers, ten formations of 300 units, forest edges (about 4,000 objects), a low western sun.
+  - **Hall** (`Levels/Hall.ravenscene`): a roofed 14 × 22 m hall with pillars, tables, benches, barrels and crates, a doorway onto a walled courtyard with a well, braziers and trees, moonlight and twelve torch markers waiting for local lights (V6).
+- `SampleSceneBuilder::OmitDemoExtras` leaves out the transparency demo quads and the orbiting camera, so a showcase scene shows only what it authors.
+- `scripts/Compare-Captures.py capture --scenes <names>` captures any Samples scene; `scripts/Benchmark-Windows3D.py showcase <label>` measures the showcase scenes at the display's native resolution with the `scale` mode's window placement.
+- **Per-pass GPU timing moved to V1:** it belongs to the render graph (T2), so V0 adds none to the current single pass, which V1 replaces.
+- **Today's look** (`out/captures/m8-v0`, 1280 × 720): Overlook's sunset reads as flat midday and nothing casts a shadow; in Hall the moonlight passes through the roof onto the floor, the ceiling is black and the sky beyond the door is the flat clear color. These are the problems M8 addresses.
+- **Today's numbers** (Release, 2560 × 1440, FIFO at 165 Hz, three runs of 4 s each): Overlook 165 FPS, GPU 0.63–0.64 ms typical frame (p50) and 0.65–0.66 ms slow frames (p95), CPU preparation 0.36–0.52 ms p95; Hall 165 FPS, GPU 0.28–0.29 ms p50 and 0.29–0.30 ms p95, CPU preparation 0.14–0.16 ms p95. The 16.6 ms budget (V-B) leaves about 16 ms of GPU time for M8's effects in both scenes.
+
+### V1 — Frame foundation (2026-11-30)
+
+Built in three increments, each built in Debug and Release and checked against the reference captures before the next.
+
+- **Reverse-Z and anisotropic filtering (T5, T13).** `PerspectiveVulkanRH` and `OrthographicVulkanRH` (public `Raven/Renderer/CameraView.hpp`) map the near plane to depth 1 and the far plane to 0. The depth clear is 0, fill and sprite pipelines test `GREATER`, lines and debug lines `GREATER_OR_EQUAL`, and the wireframe depth bias is positive. `ScreenPointToRay` finds the near plane where clip Z equals clip W, which holds for either direction. Frustum extraction needed no change: it tests 0 ≤ z ≤ w, which both directions satisfy. Both samplers filter anisotropically up to 16× when the device has `samplerAnisotropy` (`VulkanPhysicalDevice::MaxAnisotropy`). *Checked:* Collection, the one reference scene without textures, stayed pixel-identical. The other five changed only on textured surfaces seen at grazing angles (the floor's front face, the textured sphere's rim), which is anisotropic filtering's purpose. These captures (`out/captures/m8-v1-revz`) became the reference for the next two increments.
+- **The render graph and the HDR target (T2, T4).** `VulkanRenderGraph` (`Private/Renderer/Vulkan`) holds the frame as ordered passes:
+  - **Declarations:** each pass declares its color and depth attachments and the images it reads through the bindless array.
+  - **What the graph does:** it creates each image once per frame slot (dedicated VMA blocks), begins and ends dynamic rendering, and derives every layout, stage and access mask. Its barriers cover passes and frames, and it discards contents a clear overwrites.
+  - **Depth storage:** a depth attachment is stored only when a later pass uses it.
+  - **Timing:** it times every pass boundary with one query pool.
+  - **Bindless:** sampled images get engine elements through `VulkanTextureDescriptors::BindView`.
+
+  `VulkanClearPass` became `VulkanFrameRenderer`, with three passes:
+  - **Prepare:** GPU-scene uploads, scatter, culling, the visible-count readback and texture-region uploads.
+  - **Scene:** lit meshes, sprites and debug lines into an `R16G16B16A16_SFLOAT` image with a D32 depth.
+  - **Output:** `ToneMap.vert`/`ToneMap.frag`, a full-screen triangle that reads the HDR image and writes the swapchain image, clipping at 1 as the 8-bit target did until V5, and encoding sRGB itself for a UNORM swapchain. The 2D overlay follows in display space on the swapchain image.
+
+  Other changes:
+  - **Live reload:** the tone-map programs reload in their own group, checked against their interfaces.
+  - **Frame trace:** the per-pass GPU times go to `FrameMetrics::GpuPasses` and the frame trace's `gpu_pass_<n>_ns` columns, in the order the log prints at startup ("Render graph passes: Prepare, Scene, Output"). `gpu_ns` is their sum, and `gpu_cull_ns` is the Prepare pass.
+  - **Removed:** `VulkanDepthAttachment`, since the graph creates depth images.
+
+  *Checked:* the six captures pass against `m8-v1-revz`; differing pixels are off by at most 1/255, which is the 16-bit HDR image's rounding.
+- **The per-view split (T3, FD-25).** `VulkanGpuScene` keeps the world's buffers (objects, materials, values, the mesh table, command templates) shared. Each view has its own visible list, indirect commands and descriptor sets (`ReserveViews`, `CullView`).
+  - **Prepare:** `RecordPrepare` takes the views to cull. It copies the templates into each view's commands, then dispatches the cull once per view between one pair of barriers.
+  - **Drawing:** `RecordDraw` takes the view to draw.
+  - **The camera:** view 0 alone draws blended sprites and reports the visible count.
+  - **Today:** only the camera is culled; V3 adds the shadow cascades.
+
+  *Checked:* the six captures are pixel-identical to the render-graph increment.
+- **After all three increments:**
+  - **Builds and tests:** Debug and Release build with no warnings, the eight CPU tests and the GPU test pass, and Debug runs of Gallery, Puzzle and Overlook log no validation message.
+  - **Live check:** the Debug live check passes: picking through the reverse-Z ray, shader, material, scene and game-code reloads, and every deliberate rejection, with no validation message.
+- **Numbers** (Release, 2560 × 1440, FIFO at 165 Hz, three runs each, same-day settle as M7):
+
+  | Case | GPU typical (p50) | CPU preparation typical / slow (p50 / p95) | M7 |
+  | --- | --- | --- | --- |
+  | 50k, every object moving | 3.00–3.02 ms (Prepare 0.63–0.65, Scene 2.32, Output 0.05) | 2.18–2.21 / 2.45–2.53 ms | GPU 2.95; CPU 2.18–2.28 / 2.59–2.65 |
+  | 50k, one in five moving | 2.52 ms | 1.29–1.38 / 1.56–1.65 ms | GPU 2.48–2.50; CPU 1.35–1.37 / 1.60–1.65 |
+  | Overlook | 0.66–0.67 ms | p95 0.38–0.57 ms | V0: 0.63–0.64 |
+  | Hall | 0.34 ms | p95 0.14–0.16 ms | V0: 0.28–0.29 |
+
+  The Output pass adds about 0.05 ms of GPU time; the CPU is unchanged, and every case still runs at 165 FPS.
+
+### V2 — Physically based materials (2026-11-30)
+
+- **Downloads** (owner approval, 2026-11-30, each with its source and size):
+  - **cgltf 1.15** and **MikkTSpace** (commit `3e895b49d05e`), vendored unmodified in `ThirdParty/cgltf` and `ThirdParty/MikkTSpace`. Each has a manifest, a README, an update script and its settings in `cmake/RavenCgltf.cmake` or `cmake/RavenMikkTSpace.cmake`; their licenses are staged for players.
+  - **Five Poly Haven texture sets** (CC0, 1K JPEG, 13 MB) in `Games/Samples/Content/Textures/Showcase`.
+  - **Four Khronos glTF test models** (Metal-Rough Spheres, Sponza, Flight Helmet, Toy Car; 118 MB), fetched into the ignored `Games/Samples/Content/External/Khronos` by `scripts/FetchTestModels.py`. The script pins one commit, checks every file against its git blob ID, and writes the models' and images' sidecars with path-derived IDs; with `--tool` it also imports the models.
+  - **Left out:** the Damaged Helmet, whose license also lists a non-commercial option.
+- **Sequencing change (delegated):** real-world light units and manual exposure moved here from V5. Emissive materials need cd/m² and exposure to be meaningful, and building materials on unitless light first would have meant redoing them. Automatic exposure, tone curves and color grading stay in V5.
+- **Light units (V-D):**
+  - **Sun and sky:** `LightingComponent` sets the sun's direction, illuminance in lux and color temperature in kelvin, and the sky's luminance in cd/m² and temperature. The kelvin-to-color fit and `ExposureFromEv100` are in public `Raven/Renderer/LightUnits.hpp`.
+  - **Exposure:** `CameraComponent::ExposureEv100` (default 15).
+  - **Frame uniform:** it carries sun illuminance, sky luminance and the exposure factor, and is now 224 bytes.
+  - **Shading:** lit shading multiplies by exposure before writing the HDR image, so 16-bit values never overflow. Unlit materials draw their color as shown on screen.
+  - **Scenes:** every generated scene was regenerated with real values. Perspective, Gallery and Assemblies had their light converted by hand to keep their brightness at EV 15.
+- **Surfaces (T6, T7):**
+  - **Vertex:** a tangent with its sign (`ColorVertex`, 60 bytes). FBX and glTF meshes without tangents get MikkTSpace tangents on the unwelded triangles before welding.
+  - **Material record:** 112 bytes. It adds metallic, roughness, normal scale and occlusion strength, emissive color and luminance, a UV transform, and an alpha cutoff.
+  - **Material files:** new settings `texture normal|orm|emissive [repeat|clamp]`, `metallic`, `roughness`, `normal-scale`, `occlusion-strength`, `emissive`, `emissive-luminance`, `uv-scale`, `uv-offset` and `alpha-cutoff`. Old files stay valid.
+  - **Shader interface:** `Raven/Material.hlsli` is version 3 (`RavenGetSurface`, `RavenShade`, `RavenClipAlpha`), with GGX, height-correlated Smith visibility, Schlick Fresnel, Lambert diffuse, multiple-scattering compensation, and Karis's analytic environment BRDF for the sky until V4.
+  - **Cut-out:** surfaces with an alpha cutoff draw with a cut-out variant of the lit pipeline (pipeline key `DrawBlendCutout`, specialization constant 0). Material shaders draw them opaque.
+  - **Compatibility:** `RavenApplyLighting` keeps older material shaders working.
+- **glTF import (V-E):** `Assets/GltfModel.cpp` reads `.gltf` and `.glb` through cgltf, with Raven reading every file. The details are in [AssetSystem.md](AssetSystem.md#gltf-models-and-jpeg-textures-2026-11-30):
+  - **Geometry:** axes are converted, multi-primitive nodes are split into one part per primitive, and IDs are derived and stable.
+  - **Materials:** each glTF material is written as a material file, with its embedded images extracted. glTF's relative emissive maps 1 to 1,000 cd/m².
+  - **Code changes:** `FbxMesh` and `FbxNode` became the format-neutral `ModelMesh` and `ModelFileNode` (`Assets/ModelFile.hpp`). Textures accept JPEG, checked for completeness like PNG. Image, model and material importer versions are bumped to 2.
+- **Showcase scenes:**
+  - **Hall and Overlook:** they use 15 material files over the Poly Haven sets (`Content/Materials/Showcase`), tiled per surface; units and roofs are painted metal, mostly non-metallic, so team and roof colors read from above.
+  - **New scenes:** **Materials** (the three small Khronos models on a stone floor in daylight) and **Sponza** (the atrium); both need the fetch script.
+- **Checked:**
+  - **Tests:** CPU tests 8/8 in Debug and Release, the GPU test 1/1; the Debug live check passes.
+  - **Captures:** new reference captures (`out/captures/m8-v2-reference`) repeat exactly on a second capture. V2 changes every lit pixel, so V1's references no longer apply.
+  - **Rendering:** Sponza renders upright with its materials and cut-out foliage; Flight Helmet and Toy Car are upright; Overlook and Hall show their stone, brick, wood, cloth and metal.
+  - **Debug runs:** Gallery, Perspective, Hall and Overlook log no validation message or warning.
+  - **Live check:** its two shader fixtures follow the new code (`RavenShade`, the exposure line).
+  - **Measurements** (laptop, 2560 × 1440, three runs each, all at the display's 165 FPS):
+    | Case | GPU typical (p50) | CPU preparation typical / slow frames (p50 / p95) | V1 GPU |
+    |---|---|---|---|
+    | 50k, every object moving | 3.39–3.40 ms | 2.34–2.43 / 2.67–2.75 ms | 3.00–3.02 ms |
+    | 50k, one in five moving | 2.92–2.98 ms | 1.40–1.42 / 1.68–1.75 ms | 2.52 ms |
+    | Overlook | 0.86 ms | 0.55–0.60 ms (p95) | 0.67 ms |
+    | Hall | 0.81 ms | 0.16–0.18 ms (p95) | 0.34 ms |
+    - **GPU:** physically based shading costs about 0.4 ms on 50k objects filling the screen. Hall rose most because its walls, floor and rugs now sample three textures each with normal maps.
+    - **CPU:** 0.1–0.2 ms above V1, spread over the ECS and world-transform stages, which V2 did not touch; this is run-to-run variation on the laptop, not V2 work. Everything stays inside the 3.5 ms budget.
+  - **Open for the joint review:** whether Metal-Rough Spheres matches Khronos's reference render needs the reference screenshots, which were not among the approved downloads.
+
+### V3 — Sun shadows (2026-11-30)
+
+- **Shadow map (T8):** one depth atlas of 4096 × 4096 per frame slot (64 MB each, in the scene's depth format), holding four cascades of 2048² in its quarters. The render graph gained images of a fixed size for it.
+- **Cascades** (`Renderer/ShadowCascades.cpp`):
+  - **Splits:** logarithmic and even splits blended 0.8 : 0.2, up to 150 m from the camera; the last tenth of each cascade fades into the next, and the last one into full light.
+  - **Stability:** each cascade is a sphere around its slice of the view, so its size depends only on the projection; its centre snaps to the cascade's texel grid in the sun's fixed frame, so moving the camera moves the shadow in whole texels and nothing shimmers.
+  - **Depth:** reverse-Z orthographic, with depth clamping where the device has it, so casters between the sun and the cascade clamp to its near plane; without it the near plane reaches 500 m toward the sun.
+- **Fit to the drawn depth (delegated):** with splits from the camera's near plane, a high RTS camera spent three of four cascades on the air below it (in Overlook everything visible fell in the last cascade). A compute pass after Scene (`Depth range`, `DepthRange.comp.hlsl`) reduces the depth image to the nearest and farthest drawn depth; once the frame completes, later frames fit the cascades to that range, widened by a margin for its three-frame age and rounded to steps of 2^(1/4), so the split changes only when the view changes noticeably. This is the core of sample-distribution shadow maps (Lauritzen 2010) without its per-pixel partitioning. Unity, Godot and Bevy leave the split to a per-camera setting instead; the fit needs none.
+- **Casters:**
+  - **Culling (T3, T8):** each cascade culls on the GPU as its own view (views 1 to 4). Casters are culled against the cascade's caster volume, its slice of the view stretched toward the sun, instead of its whole square: up to eleven planes, which the cull shader now reads from the frame's upload ring rather than push constants. This is Godot's method; on the 50k field it cut the shadow pass from 3.0 to 0.7 ms with no visible change.
+  - **Drawing:** a depth-only pipeline with slope-scaled bias and its own position-only vertex program (`Shadow.vert.hlsl`), and a cut-out variant (`Shadow.frag.hlsl`) so foliage casts leaf-shaped shadows. Material shaders with a vertex offset cast with their own vertex program, so a waving shape casts a waving shadow. Sprites do not cast. Every lit pipeline layout carries the view index as a push constant.
+- **Receiving:** `RavenSunShadow` in `Raven/Material.hlsli` (still version 3: only functions were added) offsets the position along the geometric normal by 1.5 to 3 texels, then filters 3 × 3 bilinear PCF with four gathers; `RavenShade` applies it to the sun's share only.
+- **Debug view (T14):** F7 adds *shadow cascades*, the shaded view tinted red, green, blue and yellow per cascade, through a debug word in the frame uniform that later debug views reuse.
+- **Frame uniform:** 560 bytes: the four cascade matrices, their ends, fade starts and texel sizes, the atlas element and cascade count, and the debug view.
+- **Benchmark:** `Benchmark-Windows3D.py scale --layout field` lays the stress grid on a ground plane under a high, tilted camera, so most of its objects cast visible shadows; the default `wall` layout stays the M0–M7 comparison. The wall lies 316 m away, beyond the shadow's reach, so with the fit it draws no shadows at all.
+- **Fixed in passing:** the GPU scene's blended-sprite sort held a reference to the planes of a temporary frustum.
+- **Checked:**
+  - **Tests:** CPU tests 8/8 and the GPU test 1/1 in Debug; Debug runs of Overlook, Hall, Materials and Sponza with validation and synchronization validation log no message, through every F7 view.
+  - **Captures:** reference captures `out/captures/m8-v3-reference` repeat exactly. A first frame has no drawn depth yet, so those show the unfitted split; settled frames are in `out/m8-v3-shots`, each with its cascade view. The caster volume changed no pixel of Overlook.
+  - **Live check:** passes. Its first final run stopped at the project reload: a content scan rewrote every glTF model's generated material files and embedded images even when nothing changed (a V2 defect), so the file watcher saw new saves and superseded the reload again and again. The import now writes only files whose contents differ and reports only when it wrote something (fixed with the owner's approval, 2026-11-30).
+- **Measurements** (laptop, 2560 × 1440, three runs each):
+
+  | Case | GPU typical (p50) | Passes: Prepare, Shadows, Scene, Depth range, Output | FPS | V2 GPU |
+  | --- | --- | --- | --- | --- |
+  | 50k field, every object moving (about 39,900 on screen) | 4.40–4.52 ms | 0.67, 0.67–0.69, 2.49–2.83, 0.04–0.05, 0.07 | 149–153 | — |
+  | 50k wall, every object moving | 3.49–3.50 ms | 0.63, 0.01, 2.77, 0.04, 0.05 | 165 | 3.39–3.40 ms |
+  | 50k wall, one in five moving | 2.97–3.03 ms | 0.18, 0.01, 2.70–2.75, 0.04, 0.05 | 165 | 2.92–2.98 ms |
+  | Overlook | 1.79 ms | 0.02, 0.32, 1.29, 0.11, 0.06 | 165 | 0.86 ms |
+  | Hall | 1.41–1.46 ms | 0.02, 0.06, 0.94, 0.32–0.37, 0.07 | 164–165 | 0.81 ms |
+
+  - **Shadow budget (≤ 2.0 ms at 50k):** met. On the field, shadows cost 0.7 ms for the pass (slow frames 1.0 ms) plus the cascades' culling in Prepare. Before the caster volume, the same field took 3.0 ms.
+  - **Depth range:** its cost is the GPU decompressing the scene's depth for reading, not the reduction: with the reduction emptied, Hall still took 0.32 ms. Ambient occlusion (V7) and anti-aliasing (V9) read the same depth, so they share that cost rather than add to it.
+  - **CPU preparation:** unchanged against V2 (2.32–2.43 / 2.59–2.77 ms with every object moving).
+
+### V9 — Anti-aliasing (2026-11-30)
+
+- **Sequencing change (owner, 2026-11-30):** "anti aliasing is obviously needed", so V9 moved ahead of V4. TAA came first because it needs no download; SMAA followed once the owner approved the reference files ("Yes and test").
+- **Jitter:** the camera moves by a sub-pixel offset each frame, eight positions of the Halton (2, 3) sequence, applied to the frame's view-projection only; picking, culling and the shadow cascades use the camera without it.
+- **Motion vectors** (`SceneMotionFormat`, RG16F): the GPU scene keeps the previous frame's object records (`RAVEN_SCENE_PREVIOUS_OBJECTS`), copied on the GPU before each frame's upload overwrites them, or after it for a new world or buffer, which then shows no motion for one frame. The lit vertex program writes each vertex's previous clip position (location 9), and every scene fragment program writes the surface's screen motion as a second target. Material shaders keep returning only their color: the engine compiles them inside a wrapper that adds the motion (`CompileMaterialFragment`). Sprites and debug lines write 65504, which leaves their motion to the camera; blended sprites and wireframe lines write none.
+- **Resolve** (`Temporal.frag.hlsl`, a `Temporal` pass between Depth range and Output): the history is the other frame slot's resolved image, which the render graph now reads as `FragmentPrevious`. It is fetched along the motion of the nearest surface in the 3 × 3 neighbourhood with a nine-fetch Catmull-Rom filter, clipped in YCoCg to the neighbourhood's variance box, and blended at 0.9 with inverse-luminance weights. The tone map reads the resolved image. The tone map and the resolve share one full-screen pipeline class (`VulkanFullscreenPipeline`).
+- **SMAA (T18):** the reference implementation (Jimenez et al., MIT), downloaded at commit `71c806a` with every file matching GitHub's blob ID, vendored unmodified in `ThirdParty/smaa` with a manifest, `scripts/UpdateSmaa.cmake` and `cmake/RavenSmaa.cmake`; its license is staged for players. `Smaa.hlsli` selects the high preset and maps SMAA's porting macros onto the bindless textures (nearest samples become loads, since Raven's samplers filter linearly) and includes `SMAA.hlsl` by its path from the shader folder, so neither shader compiler needs another include directory. The tone map writes an 8-bit gamma-encoded image; then *SMAA edges* (luma), *SMAA weights* (with the area and search textures, uploaded once as engine textures by `VulkanSmaaTextures.cpp`) and the output pass's neighbourhood blend, which decodes again for an sRGB swapchain. No stencil: pixels without edges discard in the first pass and the second runs everywhere.
+- **Setting:** `RendererConfig::Smoothing`, from `--anti-aliasing taa|smaa|none`; TAA is the default. The frame graph is built for the mode: TAA adds *Temporal*, SMAA adds *Tone map*, *SMAA edges* and *SMAA weights*, and `none` tone-maps the scene directly with no jitter and no history, so a still view gives identical frames; the live check runs that way, since it compares unchanged screenshots exactly. The benchmark harness passes the same option. Choosing it in the player's settings waits for the quality settings (T15).
+- **Device feature:** `independentBlend` is now required, since lines and blended sprites leave the motion target unwritten while filled surfaces write it; every desktop GPU and MoltenVK have it.
+- **Not yet:** the sharpening slider the plan lists, and a history reset on camera cuts (the clipping limits a cut's ghost to a frame or two).
+- **Measurements** (laptop, 2560 × 1440, three runs each; V3 had no anti-aliasing):
+
+  | Case | Mode | GPU typical (p50) | Anti-aliasing passes | FPS | V3 GPU |
+  | --- | --- | --- | --- | --- | --- |
+  | 50k field, every object moving | TAA | 4.91–5.06 ms | Temporal 0.32 ms | 139–141 | 4.40–4.52 ms |
+  | 50k field, every object moving | SMAA | 5.00–5.12 ms | tone map 0.07, edges 0.08, weights 0.24, blend 0.10 ms | 140–141 | 4.40–4.52 ms |
+  | 50k wall, every object moving | TAA | 3.85–3.86 ms | Temporal 0.29 ms | 162–165 | 3.49–3.50 ms |
+  | Overlook | TAA | 2.22–2.23 ms | | 165 | 1.79 ms |
+  | Overlook | SMAA | 2.19–2.20 ms | 0.06, 0.14, 0.07 ms (with tone map 0.06) | 165 | 1.79 ms |
+  | Hall | TAA | 1.80 ms | | 165 | 1.41–1.46 ms |
+  | Hall | SMAA | 1.68–1.70 ms | 0.06, 0.07, 0.06 ms (with tone map 0.06) | 164–165 | 1.41–1.46 ms |
+
+  - **Cost:** about 0.3 ms per mode for its own passes, plus about 0.1–0.3 ms in the scene pass for the motion target and the previous positions. Every mode still writes the motion target; building SMAA's and `none`'s scene pipelines without it would save that share for them (open).
+  - **CPU preparation:** unchanged (2.28–2.38 / 2.54–2.68 ms with every object moving).
+- **Checked:** Debug runs of Overlook in all three modes log no validation or synchronization message; a zoomed crop shows the stair-stepped roof edges of `none` smoothed by both SMAA and TAA (`out/probe-aa-compare.png`). CPU tests 8/8, the GPU test 1/1 and the Debug live check pass.
+
+### V4 — Sky and image-based lighting (2026-11-30)
+
+- **Owner decisions (2026-11-30):** both kinds of sky, the computed one and photographs ("Both"), and the download of three Poly Haven skies (CC0, 2K Radiance HDR, 15.6 MB, each matching Poly Haven's MD5) into `Games/Samples/Content/Skies`.
+- **Assets:** the `sky` kind (`.hdr`), decoded to half floats with the sky's mean luminance and its sun measured (docs/AssetSystem.md). `LightingComponent::Sky` names one; older scenes load unchanged and get the computed sky.
+- **Computed sky:** single scattering by air molecules and haze (Rayleigh and Mie, with the usual Earth constants) in a 512 x 256 equirectangular image, rendered for the scene's sun. The scene gives the sun's illuminance at the ground, so the sun above the atmosphere is that divided by the air's transmittance; the sky's brightness and color follow from it, and the ground below the horizon reflects a quarter of the sunlight. The disc of the sun is drawn in the background, not in the maps.
+- **Photographs:** scaled to `SkyLuminance` over their sun-capped mean, and turned about the vertical so their brightest point lies where the scene's sun comes from (delegated: no rotation setting to tune). Uploaded once with a mip chain.
+- **Maps (T9, delegated in detail):** per frame slot, a reflection map (256 x 128, six levels for roughness 0 to 1, 64 GGX samples per texel with filtered importance sampling) and a diffuse map (32 x 16, 128 cosine samples); a 64 x 64 split-sum table for all. All are equirectangular 2D images, not cube maps, so they live in the bindless 2D array without a new binding; their poles are clamped half a texel in. The photograph's sun, every texel above 64 times its median luminance, is left out of the maps so the scene's sun is not counted twice. A slot rebuilds only when the photograph, its scale or turn, or the sun changes (`Environment` pass, before Shadows).
+- **Shading:** `RavenShade`'s sky term reads the reflection map at the surface's roughness, the diffuse map at its normal and the split-sum table, which also replaces the analytic BRDF approximation; the even `SkyLuminance` light stays as the fallback while a photograph loads. Material shaders need no change.
+- **Background:** `Sky.frag.hlsl`, a full-screen triangle in the scene pass at the far plane, tested equal to the cleared depth, after the opaque surfaces and before blended sprites; its motion is left to the camera for TAA.
+- **Scenes:** Materials uses the midday photograph and Hall the night one (its moon aligned to the light); Overlook and Sponza use the computed sky. The dusk photograph is in the sample content for trying out.
+- **Fixed in passing:** the upload's staging buffer is held by its frame slot until that slot's frame completes; the timeline's retire list covers only frames already submitted.
+- **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass; Debug and Release runs of Overlook, Materials, Hall and Sponza log no validation message. Building the maps takes about 0.5 ms for the computed sky and 1.8 ms once for a photograph, then nothing while the sky is still. **Open:** a sun that moves every frame would rebuild the computed sky every frame, about 0.5 ms; a transmittance table or a smaller atmosphere image would make that cheaper.
+- **Measurements** (laptop, 2560 x 1440, TAA, three runs each):
+
+  | Case | GPU typical (p50) | Scene pass | FPS | Before V4 (V9) |
+  | --- | --- | --- | --- | --- |
+  | 50k field, every object moving | 5.35–5.50 ms | 3.24–3.41 ms | 133–134 | 4.91–5.06 ms, scene 2.89–2.99 ms |
+  | Overlook | 2.55–2.56 ms | 1.76 ms | 165 | 2.22–2.23 ms, scene 1.29 ms |
+  | Hall | 1.93–1.94 ms | 1.37 ms | 164–165 | 1.80 ms, scene 0.98 ms |
+
+  - **Cost:** about 0.35–0.5 ms in the scene pass for the three map reads per pixel and the sky behind it; the Environment pass costs nothing while the sky is still.
+  - **Unexplained:** the field's shadow pass measured 0.95–0.99 ms against 0.67–0.69 ms in V3 and V9, though V4 changed nothing it draws; still inside its 2.0 ms budget. To check against thermal variation in the next measurement.
+
+### V5 — Exposure, tone mapping and color (2026-11-30)
+
+- **Settings (V-D, T12):** on `CameraComponent`, appended so older scenes load unchanged: the exposure mode, compensation, limits and adaptation time; the tone mapper; contrast, saturation and white balance; and a grading table. The session resolves them into `SceneLook` each frame, leasing the table like any texture.
+- **Tone curves:** AgX by default (Wrensch's fit of Sobotka's AgX), Khronos PBR Neutral, and ACES (Hill's fit). Before them, white balance (gains that make the chosen temperature white at unchanged luminance), contrast in log space around middle grey, and saturation; after them, sRGB encoding and the optional grading table on encoded colors. Every scene now has AgX's softer highlights in place of the clip at 1.
+- **Automatic exposure:** an `Exposure` compute pass after the scene builds a histogram of luminance in cd/m² (128 bins over 2^-10 to 2^20, one pixel in 16); once the frame completes, the mean log luminance between the 10th and 90th percentiles gives the meter's EV100 (calibration constant 12.5), which the camera eases toward with time constant `AdaptationSeconds`. The two to three frames of delay are invisible in a one-second adaptation. The pass shares a new `VulkanReadbackCompute` with the depth range, which now wraps it too.
+- **Samples:** Sponza adapts automatically; Overlook uses the sample warm evening grade (`Content/Grading/WarmEvening.png`, written by `scripts/MakeGradingTable.py`).
+- **Checked:** CPU tests 8/8, the GPU test 1/1 and the Debug live check pass; Release runs of Materials, Overlook and Sponza log no validation message.
+- **Measurements** (laptop, 2560 x 1440, TAA, three runs each): Overlook 2.59–2.60 ms of GPU time (V4 2.55–2.56), Hall 1.95 ms (V4 1.93–1.94), both at 165 FPS; the 50k field 5.51–5.69 ms at 134–136 FPS (V4 5.35–5.50). The tone map with AgX and the grading table costs 0.09 ms; the exposure pass is not recorded for a manual camera.
+- **Open, carried from V4:** the field's shadow pass measured 1.03–1.08 ms, against 0.67–0.75 ms in V3 and V9 and 0.95–0.99 ms in V4, with nothing it draws changed; still inside its 2.0 ms budget. Its cause is to be found before the exit check (V10).

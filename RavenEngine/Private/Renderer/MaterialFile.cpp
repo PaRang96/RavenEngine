@@ -3,6 +3,8 @@
 #include "Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <locale>
 #include <set>
@@ -20,6 +22,15 @@ namespace Raven
 			float value = 0.0f;
 			if (!(input >> value) || !std::isfinite(value) || value < 0.0f || value > 64.0f)
 				throw std::runtime_error("expected base-color <red> <green> <blue> <alpha>, each 0 to 64");
+			return value;
+		}
+
+		float ReadNumber(std::istringstream& input, const char* key, float low, float high)
+		{
+			float value = 0.0f;
+			if (!(input >> value) || !std::isfinite(value) || value < low || value > high)
+				throw std::runtime_error(std::string("expected ") + key + " between " + std::to_string(low) + " and " +
+					std::to_string(high));
 			return value;
 		}
 
@@ -81,11 +92,58 @@ namespace Raven
 					}
 					else if (key == "texture")
 					{
-						// base-color is the slot of materials without a shader; other names are the shader's.
-						if (slot == "base-color")
-							material.Textures[0] = ReadId(input, "a texture asset UUID");
+						// base-color, normal, orm and emissive are the slots of materials without a shader;
+						// other names are the shader's.
+						constexpr std::array<std::string_view, MaterialDefinition::TextureSlots> slots{
+							"base-color", "normal", "orm", "emissive" };
+						const auto found = std::find(slots.begin(), slots.end(), slot);
+						const auto id = ReadId(input, "a texture asset UUID");
+						bool repeat = false;
+						std::string mode;
+						if (input >> mode)
+						{
+							if (mode != "repeat" && mode != "clamp")
+								throw std::runtime_error("expected repeat or clamp after the texture's UUID, not '" + mode + "'");
+							if (found == slots.end())
+								throw std::runtime_error("a shader's texture takes its repeat or clamp from the shader");
+							repeat = mode == "repeat";
+						}
+						if (found != slots.end())
+						{
+							const auto index = static_cast<std::size_t>(found - slots.begin());
+							material.Textures[index] = id;
+							material.Repeat[index] = repeat;
+						}
 						else
-							material.NamedTextures.emplace_back(slot, ReadId(input, "a texture asset UUID"));
+							material.NamedTextures.emplace_back(slot, id);
+					}
+					else if (key == "metallic")
+						material.Metallic = ReadNumber(input, "metallic", 0.0f, 1.0f);
+					else if (key == "roughness")
+						material.Roughness = ReadNumber(input, "roughness", 0.0f, 1.0f);
+					else if (key == "normal-scale")
+						material.NormalScale = ReadNumber(input, "normal-scale", 0.0f, 16.0f);
+					else if (key == "occlusion-strength")
+						material.OcclusionStrength = ReadNumber(input, "occlusion-strength", 0.0f, 1.0f);
+					else if (key == "emissive")
+					{
+						material.Emissive.X = ReadNumber(input, "emissive red", 0.0f, 64.0f);
+						material.Emissive.Y = ReadNumber(input, "emissive green", 0.0f, 64.0f);
+						material.Emissive.Z = ReadNumber(input, "emissive blue", 0.0f, 64.0f);
+					}
+					else if (key == "emissive-luminance")
+						material.EmissiveLuminance = ReadNumber(input, "emissive-luminance (cd/m²)", 0.0f, 1.0e9f);
+					else if (key == "alpha-cutoff")
+						material.AlphaCutoff = ReadNumber(input, "alpha-cutoff", 0.0f, 1.0f);
+					else if (key == "uv-scale")
+					{
+						material.UvTransform.X = ReadNumber(input, "uv-scale u", -1.0e4f, 1.0e4f);
+						material.UvTransform.Y = ReadNumber(input, "uv-scale v", -1.0e4f, 1.0e4f);
+					}
+					else if (key == "uv-offset")
+					{
+						material.UvTransform.Z = ReadNumber(input, "uv-offset u", -1.0e4f, 1.0e4f);
+						material.UvTransform.W = ReadNumber(input, "uv-offset v", -1.0e4f, 1.0e4f);
 					}
 					else if (key == "shader")
 						material.Shader = ReadId(input, "a shader asset UUID");
@@ -130,6 +188,20 @@ namespace Raven
 	{
 		const std::string_view text(reinterpret_cast<const char*>(source.data()), source.size());
 		return text.find("RAVEN_OFFSET_BOUND") != std::string_view::npos;
+	}
+
+	CompiledHlsl CompileMaterialFragment(const std::filesystem::path& source, const std::filesystem::path& scratch)
+	{
+		std::filesystem::create_directories(scratch);
+		const auto wrapper = scratch / "material-fragment.hlsl";
+		const auto path = std::filesystem::absolute(source).generic_u8string();
+		// The shader's PSMain returns the color; the engine's adds the surface's motion for temporal
+		// anti-aliasing (docs/VisualQualityDesign.md, V-C).
+		const std::string text = "#define PSMain RavenMaterialColor\n#include \"" +
+			std::string(reinterpret_cast<const char*>(path.data()), path.size()) + "\"\n#undef PSMain\n"
+			"RavenSceneOutput PSMain(RavenFragmentInput input)\n{\n\treturn RavenOutput(input, RavenMaterialColor(input));\n}\n";
+		Files::WriteAtomic(wrapper, std::as_bytes(std::span(text.data(), text.size())));
+		return CompileHlsl(wrapper, "ps_6_0", "PSMain", scratch / "compile");
 	}
 
 	CompiledHlsl CompileOffsetVertex(const std::filesystem::path& source, const std::filesystem::path& scratch)

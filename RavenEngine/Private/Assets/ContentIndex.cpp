@@ -1,7 +1,8 @@
 #include "Assets/ContentIndex.hpp"
 
 #include "Assets/AssetKinds.hpp"
-#include "Assets/FbxMesh.hpp"
+#include "Assets/GltfModel.hpp"
+#include "Assets/ModelFile.hpp"
 #include "Raven/Assets/Model.hpp"
 #include "Audio/SoundEvent.hpp"
 #include "Renderer/MaterialFile.hpp"
@@ -11,6 +12,7 @@
 #include "Raven/Scene/SceneFile.hpp"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -183,7 +185,8 @@ namespace Raven
 				table.push_back(*known);
 			else
 			{
-				table.push_back({ path, AssetId::Generate() });
+				// Derived from the model and the path, so every import of the same file agrees.
+				table.push_back({ path, DeriveAssetId(sidecar.Id, "part/" + path) });
 				result.Added.push_back(table.back());
 			}
 		}
@@ -200,6 +203,124 @@ namespace Raven
 		return result;
 	}
 
+	AssetId DeriveAssetId(AssetId base, std::string_view name)
+	{
+		// FNV-1a, then a full avalanche (the splitmix64 finalizer), so names that differ in one character
+		// still give unrelated IDs.
+		const auto mix = [](std::uint64_t value)
+		{
+			value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+			value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+			return value ^ (value >> 31);
+		};
+		const auto text = base.ToString() + "/" + std::string(name);
+		const auto high = mix(ECS::Detail::HashText(text));
+		const auto low = mix(ECS::Detail::HashText(text, high ^ 0x9e3779b97f4a7c15ull));
+		std::array<std::uint8_t, 16> bytes{};
+		for (std::size_t index = 0; index < 8; ++index)
+		{
+			bytes[index] = static_cast<std::uint8_t>(high >> (56 - 8 * index));
+			bytes[8 + index] = static_cast<std::uint8_t>(low >> (56 - 8 * index));
+		}
+		// Version 4 and the RFC variant, as every Raven asset ID has.
+		bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
+		bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
+		std::string uuid;
+		constexpr char Hex[] = "0123456789abcdef";
+		for (std::size_t index = 0; index < bytes.size(); ++index)
+		{
+			if (index == 4 || index == 6 || index == 8 || index == 10)
+				uuid += '-';
+			uuid += Hex[bytes[index] >> 4];
+			uuid += Hex[bytes[index] & 0x0f];
+		}
+		return AssetId::Parse(uuid);
+	}
+
+	namespace
+	{
+		// Writes bytes unless the file already holds exactly them. Every development scan re-imports models,
+		// and a rewrite would look like a new save to the file watcher, which would scan again.
+		bool WriteIfChanged(const std::filesystem::path& path, std::span<const std::byte> bytes)
+		{
+			std::error_code error;
+			if (std::filesystem::is_regular_file(path, error) && std::filesystem::file_size(path, error) == bytes.size() &&
+				!error)
+			{
+				const auto existing = Files::ReadBinary(path, bytes.size());
+				if (std::equal(existing.begin(), existing.end(), bytes.begin(), bytes.end()))
+					return false;
+			}
+			Files::WriteAtomic(path, bytes);
+			return true;
+		}
+
+		// A glTF model's materials as material files under "<stem>.materials/", and its embedded images as
+		// files under "<stem>.images/", each with a sidecar (docs/VisualQualityDesign.md, V-E). IDs derive from
+		// the model's, so a re-import produces the same files, and only files that differ are written. Images
+		// beside the model keep their sidecars, or get one with a derived ID.
+		void ImportGltfMaterials(const std::filesystem::path& source, AssetId model, std::vector<std::string>& report)
+		{
+			const auto materials = ReadGltfMaterials(ReadModelBytes(source), source);
+			const auto folder = source.parent_path();
+			const auto name = PathToUtf8(source.filename());
+			std::size_t written = 0;
+			std::vector<AssetId> images;
+			for (std::size_t index = 0; index < materials.Images.size(); ++index)
+			{
+				const auto& image = materials.Images[index];
+				const auto file = folder / image.File;
+				if (!image.Embedded.empty())
+				{
+					std::filesystem::create_directories(file.parent_path());
+					written += WriteIfChanged(file, image.Embedded) ? 1 : 0;
+				}
+				else if (!std::filesystem::is_regular_file(file))
+					throw std::runtime_error(name + " samples " + PathToUtf8(image.File) + ", which is not beside it");
+				const auto sidecarPath = SidecarPath(file);
+				Sidecar sidecar{ DeriveAssetId(model, "image/" + PathToUtf8(image.File.generic_u8string())), AssetKind::Texture,
+					image.Srgb ? TextureColorSpace::SRGB : TextureColorSpace::Linear, {} };
+				if (std::filesystem::is_regular_file(sidecarPath))
+				{
+					// A sidecar already there keeps its ID; the importer sets only the color space the model uses.
+					auto existing = ParseSidecar(Files::ReadBinary(sidecarPath, MaxSidecarBytes), sidecarPath);
+					sidecar.Id = existing.Id;
+					if (existing.ColorSpace != sidecar.ColorSpace)
+					{
+						WriteSidecar(sidecarPath, sidecar);
+						++written;
+					}
+				}
+				else
+				{
+					WriteSidecar(sidecarPath, sidecar);
+					++written;
+				}
+				images.push_back(sidecar.Id);
+			}
+			const auto materialFolder = folder / PathFromUtf8(PathToUtf8(source.stem()) + ".materials");
+			std::filesystem::create_directories(materialFolder);
+			for (std::size_t index = 0; index < materials.Materials.size(); ++index)
+			{
+				auto text = materials.Materials[index].Text;
+				for (std::size_t image = 0; image < images.size(); ++image)
+				{
+					const auto token = "{image " + std::to_string(image) + "}";
+					for (auto at = text.find(token); at != std::string::npos; at = text.find(token))
+						text.replace(at, token.size(), images[image].ToString());
+				}
+				const auto id = DeriveAssetId(model, "material/" + std::to_string(index));
+				text.insert(text.find('\n') + 1, "id " + id.ToString() + "\n");
+				written += WriteIfChanged(materialFolder / PathFromUtf8(std::to_string(index) + ".ravenmaterial"),
+					std::as_bytes(std::span(text.data(), text.size()))) ? 1 : 0;
+			}
+			// Reported only when the import changed something.
+			if (written != 0)
+				report.push_back(name + ": " + std::to_string(materials.Materials.size()) + " materials and " +
+					std::to_string(materials.Images.size()) + " images, " + std::to_string(written) + " files written");
+		}
+	}
+
 	PartTableUpdate ImportModel(const std::filesystem::path& source, std::vector<std::string>& report)
 	{
 		const auto sidecarPath = SidecarPath(source);
@@ -214,7 +335,7 @@ namespace Raven
 		if (created)
 			report.push_back(name + ": new model, ID " + sidecar.Id.ToString());
 		auto update = UpdatePartTable(sidecar, sidecar.Kind == AssetKind::Mesh ?
-			ListFbxParts(ReadFbxBytes(source), source) : std::vector<std::string>{});
+			ListModelParts(ReadModelBytes(source), source) : std::vector<std::string>{});
 		for (const auto& part : update.Added)
 			report.push_back(name + ": new part \"" + part.Path + "\" got ID " + part.Id.ToString());
 		for (const auto& part : update.Missing)
@@ -224,6 +345,9 @@ namespace Raven
 		update.Changed = update.Changed || created;
 		if (update.Changed)
 			WriteSidecar(sidecarPath, update.Updated);
+		const auto extension = LowercaseExtension(source);
+		if (sidecar.Kind == AssetKind::Mesh && (extension == ".gltf" || extension == ".glb"))
+			ImportGltfMaterials(source, update.Updated.Id, report);
 		return update;
 	}
 
@@ -433,7 +557,7 @@ namespace Raven
 	{
 		const auto sidecarPath = SidecarPath(source);
 		auto sidecar = ParseSidecar(Files::ReadBinary(sidecarPath, MaxSidecarBytes), sidecarPath);
-		const auto parts = ListFbxParts(ReadFbxBytes(source), source);
+		const auto parts = ListModelParts(ReadModelBytes(source), source);
 		if (std::find(parts.begin(), parts.end(), to) == parts.end())
 			throw std::invalid_argument(PathToUtf8(source.filename()) + " has no part \"" + to + "\"");
 		const auto old = std::find_if(sidecar.Parts.begin(), sidecar.Parts.end(),
@@ -465,12 +589,23 @@ namespace Raven
 			throw std::invalid_argument(PathToUtf8(source) + " is not a model");
 		// One mesh: the file's own ID, which is that mesh already placed in the model.
 		if (sidecar.Parts.empty())
-			return { sidecar.Id, { ModelNode{ PathToUtf8(source.stem()), PathToUtf8(source.stem()), -1, {}, {},
-				{ 1.0f, 1.0f, 1.0f }, sidecar.Id } } };
-		ModelDescription result{ sidecar.Id, {} };
-		for (const auto& node : ReadFbxNodes(ReadFbxBytes(source), source))
 		{
-			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {} };
+			ModelNode only{ PathToUtf8(source.stem()), PathToUtf8(source.stem()), -1, {}, {}, { 1.0f, 1.0f, 1.0f }, sidecar.Id, {} };
+			// A glTF model's one part still has its own material.
+			const auto extension = LowercaseExtension(source);
+			if (extension == ".gltf" || extension == ".glb")
+				for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
+					if (node.Mesh && node.Material >= 0)
+						only.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
+			return { sidecar.Id, { only } };
+		}
+		ModelDescription result{ sidecar.Id, {} };
+		for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
+		{
+			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {}, {} };
+			// A glTF part's material, which the importer wrote under the derived ID.
+			if (node.Material >= 0)
+				entry.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
 			if (node.Mesh)
 			{
 				const auto part = std::find_if(sidecar.Parts.begin(), sidecar.Parts.end(),

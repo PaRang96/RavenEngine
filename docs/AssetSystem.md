@@ -138,3 +138,23 @@ Public GPU clients verified repeated requests, cache use after source deletion, 
 Batching traces showed 257 opaque and four transparent instances submitted as two indexed draws in each of 24 frames, with one offscreen instance excluded. A separate frame checking reference validity after service destruction used one draw. Core and submit-time synchronization validation reported no warnings/errors. The intentional NPOT warning appeared once in Debug and zero times in Release.
 
 Computer use verified texture display and F1 order switching in both actual Debug samples, perspective maximization, and orthographic wheel zoom. Both samples exited normally with clean validation logs. Evidence is under `out/validation/assets/`; test code exists only in ignored temporary paths. No CTest targets or tracked test files were added.
+
+## glTF models and JPEG textures (2026-11-30)
+
+M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-based-materials-2026-11-30)) adds glTF 2.0 beside FBX:
+- **Files:** a model asset (`kind mesh`) may be `.fbx`, `.gltf` (external or embedded buffers) or `.glb`, through `Assets/ModelFile.hpp`, which picks ufbx or cgltf by extension.
+- **Axes:** glTF meshes arrive in the engine's axes (glTF +Y up and +Z forward become +Z up and +Y forward).
+- **Parts:** follow FD-23. A node with a mesh of several primitives becomes a group with one part per primitive (`<node path>/Primitive<n>`), so every part has one material.
+- **Materials and images:** importing a glTF model (the development content scan, or `RavenSceneTool <Content> import-model <file>`) also writes each glTF material as `<stem>.materials/<n>.ravenmaterial`, and each embedded image as `<stem>.images/<n>.png|jpg` with a sidecar. Images beside the model keep their sidecars, or get one with the color space their use needs. `ReadModel` gives each glTF part its material (`ModelNode::Material`).
+- **Stable IDs:** new parts, the generated materials and extracted images get IDs derived from the model's (`DeriveAssetId`), so every machine that imports the same file gets the same IDs. Parts recorded before keep theirs.
+- **Not supported yet:** Draco and meshopt compression, data URIs in images, `KHR_texture_transform`, separate occlusion textures (only occlusion packed into the metallic-roughness texture is read), and sorted transparency (blended materials draw cut out at 0.5). Edits to a `.gltf`'s external `.bin` are not watched; save the `.gltf` too, or use `.glb`.
+- **JPEG:** textures may be `.jpg` or `.jpeg` as well as `.png`; a stream is decoded only once it is complete (start and end markers), like PNG.
+
+## Sky photographs (2026-11-30)
+
+M8's V4 ([VisualQualityDesign.md](VisualQualityDesign.md#v4--sky-and-image-based-lighting-2026-11-30)) adds the `sky` asset kind: a Radiance HDR (`.hdr`) photograph of the whole sky, twice as wide as tall, with a sidecar like any file-backed asset (`kind sky`). A `LightingComponent` names one in `Sky`; the scene leases it like a texture.
+
+- **Decoding** (`Images::DecodeSky`, stb_image with its HDR reader turned on in `Image.cpp`): linear RGB to half-precision RGBA, kept on the CPU as a shared `SkyImage`, which the renderer turns into its maps. While decoding, it measures the sky's mean luminance over the sphere with the sun capped at 64 times the median, and finds the brightest point, the photograph's sun.
+- **Textures stay 8-bit:** a high-dynamic-range file named as a texture is rejected, since a sky is a different asset.
+- **Reload:** editing the file reloads it like a texture (importer version `Sky`), and the renderer rebuilds the sky's maps.
+- **Samples:** three Poly Haven skies (CC0) in `Games/Samples/Content/Skies`, recorded in its README.

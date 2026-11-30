@@ -1,9 +1,13 @@
-// Generates the tool-made Samples scenes: Puzzle, Collection and the benchmark grids.
+// Generates the tool-made Samples scenes: Puzzle, Collection, Physics, the M8 showcase scenes and the benchmark grids.
 //   SamplesTool create-puzzle <output.ravenscene>
 //   SamplesTool create-collection <output.ravenscene>
 //   SamplesTool create-benchmark <output.ravenscene> <mesh-count>
 //   SamplesTool create-sprite-benchmark <output.ravenscene> <sprite-count>
 //   SamplesTool create-physics <output.ravenscene>
+//   SamplesTool create-overlook <output.ravenscene>
+//   SamplesTool create-hall <output.ravenscene>
+//   SamplesTool create-materials <output.ravenscene>   (needs scripts/FetchTestModels.py)
+//   SamplesTool create-sponza <output.ravenscene>      (needs scripts/FetchTestModels.py)
 //   SamplesTool create-cart-model <output.fbx>
 
 #include "CartModel.hpp"
@@ -32,6 +36,11 @@ namespace
 	using Samples::SampleSceneBuilder;
 
 	const AssetId Cube = AssetId::Parse("6938c6b9-72ca-4bc1-b0bf-9dc31e158087");
+	// The sky photographs in Content/Skies (docs/VisualQualityDesign.md, V4).
+	const AssetId MiddaySky = AssetId::Parse("20c967e0-e0f9-47a6-96e4-f8deee4fea93");
+	const AssetId NightSky = AssetId::Parse("f1f6657d-26cc-4d57-b052-2e52705d173e");
+	// The sample color grade (Content/Grading, docs/VisualQualityDesign.md, V5).
+	const AssetId WarmEveningGrade = AssetId::Parse("f4ccc541-bee3-4576-9b3b-2d0bee5ee699");
 	const AssetId Sphere = AssetId::Parse("79607ed4-7591-4672-b47b-7107b21ac4ac");
 	const AssetRef<AudioAsset> Win{ AssetId::Parse("ef451c5a-02db-4d81-89a1-ec2ea98ed719") };
 
@@ -55,6 +64,32 @@ namespace
 	// Content/Materials/Wave, whose shader moves vertices (B0 contract 2).
 	const AssetId WaveMaterial = AssetId::Parse("16184a05-0ae8-4951-8b23-90ee998fc660");
 
+	// The showcase materials in Content/Materials/Showcase (docs/VisualQualityDesign.md, V2): Poly Haven
+	// texture sets (CC0) with their tiling for each surface.
+	const AssetId HallFloorMaterial = AssetId::Parse("09340f95-98f9-4df1-8dac-b6a78d66c9e0");
+	const AssetId HallWallMaterial = AssetId::Parse("305006ec-ec55-4954-8307-c4c4c6dad5f9");
+	const AssetId PillarMaterial = AssetId::Parse("62f6b9c5-e6d2-477c-8887-0eb8cac8338d");
+	const AssetId WoodPlankMaterial = AssetId::Parse("af5ec720-1253-4a4d-a484-33efcdda2fa1");
+	const AssetId CrateMaterial = AssetId::Parse("d32e0203-b537-4fb4-9f15-d8c68d3e958c");
+	const AssetId BarrelMaterial = AssetId::Parse("87d80a6b-2d78-4328-83a0-89ccfcd94fe2");
+	const AssetId RugMaterial = AssetId::Parse("e1bb2756-9029-471b-8ffc-577ecb2e1dae");
+	const AssetId RoofMaterial = AssetId::Parse("73676185-3fd3-451a-97d5-537c43de2cc2");
+	const AssetId CourtyardMaterial = AssetId::Parse("e47fce16-2c02-4ce3-b7a6-8c2eea266101");
+	const AssetId RoadLongMaterial = AssetId::Parse("08f46502-494d-4857-9605-572637c70e5e");
+	const AssetId RoadCrossMaterial = AssetId::Parse("e811e9cf-7e62-465c-97a4-a571659645aa");
+	const AssetId BuildingBrickMaterial = AssetId::Parse("48b698a7-5d1f-43c2-a59d-196f44de0f53");
+	const AssetId TowerStoneMaterial = AssetId::Parse("ba2b64fc-0598-4695-937b-79eb9f6abce3");
+	const AssetId ArmorMaterial = AssetId::Parse("20d77f74-a877-4ab9-8dd9-a9116bfa67a1");
+	const AssetId RoofMetalMaterial = AssetId::Parse("52be37cb-8926-4cb7-b7aa-d6fa3c1f14be");
+
+	ECS::MaterialComponent FileMaterial(AssetId file)
+	{
+		ECS::MaterialComponent material;
+		material.Lit = true;
+		material.Material.Id = file;
+		return material;
+	}
+
 	ECS::MaterialComponent Material(bool lit, AssetId texture = {})
 	{
 		ECS::MaterialComponent material;
@@ -74,7 +109,17 @@ namespace
 		All,
 	};
 
-	SceneFile CreateBenchmark(std::uint32_t meshCount, Animation animation = Animation::Scattered)
+	// Wall: the grid stands upright, wholly in view of a camera in front of it (the M0 to M7 benchmark).
+	// Field: the grid lies on a ground plane under a high, tilted camera, as an RTS army does, so most
+	// objects cast a visible sun shadow (docs/VisualQualityDesign.md, T8 budget).
+	enum class Layout
+	{
+		Wall,
+		Field,
+	};
+
+	SceneFile CreateBenchmark(std::uint32_t meshCount, Animation animation = Animation::Scattered,
+		Layout layout = Layout::Wall)
 	{
 		std::uint32_t columns;
 		switch (meshCount)
@@ -109,8 +154,20 @@ namespace
 		}
 		const auto paint = Material(true);
 		const auto textured = Material(true, UvGrid);
+		const bool field = layout == Layout::Field;
+		if (field)
+		{
+			// Above the near edge of the field, looking across it; shadows reach 150 m from the camera.
+			const float halfDepth = .5f * spacing * static_cast<float>(rows);
+			spawn = Pose({ 0, -halfDepth - 20.0f, 60.0f }, { 1, 1, 1 }, { -.6f, 0, 0 });
+			lens.FarPlane = 600.0f;
+			const float width = spacing * static_cast<float>(columns) + 20.0f;
+			scene.Mesh("ground", Cube, Pose({ 0, 0, -.6f }, { width, 2.0f * halfDepth + 20.0f, .2f }),
+				{ .45f, .5f, .38f, 1 }, Material(true));
+		}
 		for (std::uint32_t row = 0; row < rows; ++row)
-			scene.Group("row-" + std::to_string(row), Pose({ 0, 0, centered(row, rows) }));
+			scene.Group("row-" + std::to_string(row), field ? Pose({ 0, centered(row, rows), 0 }) :
+				Pose({ 0, 0, centered(row, rows) }));
 		const auto animated = [animation](std::uint32_t index)
 		{
 			return animation == Animation::All || index % 5 == 0;
@@ -317,6 +374,275 @@ namespace
 		return scene.Finish();
 	}
 
+	// A fixed pseudo-random sequence, so generated scenes are identical on every run.
+	class SceneRandom
+	{
+	public:
+		explicit SceneRandom(std::uint32_t seed) : m_State(seed) {}
+
+		// Uniform in [low, high).
+		float Next(float low, float high)
+		{
+			m_State ^= m_State << 13;
+			m_State ^= m_State >> 17;
+			m_State ^= m_State << 5;
+			return low + (high - low) * static_cast<float>(m_State % 1'000'000u) / 1'000'000.0f;
+		}
+
+	private:
+		std::uint32_t m_State;
+	};
+
+	// The M8 showcase scenes (docs/VisualQualityDesign.md, V0) put the target genres' situations on screen
+	// with the sample meshes only; they are the visual reference each M8 step is judged against.
+	//
+	// Overlook: a wide view from a high, tilted camera at sunset over two bases, many simple units in
+	// formation, buildings, towers and forest edges.
+	SceneFile CreateOverlook()
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		const auto paint = Material(true);
+		SceneRandom random(20261130u);
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.25f }, { 240, 240, .5f }), { .40f, .44f, .30f, 1 }, paint);
+		scene.Mesh("road", Cube, Pose({ 0, 0, .01f }, { 6, 200, .04f }), { 1, 1, 1, 1 }, FileMaterial(RoadLongMaterial));
+		scene.Mesh("crossroad", Cube, Pose({ 0, 0, .02f }, { 160, 5, .04f }), { 1, 1, 1, 1 }, FileMaterial(RoadCrossMaterial));
+		// Two bases at either end of the road: houses, halls and towers.
+		for (int side = 0; side < 2; ++side)
+		{
+			const float baseY = side == 0 ? -62.0f : 62.0f;
+			const Vec4 roof = side == 0 ? Vec4{ .62f, .30f, .22f, 1 } : Vec4{ .28f, .36f, .58f, 1 };
+			for (int index = 0; index < 36; ++index)
+			{
+				const auto name = "building-" + std::to_string(side) + "-" + std::to_string(index);
+				const float x = random.Next(-34.0f, 34.0f);
+				const float y = baseY + random.Next(-20.0f, 20.0f);
+				// Keep the road clear.
+				if (x > -6.0f && x < 6.0f)
+					continue;
+				const Vec3 size{ random.Next(4.0f, 10.0f), random.Next(4.0f, 10.0f), random.Next(3.0f, 9.0f) };
+				const float stone = random.Next(.8f, 1.0f);
+				scene.Mesh(name, Cube, Pose({ x, y, size.Z * .5f }, size, { 0, 0, random.Next(-.2f, .2f) }),
+					{ stone, stone * .97f, stone * .92f, 1 }, FileMaterial(BuildingBrickMaterial));
+				scene.Mesh(name + "-roof", Cube, Pose({ x, y, size.Z + .4f }, { size.X + .6f, size.Y + .6f, .8f }), roof,
+					FileMaterial(RoofMetalMaterial));
+			}
+			for (int index = 0; index < 4; ++index)
+			{
+				const auto name = "tower-" + std::to_string(side) + "-" + std::to_string(index);
+				const float x = index % 2 == 0 ? -40.0f : 40.0f;
+				const float y = baseY + (index < 2 ? -24.0f : 24.0f);
+				scene.Mesh(name, Cube, Pose({ x, y, 9 }, { 4, 4, 18 }), { 1, 1, 1, 1 }, FileMaterial(TowerStoneMaterial));
+				scene.Mesh(name + "-top", Sphere, Pose({ x, y, 19.5f }, { 5, 5, 3 }), roof, FileMaterial(RoofMetalMaterial));
+			}
+		}
+		// Ten formations of 300 units facing each other across the crossroad.
+		constexpr int formationColumns = 20, formationRows = 15;
+		constexpr float unitSpacing = 1.25f;
+		for (int formation = 0; formation < 10; ++formation)
+		{
+			const int side = formation / 5;
+			const float centerX = (static_cast<float>(formation % 5) - 2.0f) * 30.0f;
+			const float centerY = side == 0 ? -18.0f : 18.0f;
+			const Vec4 team = side == 0 ? Vec4{ .78f, .22f, .16f, 1 } : Vec4{ .18f, .34f, .82f, 1 };
+			for (int row = 0; row < formationRows; ++row)
+				for (int column = 0; column < formationColumns; ++column)
+				{
+					const auto name = "unit-" + std::to_string(formation) + "-" + std::to_string(row * formationColumns + column);
+					const float x = centerX + (static_cast<float>(column) - .5f * (formationColumns - 1)) * unitSpacing;
+					const float y = centerY + (static_cast<float>(row) - .5f * (formationRows - 1)) * unitSpacing;
+					scene.Mesh(name, Sphere, Pose({ x + random.Next(-.15f, .15f), y + random.Next(-.15f, .15f), .7f }, { .7f, .7f, 1.4f }),
+						team, FileMaterial(ArmorMaterial));
+				}
+		}
+		// Forest patches along the east and west edges: a trunk and a crown per tree.
+		for (int index = 0; index < 300; ++index)
+		{
+			const auto name = "tree-" + std::to_string(index);
+			const float x = (index % 2 == 0 ? -1.0f : 1.0f) * random.Next(70.0f, 115.0f);
+			const float y = random.Next(-110.0f, 110.0f);
+			const float height = random.Next(5.0f, 9.0f);
+			scene.Mesh(name, Cube, Pose({ x, y, height * .35f }, { .5f, .5f, height * .7f }), { .36f, .26f, .18f, 1 }, paint);
+			const float crown = random.Next(3.0f, 5.0f);
+			scene.Mesh(name + "-crown", Sphere, Pose({ x, y, height * .75f }, { crown, crown, crown * 1.3f }),
+				{ .20f, random.Next(.36f, .46f), .16f, 1 }, paint);
+		}
+		ECS::CameraComponent lens;
+		lens.VerticalFovRadians = .75f;
+		lens.NearPlane = .5f;
+		lens.FarPlane = 400.0f;
+		// Late-afternoon light (docs/VisualQualityDesign.md, V-D).
+		lens.ExposureEv100 = 13.0f;
+		// The sample grade (Content/Grading, scripts/MakeGradingTable.py): warmer highlights for the evening light.
+		lens.GradingTable.Id = WarmEveningGrade;
+		scene.Camera("main", Pose({ 0, -78, 58 }, { 1, 1, 1 }, { -.72f, 0, 0 }), lens, {});
+		// A low sun in the west, warm, under a clear blue sky.
+		ECS::LightingComponent sunset;
+		sunset.Direction = Normalize(Vec3{ .80f, .35f, -.30f });
+		sunset.SunIlluminance = 15000.0f;
+		sunset.SunTemperature = 3600.0f;
+		sunset.SkyLuminance = 2500.0f;
+		sunset.SkyTemperature = 9000.0f;
+		scene.Lighting("sun", sunset);
+		return scene.Finish();
+	}
+
+	// Hall: a torch-lit hall at night opening through a doorway onto a courtyard, with pillars, tables,
+	// barrels and crates. The torches are unlit markers until local lights exist (V6).
+	SceneFile CreateHall()
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		const auto paint = Material(true);
+		const auto glow = Material(false);
+		constexpr Vec4 white{ 1, 1, 1, 1 }, darkWood{ .7f, .62f, .55f, 1 };
+		constexpr Vec4 flame{ 1.0f, .55f, .15f, 1 };
+		const auto wall = FileMaterial(HallWallMaterial), floor = FileMaterial(HallFloorMaterial);
+		// The hall: 14 m by 22 m inside, 4.5 m high, with a 4 m doorway in the north wall.
+		scene.Mesh("hall-floor", Cube, Pose({ 0, 0, -.15f }, { 14.6f, 22.6f, .3f }), white, floor);
+		scene.Mesh("hall-roof", Cube, Pose({ 0, 0, 4.75f }, { 15, 23, .5f }), darkWood, FileMaterial(RoofMaterial));
+		scene.Mesh("wall-west", Cube, Pose({ -7.25f, 0, 2.25f }, { .5f, 23, 4.5f }), white, wall);
+		scene.Mesh("wall-east", Cube, Pose({ 7.25f, 0, 2.25f }, { .5f, 23, 4.5f }), white, wall);
+		scene.Mesh("wall-south", Cube, Pose({ 0, -11.25f, 2.25f }, { 15, .5f, 4.5f }), white, wall);
+		scene.Mesh("wall-north-west", Cube, Pose({ -4.75f, 11.25f, 2.25f }, { 5.5f, .5f, 4.5f }), white, wall);
+		scene.Mesh("wall-north-east", Cube, Pose({ 4.75f, 11.25f, 2.25f }, { 5.5f, .5f, 4.5f }), white, wall);
+		scene.Mesh("door-lintel", Cube, Pose({ 0, 11.25f, 4.0f }, { 4, .5f, 1 }), white, wall);
+		// Cloth runners down the aisle.
+		for (int index = 0; index < 2; ++index)
+			scene.Mesh("rug-" + std::to_string(index), Cube, Pose({ 0, index == 0 ? -6.0f : 3.0f, .01f }, { 2.4f, 7.5f, .02f }),
+				{ .85f, .25f, .22f, 1 }, FileMaterial(RugMaterial));
+		for (int index = 0; index < 10; ++index)
+		{
+			const float x = index < 5 ? -3.5f : 3.5f;
+			const float y = -8.0f + static_cast<float>(index % 5) * 4.0f;
+			const auto name = "pillar-" + std::to_string(index);
+			scene.Mesh(name, Cube, Pose({ x, y, 2.25f }, { .7f, .7f, 4.5f }), white, FileMaterial(PillarMaterial));
+			// A torch on the side of each pillar that faces the aisle.
+			scene.Mesh("torch-" + std::to_string(index), Sphere, Pose({ x + (x < 0 ? .45f : -.45f), y, 2.6f }, { .18f, .18f, .26f }),
+				flame, glow);
+		}
+		for (int index = 0; index < 2; ++index)
+		{
+			const float x = index == 0 ? -5.4f : 5.4f;
+			scene.Mesh("table-" + std::to_string(index), Cube, Pose({ x, -1, .4f }, { 1.1f, 9, .8f }), white,
+				FileMaterial(WoodPlankMaterial));
+			scene.Mesh("bench-" + std::to_string(index), Cube, Pose({ x + (index == 0 ? .95f : -.95f), -1, .23f }, { .4f, 9, .46f }),
+				darkWood, FileMaterial(WoodPlankMaterial));
+		}
+		SceneRandom random(1130u);
+		for (int index = 0; index < 10; ++index)
+		{
+			const float x = (index % 2 == 0 ? -1.0f : 1.0f) * random.Next(5.6f, 6.4f);
+			const float y = random.Next(-10.0f, -6.0f);
+			if (index % 3 == 0)
+				scene.Mesh("crate-" + std::to_string(index), Cube, Pose({ x, y, .4f }, { .8f, .8f, .8f }, { 0, 0, random.Next(-.4f, .4f) }),
+					white, FileMaterial(CrateMaterial));
+			else
+				scene.Mesh("barrel-" + std::to_string(index), Sphere, Pose({ x, y, .5f }, { .7f, .7f, 1.0f }), white,
+					FileMaterial(BarrelMaterial));
+		}
+		// The courtyard beyond the doorway: a 30 m square with low walls, a well, braziers and trees.
+		scene.Mesh("courtyard", Cube, Pose({ 0, 26.5f, -.16f }, { 30, 30, .3f }), white, FileMaterial(CourtyardMaterial));
+		scene.Mesh("court-wall-north", Cube, Pose({ 0, 41.5f, .8f }, { 30, .6f, 1.6f }), white, wall);
+		scene.Mesh("court-wall-west", Cube, Pose({ -15, 26.5f, .8f }, { .6f, 30, 1.6f }), white, wall);
+		scene.Mesh("court-wall-east", Cube, Pose({ 15, 26.5f, .8f }, { .6f, 30, 1.6f }), white, wall);
+		scene.Mesh("well", Cube, Pose({ 0, 26, .5f }, { 2.4f, 2.4f, 1 }), white, FileMaterial(PillarMaterial));
+		scene.Mesh("well-water", Sphere, Pose({ 0, 26, 1.0f }, { 1.8f, 1.8f, .05f }), { .10f, .16f, .22f, 1 }, paint);
+		for (int index = 0; index < 4; ++index)
+		{
+			const float x = index % 2 == 0 ? -6.0f : 6.0f;
+			const float y = index < 2 ? 18.0f : 34.0f;
+			scene.Mesh("brazier-" + std::to_string(index), Cube, Pose({ x, y, .5f }, { .6f, .6f, 1 }), white, FileMaterial(BarrelMaterial));
+			scene.Mesh("brazier-fire-" + std::to_string(index), Sphere, Pose({ x, y, 1.15f }, { .5f, .5f, .4f }), flame, glow);
+		}
+		for (int index = 0; index < 8; ++index)
+		{
+			const float x = (index % 2 == 0 ? -1.0f : 1.0f) * random.Next(9.0f, 13.0f);
+			const float y = random.Next(14.0f, 39.0f);
+			const auto name = "court-tree-" + std::to_string(index);
+			scene.Mesh(name, Cube, Pose({ x, y, 2 }, { .4f, .4f, 4 }), { .34f, .25f, .17f, 1 }, paint);
+			scene.Mesh(name + "-crown", Sphere, Pose({ x, y, 4.6f }, { 3, 3, 3.6f }), { .16f, .30f, .14f, 1 }, paint);
+		}
+		ECS::CameraComponent lens;
+		lens.FarPlane = 120.0f;
+		// A moonlit night (docs/VisualQualityDesign.md, V-D).
+		lens.ExposureEv100 = -2.0f;
+		scene.Camera("main", Pose({ 0, -8.5f, 1.7f }, { 1, 1, 1 }, { -.04f, 0, 0 }), lens, {});
+		// Full moonlight and a dark night sky.
+		ECS::LightingComponent moon;
+		moon.Direction = Normalize(Vec3{ .30f, .60f, -.75f });
+		moon.SunIlluminance = 0.3f;
+		moon.SunTemperature = 4100.0f;
+		moon.SkyLuminance = 0.03f;
+		moon.SkyTemperature = 12000.0f;
+		// A clear night sky photograph (Content/Skies), turned so its moon lies where this light comes from.
+		moon.Sky.Id = NightSky;
+		scene.Lighting("moon", moon);
+		return scene.Finish();
+	}
+
+	// The Khronos glTF test models (docs/VisualQualityDesign.md, V-E), fetched by scripts/FetchTestModels.py into the
+	// ignored Content/External/Khronos. Their licenses are beside them: Metal-Rough Spheres and Sponza are CC-BY 4.0
+	// (Khronos Group; Frank Meinl and Crytek for Sponza), Flight Helmet and Toy Car CC0.
+	std::filesystem::path KhronosModel(const std::filesystem::path& contentRoot, const char* model)
+	{
+		const auto path = contentRoot / "External/Khronos" / model;
+		if (!std::filesystem::is_regular_file(path))
+			throw std::runtime_error(path.string() + " is missing: run scripts/FetchTestModels.py --tool <RavenSceneTool>");
+		return path;
+	}
+
+	// Materials: three glTF test models on a stone floor in daylight, the reference for physically based
+	// materials (metals and dielectrics over the whole roughness range, leather, glass, fabric).
+	SceneFile CreateMaterialsScene(const std::filesystem::path& contentRoot)
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		const auto paint = Material(true);
+		scene.Mesh("floor", Cube, Pose({ 0, 1, -.15f }, { 12, 8, .3f }), { 1, 1, 1, 1 }, FileMaterial(HallFloorMaterial));
+		scene.Model("spheres", KhronosModel(contentRoot, "MetalRoughSpheres/MetalRoughSpheres.glb"),
+			Pose({ -2.4f, 1.2f, .45f }, { .3f, .3f, .3f }), { 1, 1, 1, 1 }, paint);
+		scene.Model("helmet", KhronosModel(contentRoot, "FlightHelmet/FlightHelmet.gltf"),
+			Pose({ .4f, 0, 0 }, { 1.6f, 1.6f, 1.6f }), { 1, 1, 1, 1 }, paint);
+		scene.Model("car", KhronosModel(contentRoot, "ToyCar/ToyCar.glb"), Pose({ 2.5f, -.4f, 0 }, { 20, 20, 20 }), { 1, 1, 1, 1 }, paint);
+		ECS::CameraComponent lens;
+		lens.FarPlane = 60.0f;
+		scene.Camera("main", Pose({ 0, -3.6f, 1.15f }, { 1, 1, 1 }, { -.1f, 0, 0 }), lens, {});
+		ECS::LightingComponent sun;
+		sun.Direction = Normalize(Vec3{ .5f, .6f, -.62f });
+		sun.SunIlluminance = 100000.0f;
+		sun.SunTemperature = 5600.0f;
+		sun.SkyLuminance = 8000.0f;
+		sun.SkyTemperature = 9000.0f;
+		// A partly cloudy midday photograph (Content/Skies), the reference sky for materials.
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
+	// Sponza: the classic atrium, the reference for sunlight, shadows and bounced light in an interior.
+	SceneFile CreateSponza(const std::filesystem::path& contentRoot)
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		scene.Model("sponza", KhronosModel(contentRoot, "Sponza/Sponza.gltf"), Pose({ 0, 0, 0 }), { 1, 1, 1, 1 }, Material(true));
+		ECS::CameraComponent lens;
+		lens.FarPlane = 80.0f;
+		lens.ExposureEv100 = 14.0f;
+		// Sunlit stone and shaded arcades: the camera adapts like an eye (docs/VisualQualityDesign.md, V5).
+		lens.ExposureMode = ECS::CameraExposureMode::Automatic;
+		// Down the atrium's length.
+		scene.Camera("main", Pose({ 9.5f, -.6f, 1.8f }, { 1, 1, 1 }, { .05f, 0, std::numbers::pi_v<float> / 2 }), lens, {});
+		ECS::LightingComponent sun;
+		sun.Direction = Normalize(Vec3{ .25f, .35f, -.9f });
+		sun.SunIlluminance = 100000.0f;
+		sun.SunTemperature = 5600.0f;
+		sun.SkyLuminance = 8000.0f;
+		sun.SkyTemperature = 9000.0f;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
 	SceneFile CreateCollection()
 	{
 		SampleSceneBuilder scene;
@@ -381,6 +707,17 @@ int main(int argc, char** argv)
 			// The scene goes to <Content>/Levels, so its content root is two levels up.
 			SaveScene(CreatePhysics(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
 				AssetId::Parse("e28e2f44-752b-4474-9ce4-0677d5177af2"), argv[2]);
+		else if (command == "create-overlook" && argc == 3)
+			SaveScene(CreateOverlook(), AssetId::Parse("4a40e415-d516-4327-b91a-e9929d85f293"), argv[2]);
+		else if (command == "create-hall" && argc == 3)
+			SaveScene(CreateHall(), AssetId::Parse("3c98e81c-66cb-472d-96a2-cf97d1bf1e36"), argv[2]);
+		else if (command == "create-materials" && argc == 3)
+			// The scene goes to <Content>/Levels, so its content root is two levels up.
+			SaveScene(CreateMaterialsScene(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
+				AssetId::Parse("0f9134f7-ed21-4273-9366-bf969afe65ab"), argv[2]);
+		else if (command == "create-sponza" && argc == 3)
+			SaveScene(CreateSponza(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
+				AssetId::Parse("4c850e8c-2913-4bf5-a585-787b5aa8858f"), argv[2]);
 		else if (command == "create-cart-model" && argc == 3)
 		{
 			// Then `RavenSceneTool <Content> import-model Meshes/Cart.fbx` writes its sidecar and part table.
@@ -398,9 +735,12 @@ int main(int argc, char** argv)
 			SaveScene(CreateSpriteBenchmark(count), AssetId::Parse(count == 0 ? "c6f2a8d1-4e97-4b3c-8d05-7a1e9f3b6c42"
 				: "5b0e9c3a-2f61-4d8e-a7c4-93e1d6f0b215"), argv[2]);
 		}
-		else if (command == "create-benchmark" && (argc == 4 || argc == 5))
+		else if (command == "create-benchmark" && argc >= 4 && argc <= 6)
 		{
-			const std::string_view placement = argc == 5 ? argv[4] : "scattered";
+			const std::string_view placement = argc >= 5 ? argv[4] : "scattered";
+			const std::string_view arrangement = argc == 6 ? argv[5] : "wall";
+			if (arrangement != "wall" && arrangement != "field")
+				throw std::invalid_argument("Benchmark layout must be wall or field");
 			Animation animation = Animation::Scattered;
 			if (placement == "contiguous")
 				animation = Animation::Contiguous;
@@ -413,11 +753,15 @@ int main(int argc, char** argv)
 			const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
 			if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
 				throw std::invalid_argument("Expected a benchmark mesh count");
-			SaveScene(CreateBenchmark(count, animation), BenchmarkId(count), argv[2]);
+			SaveScene(CreateBenchmark(count, animation, arrangement == "field" ? Layout::Field : Layout::Wall),
+				BenchmarkId(count), argv[2]);
 		}
 		else
-			throw std::invalid_argument("Usage: SamplesTool create-puzzle|create-collection|create-physics|create-cart-model <output> | "
-				"create-benchmark <output> <mesh-count> [scattered|contiguous|all] | create-sprite-benchmark <output> <sprite-count>");
+			throw std::invalid_argument("Usage: SamplesTool create-puzzle|create-collection|create-physics|create-overlook|create-hall|"
+				"create-materials|create-sponza|"
+				"create-cart-model <output> | "
+				"create-benchmark <output> <mesh-count> [scattered|contiguous|all] [wall|field] | "
+				"create-sprite-benchmark <output> <sprite-count>");
 		std::cout << "Saved scene " << argv[2] << '\n';
 		return 0;
 	}

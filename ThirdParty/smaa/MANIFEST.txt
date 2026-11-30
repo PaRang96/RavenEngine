@@ -1,0 +1,6 @@
+raven-vendor-manifest 1
+version 71c806a838bdd7d517df19192a20f0c61b3ca29d
+dbce0e6bc8574fd9c8e3eb0500b04243bc1a42d6 LICENSE.txt
+2c8d4979edb78d7ca9a8c251e01ae6518f48789f SMAA.hlsl
+6c8a00b65cf797083b50407646c5a2598c827bc6 Textures/AreaTex.h
+9a65bba90d378d3d4bc43a746d142935c8f28fb0 Textures/SearchTex.h

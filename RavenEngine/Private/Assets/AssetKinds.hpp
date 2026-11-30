@@ -52,10 +52,12 @@ namespace Raven
 		}
 	}
 
-	inline constexpr std::array<AssetKindInfo, 11> AssetKinds{ {
-		{ AssetKind::Texture, "PNG", "texture", { ".png" }, Detail::AssetTag<TextureAsset>(), true },
+	inline constexpr std::array<AssetKindInfo, 12> AssetKinds{ {
+		// PNG and JPEG; the decoder detects the format from the bytes (docs/ImageLoading.md).
+		{ AssetKind::Texture, "image", "texture", { ".png", ".jpg", ".jpeg" }, Detail::AssetTag<TextureAsset>(), true },
 		{ AssetKind::Model, "model", {}, {}, Detail::AssetTag<ModelAsset>(), false },
-		{ AssetKind::Mesh, "FBX", "mesh", { ".fbx" }, Detail::AssetTag<MeshAsset>(), true },
+		// FBX and glTF 2.0 models (docs/VisualQualityDesign.md, V-E).
+		{ AssetKind::Mesh, "model", "mesh", { ".fbx", ".gltf", ".glb" }, Detail::AssetTag<MeshAsset>(), true },
 		{ AssetKind::Material, "material", "material", { ".ravenmaterial" }, Detail::AssetTag<MaterialAsset>(), true, true },
 		{ AssetKind::Skeleton, "skeleton", {}, {}, Detail::AssetTag<SkeletonAsset>(), false },
 		{ AssetKind::Animation, "animation", {}, {}, Detail::AssetTag<AnimationAsset>(), false },
@@ -63,7 +65,9 @@ namespace Raven
 		{ AssetKind::Scene, "scene", "scene", { ".ravenscene" }, Detail::AssetTag<SceneAsset>(), false, true },
 		{ AssetKind::Audio, "audio", "audio", { ".wav", ".flac", ".mp3", ".ogg" }, Detail::AssetTag<AudioAsset>(), true },
 		{ AssetKind::Sound, "sound event", "sound", { ".ravensound" }, Detail::AssetTag<SoundAsset>(), true, true },
-		{ AssetKind::Font, "font", {}, {}, Detail::AssetTag<FontAsset>(), false } } };
+		{ AssetKind::Font, "font", {}, {}, Detail::AssetTag<FontAsset>(), false },
+		// Radiance HDR sky photographs (docs/VisualQualityDesign.md, V4).
+		{ AssetKind::Sky, "sky", "sky", { ".hdr" }, Detail::AssetTag<SkyAsset>(), true } } };
 
 	// The row of a kind; null for Unknown or a value outside the enum.
 	inline const AssetKindInfo* FindAssetKind(AssetKind kind) noexcept

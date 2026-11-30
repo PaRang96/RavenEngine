@@ -1,0 +1,10 @@
+raven-material 1
+# Cloth runners down the aisle. Poly Haven denim_fabric (CC0), docs/VisualQualityDesign.md V2.
+id e1bb2756-9029-471b-8ffc-577ecb2e1dae
+texture base-color 96a36f76-a1f5-42c5-a054-4b418a09184a repeat
+texture normal 8daab6bc-b3b9-4caa-81d3-8aff7917489d repeat
+texture orm 446b5edd-9b77-445b-a96f-66ee272c16c0 repeat
+metallic 0
+roughness 1
+uv-scale 2 6
+lit

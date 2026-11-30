@@ -23,7 +23,7 @@ namespace Raven
 		}
 	}
 
-	VulkanTextureDescriptors::VulkanTextureDescriptors(const VulkanDevice& device)
+	VulkanTextureDescriptors::VulkanTextureDescriptors(const VulkanDevice& device, float maxAnisotropy)
 		: m_Device(device.Get())
 	{
 		if (m_Device == VK_NULL_HANDLE)
@@ -38,7 +38,9 @@ namespace Raven
 				// Vertex programs see them too: a material's vertex offset may sample a texture (B0
 				// contract 2), and Material.hlsli declares them in every lit program.
 				VkDescriptorSetLayoutBinding{ 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-					BindlessCapacity, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+					BindlessCapacity,
+					// Compute reads render-graph images, such as the depth range (docs/VisualQualityDesign.md, T8).
+					VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
 				VkDescriptorSetLayoutBinding{ 1, VK_DESCRIPTOR_TYPE_SAMPLER,
 					static_cast<std::uint32_t>(SamplerCount), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }
 			};
@@ -83,7 +85,8 @@ namespace Raven
 				"vkAllocateDescriptorSets (bindless textures)");
 
 			// The fixed sampler set (FD-21): linear, blending between mip levels, so textures with a
-			// mip chain stay smooth in the distance. Element 0 clamps at the edges, element 1 repeats;
+			// mip chain stay smooth in the distance, and anisotropic where the device allows, so surfaces
+			// seen at a grazing angle stay sharp (T13). Element 0 clamps at the edges, element 1 repeats;
 			// a material picks one per texture slot.
 			std::array<VkDescriptorImageInfo, SamplerCount> samplers{};
 			for (std::size_t index = 0; index < SamplerCount; ++index)
@@ -98,6 +101,11 @@ namespace Raven
 				samplerInfo.addressModeV = address;
 				samplerInfo.addressModeW = address;
 				samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+				if (maxAnisotropy > 1.0f)
+				{
+					samplerInfo.anisotropyEnable = VK_TRUE;
+					samplerInfo.maxAnisotropy = maxAnisotropy;
+				}
 				CheckDescriptorResult(vkCreateSampler(m_Device, &samplerInfo, nullptr, &m_Samplers[index]),
 					"vkCreateSampler (bindless textures)");
 				samplers[index] = { m_Samplers[index], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
@@ -130,6 +138,14 @@ namespace Raven
 			WriteElement(0, texture);
 			return;
 		}
+		const auto element = AllocateElement(use);
+		texture.SetBindlessIndex(element);
+		if (element != 0)
+			WriteElement(element, texture);
+	}
+
+	std::uint32_t VulkanTextureDescriptors::AllocateElement(TextureUse use)
+	{
 		auto& elements = m_Classes[use == TextureUse::Engine ? 0 : 1];
 		std::uint32_t element = 0;
 		if (!elements.Free.empty())
@@ -145,17 +161,29 @@ namespace Raven
 			if (!std::exchange(elements.ReportedFull, true))
 				Log(LogLevel::Warning, std::format("The bindless {} textures are full ({} elements); further textures draw "
 					"white until some are released", use == TextureUse::Engine ? "engine" : "content", elements.End - elements.First));
-			texture.SetBindlessIndex(0);
-			return;
+			return 0;
 		}
 		++elements.Used;
-		texture.SetBindlessIndex(element);
-		WriteElement(element, texture);
+		return element;
+	}
+
+	std::uint32_t VulkanTextureDescriptors::BindView(VkImageView view, VkImageLayout layout)
+	{
+		if (view == VK_NULL_HANDLE)
+			throw std::invalid_argument("A render-graph image needs a view to bind");
+		const auto element = AllocateElement(TextureUse::Engine);
+		if (element != 0)
+			WriteView(element, view, layout);
+		return element;
 	}
 
 	void VulkanTextureDescriptors::ReleaseBinding(const VulkanTexture& texture) noexcept
 	{
-		const auto element = texture.GetBindlessIndex();
+		ReleaseElement(texture.GetBindlessIndex());
+	}
+
+	void VulkanTextureDescriptors::ReleaseElement(std::uint32_t element) noexcept
+	{
 		for (auto& elements : m_Classes)
 			if (element >= elements.First && element < elements.End)
 			{
@@ -196,7 +224,12 @@ namespace Raven
 
 	void VulkanTextureDescriptors::WriteElement(std::uint32_t element, const VulkanTexture& contents) const noexcept
 	{
-		const VkDescriptorImageInfo image{ VK_NULL_HANDLE, contents.GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+		WriteView(element, contents.GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	}
+
+	void VulkanTextureDescriptors::WriteView(std::uint32_t element, VkImageView view, VkImageLayout layout) const noexcept
+	{
+		const VkDescriptorImageInfo image{ VK_NULL_HANDLE, view, layout };
 		VkWriteDescriptorSet write{};
 		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		write.dstSet = m_BindlessSet;

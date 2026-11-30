@@ -1,0 +1,10 @@
+raven-material 1
+# Overlook's towers, 18 m tall. Poly Haven castle_brick_07 (CC0), docs/VisualQualityDesign.md V2.
+id ba2b64fc-0598-4695-937b-79eb9f6abce3
+texture base-color ca90d3ac-4b71-4a19-b440-1f8d99584c9a repeat
+texture normal 7f9dcba7-b53e-46f4-8bbb-61c152173c47 repeat
+texture orm 8ba41f65-486e-41fb-9983-a63834b3b011 repeat
+metallic 0
+roughness 1
+uv-scale 2 8
+lit

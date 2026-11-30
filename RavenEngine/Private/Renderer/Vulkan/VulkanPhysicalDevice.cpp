@@ -34,6 +34,9 @@ namespace Raven
 			bool MultiDrawIndirect = false;
 			bool DrawIndirectFirstInstance = false;
 			bool FillModeNonSolid = false;
+			bool SamplerAnisotropy = false;
+			bool DepthClamp = false;
+			bool IndependentBlend = false;
 		};
 
 		// Extension feature structures are chained only when the extension is present.
@@ -77,6 +80,9 @@ namespace Raven
 				features.features.multiDrawIndirect == VK_TRUE,
 				features.features.drawIndirectFirstInstance == VK_TRUE,
 				features.features.fillModeNonSolid == VK_TRUE,
+				features.features.samplerAnisotropy == VK_TRUE,
+				features.features.depthClamp == VK_TRUE,
+				features.features.independentBlend == VK_TRUE,
 			};
 		}
 
@@ -243,6 +249,9 @@ namespace Raven
 			}
 			require(support.MultiDrawIndirect, "multiDrawIndirect");
 			require(support.DrawIndirectFirstInstance, "drawIndirectFirstInstance");
+			// The scene's motion target is written by some pipelines and not others (docs/VisualQualityDesign.md,
+			// V-C).
+			require(support.IndependentBlend, "independentBlend");
 			if (!missing.empty())
 			{
 				rejected.push_back(name + " lacks " + missing);
@@ -257,6 +266,9 @@ namespace Raven
 			selected.DescriptorIndexing = support.DescriptorIndexing;
 			selected.DrawIndirectCount = support.DrawIndirectCount;
 			selected.FillModeNonSolid = support.FillModeNonSolid;
+			selected.DepthClamp = support.DepthClamp;
+			selected.MaxAnisotropy = support.SamplerAnisotropy ?
+				std::min(16.0f, selected.Properties.limits.maxSamplerAnisotropy) : 0.0f;
 
 			if (!best || rank(selected.Properties.deviceType) > rank(best->Properties.deviceType))
 				best = std::move(selected);

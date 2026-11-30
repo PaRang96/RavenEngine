@@ -4,9 +4,18 @@
 
 #include "Raven/Material.hlsli"
 
+// The view being drawn (docs/VisualQualityDesign.md, T3): 0 is the camera, 1 to 4 the sun's shadow cascades,
+// which draw these same objects from the slots their own culling wrote.
+struct RavenViewConstants
+{
+	uint Index;
+};
+[[vk::push_constant]] RavenViewConstants RavenView;
+
 // GPU-driven objects (docs/GpuDrivenDesign.md, G5): culling wrote this draw's visible slots.
 [[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<ObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
+[[vk::binding(RAVEN_SCENE_PREVIOUS_OBJECTS, 2)]] StructuredBuffer<ObjectData> PreviousObjects;
 
 #ifdef RAVEN_OFFSET_BOUND
 // The declared bound, kept in the compiled program as specialization constant 1 so the engine reads
@@ -20,6 +29,7 @@ struct VertexInput
 	[[vk::location(1)]] float3 Color : COLOR0;
 	[[vk::location(2)]] float3 Normal : NORMAL;
 	[[vk::location(3)]] float2 UV : TEXCOORD0;
+	[[vk::location(4)]] float4 Tangent : TANGENT;
 };
 
 // Matches RavenFragmentInput in Raven/Material.hlsli.
@@ -29,24 +39,34 @@ struct VertexOutput
 	[[vk::location(0)]] float3 Color : COLOR0;
 	[[vk::location(1)]] float2 UV : TEXCOORD0;
 	[[vk::location(2)]] float3 Normal : NORMAL;
-	[[vk::location(3)]] nointerpolation float4 AmbientAndLit : TEXCOORD1;
-	[[vk::location(4)]] nointerpolation float3 LightDirection : TEXCOORD2;
-	[[vk::location(5)]] nointerpolation float3 LightColor : COLOR1;
+	[[vk::location(3)]] float4 Tangent : TANGENT;
 	[[vk::location(6)]] nointerpolation uint Texture : TEXCOORD3;
 	[[vk::location(7)]] nointerpolation uint Material : TEXCOORD4;
 	[[vk::location(8)]] float3 WorldPosition : TEXCOORD5;
+	[[vk::location(9)]] float4 PreviousClip : TEXCOORD6;
 };
 
 // SV_InstanceID is the Vulkan instance index, which includes the command's firstInstance.
 VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 {
-	const ObjectData object = Objects[Visible[instance]];
+	const uint slot = Visible[instance];
+	const ObjectData object = Objects[slot];
 	const MaterialData material = RavenMaterials[object.Material];
 	VertexOutput output;
 	const float4 local = float4(input.Position, 1.0);
 	float3 world = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
+	// Where the vertex was last frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
+	const ObjectData previous = PreviousObjects[slot];
+	float3 previousWorld = float3(dot(previous.World[0], local), dot(previous.World[1], local),
+		dot(previous.World[2], local));
 	output.Normal = object.Normal[0].xyz * input.Normal.x + object.Normal[1].xyz * input.Normal.y
 		+ object.Normal[2].xyz * input.Normal.z;
+	// Tangents follow the surface, so they take the object's own linear part; the fragment stage
+	// re-orthogonalizes against the normal. A mirroring transform flips the bitangent.
+	const float3 tangent = float3(dot(object.World[0].xyz, input.Tangent.xyz), dot(object.World[1].xyz, input.Tangent.xyz),
+		dot(object.World[2].xyz, input.Tangent.xyz));
+	const float handedness = dot(cross(object.World[0].xyz, object.World[1].xyz), object.World[2].xyz) < 0.0 ? -1.0 : 1.0;
+	output.Tangent = float4(tangent, input.Tangent.w * handedness);
 	output.Color = input.Color * object.Tint.rgb * material.BaseColor.rgb;
 #ifdef RAVEN_OFFSET_BOUND
 	RavenOffsetInput hook;
@@ -62,17 +82,27 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 	if (length2 > RavenOffsetBound * RavenOffsetBound)
 		offset *= RavenOffsetBound * rsqrt(length2);
 	world += offset;
+	// The offset's own motion is not tracked: last frame's position takes this frame's offset.
+	previousWorld += offset;
 #ifdef RAVEN_OFFSET_NORMAL
 	// Normals are not re-derived from the offset; a shader that needs them returns its own.
 	output.Normal = RavenOffsetNormal(hook, output.Normal);
 #endif
 #endif
-	output.Position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
-		+ RavenFrameData.ViewProjection[2] * world.z + RavenFrameData.ViewProjection[3];
+	if (RavenView.Index == 0)
+		output.Position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
+			+ RavenFrameData.ViewProjection[2] * world.z + RavenFrameData.ViewProjection[3];
+	else
+	{
+		const uint cascade = (RavenView.Index - 1) * 4;
+		output.Position = RavenFrameData.ShadowViewProjection[cascade] * world.x +
+			RavenFrameData.ShadowViewProjection[cascade + 1] * world.y +
+			RavenFrameData.ShadowViewProjection[cascade + 2] * world.z + RavenFrameData.ShadowViewProjection[cascade + 3];
+	}
+	output.PreviousClip = RavenFrameData.PreviousViewProjection[0] * previousWorld.x +
+		RavenFrameData.PreviousViewProjection[1] * previousWorld.y + RavenFrameData.PreviousViewProjection[2] * previousWorld.z +
+		RavenFrameData.PreviousViewProjection[3];
 	output.UV = input.UV;
-	output.AmbientAndLit = float4(RavenFrameData.Ambient.rgb, (material.Flags & 1u) != 0 ? 1.0 : 0.0);
-	output.LightDirection = RavenFrameData.LightDirection.xyz;
-	output.LightColor = RavenFrameData.LightColor.rgb;
 	output.Texture = material.Textures.x;
 	output.Material = object.Material;
 	output.WorldPosition = world;

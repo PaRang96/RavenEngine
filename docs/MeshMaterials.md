@@ -68,3 +68,62 @@ Native state checks cover copied material values across compatible DLL replaceme
 Stock runs in both presets show live lighting, base-color, PNG, FBX and gameplay changes in one session. Bad level, PNG, FBX and C++ saves preserve working pixels, and corrected saves recover. Both beacon levels complete and play their cues. F3, F4, F6, standalone orbit, Courtyard, portrait resizing and minimize/restore pass native checks with Vulkan core and synchronization validation. Windows endpoint capture confirms one ascending cue from each level's completion.
 
 Local probe sources, logs, traces, screenshots and capture-dependent timings are under ignored `out/validation/materials-lighting/`. Temporary gameplay, staged level, source PNG and source FBX edits were restored. Native macOS/Linux verification and tracked regression coverage remain open. Persistent catalog authoring and scoped resource release are now implemented and validated in the [scene workflow](SceneWorkflow.md); broader import dependencies and general scene serialization remain open.
+
+## Physically based materials and real-world light (2026-11-30)
+
+Since M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-based-materials-2026-11-30)), lit surfaces use the glTF metallic-roughness model, and light uses real-world units:
+
+- **Vertices:** `ColorVertex` is 60 bytes: a tangent with its bitangent sign follows the UV. Imported meshes get MikkTSpace tangents (glTF keeps its own when it has them).
+- **Material file settings:** besides `base-color`, `texture base-color` and `lit`, a `.ravenmaterial` may set:
+  - `texture normal`, `texture orm` (occlusion, roughness and metallic in red, green and blue) and `texture emissive`, each followed by `repeat` or `clamp`;
+  - `metallic`, `roughness`, `normal-scale` and `occlusion-strength`;
+  - `emissive <r> <g> <b>` with `emissive-luminance <cd/m²>`;
+  - `uv-scale` and `uv-offset`;
+  - `alpha-cutoff` for cut-out surfaces.
+
+  See `Renderer/MaterialFile.hpp` for the full list.
+- **Light units:**
+  - **Sun and sky:** `LightingComponent` sets the sun's direction, illuminance in lux and color temperature in kelvin, and the sky's luminance in cd/m² and temperature. Typical values are listed on `SceneLighting`.
+  - **Exposure:** `CameraComponent::ExposureEv100` sets the exposure: about 15 in sunlight, 12 overcast, 7 indoors and 0 on a moonlit night.
+- **Shading:** `Raven/Material.hlsli` (version 3) provides:
+  - `RavenGetSurface`, which reads the material;
+  - `RavenShade`, which lights it (GGX with height-correlated Smith visibility, Schlick Fresnel, Lambert diffuse and multiple-scattering compensation);
+  - `RavenClipAlpha`.
+
+  The sky lights every surface evenly until V4 makes it an environment. `RavenApplyLighting(input, albedo)` still works for older material shaders. Unlit materials keep their color as shown on screen, without exposure.
+
+## Sun shadows (2026-11-30)
+
+Since M8's V3 ([VisualQualityDesign.md](VisualQualityDesign.md#v3--sun-shadows-2026-11-30)), the sun casts shadows:
+
+- **What casts:** every lit mesh, including cut-out materials, whose leaves cast leaf-shaped shadows. Material shaders with a vertex offset cast their moved shape. Sprites do not cast.
+- **What receives:** `RavenShade` darkens the sun's share by `RavenSunShadow(position, normal)`; the sky's share is unaffected. A material shader that lights its own way may call `RavenSunShadow` with the world position and the geometric normal.
+- **Range:** the shadow covers up to 150 m from the camera, fitted to the depth the camera actually draws, so a high camera spends its detail on the ground it sees. Beyond that, surfaces are fully lit.
+- **Checking:** F7 includes a *shadow cascades* view that tints the four cascades red, green, blue and yellow.
+
+## Motion and anti-aliasing (2026-11-30)
+
+Since M8's temporal anti-aliasing ([VisualQualityDesign.md](VisualQualityDesign.md#v9--anti-aliasing-2026-11-30)), every scene surface also writes how far it moved on screen since the previous frame:
+
+- **Material shaders need no change:** a shader still returns its color from `float4 PSMain(RavenFragmentInput input) : SV_Target0`. The engine compiles it inside a wrapper that renames it and adds the motion, so the entry point must keep that name and single parameter.
+- **Engine programs** return `RavenSceneOutput` through `RavenOutput(input, color)`; `RavenMotion(input)` gives the motion alone.
+- **New inputs:** `RavenFragmentInput` gained `PreviousClip` (location 9) and `Position` (`SV_Position`). Location 9 is therefore taken; a shader's own extra inputs would be rejected anyway, since the vertex program writes none.
+- **Motion that is not known:** sprites and debug lines write `RavenCameraMotion`, and the resolve follows the camera through their depth. A material's vertex offset is not tracked: last frame's position takes this frame's offset.
+
+## The sky (2026-11-30)
+
+Since M8's V4 ([VisualQualityDesign.md](VisualQualityDesign.md#v4--sky-and-image-based-lighting-2026-11-30)), the sky is drawn behind the scene and lights it:
+
+- **Computed sky (default):** without a photograph, the sky is a clear atmosphere computed for the scene's sun, so it follows the sun's direction, brightness and color: blue at noon, orange and dim at sunset. `SkyLuminance` does not change it.
+- **Photograph:** set `LightingComponent::Sky` to a sky asset (`.hdr`). It is scaled so its mean luminance is `SkyLuminance` (cd/m²), and turned so its sun lies in the direction the scene's sun comes from; set the sun's height to match the photograph's.
+- **What surfaces get:** reflections of the sky, blurred to each surface's roughness, and the sky's light from the directions each surface faces. The photograph's sun is left out of both, since the scene's sun casts that light and its shadow.
+- **While a photograph loads,** the sky lights every surface evenly with `SkyLuminance` and `SkyTemperature`, as before V4, and is not drawn.
+
+## The camera's look (2026-11-30)
+
+Since M8's V5 ([VisualQualityDesign.md](VisualQualityDesign.md#v5--exposure-tone-mapping-and-color-2026-11-30)), the camera turns light into display colors like a real one. `CameraComponent` settings:
+
+- **Exposure:** `ExposureMode` Manual uses `ExposureEv100`. Automatic adapts to the scene like an eye, within `AutoExposureMinEv100` to `AutoExposureMaxEv100`, taking about `AdaptationSeconds` to get most of the way; `ExposureCompensation` brightens (positive) or darkens it, in EV.
+- **Tone curve:** `ToneMapper` AgX (default) rolls bright colors off softly toward white and keeps their hue; Neutral keeps colors below the highlights exactly as authored; ACES has the film look, with more contrast and saturation.
+- **Color:** `Contrast` and `Saturation` (1 leaves the image as lit); `WhiteBalance` in kelvin, the light color that appears white, as on a camera (lower cools the image, higher warms it).
+- **Grading:** `GradingTable` names a texture of N slices of N x N (N^2 wide, N high) holding what each display color becomes; give its sidecar `color-space linear`. `scripts/MakeGradingTable.py` writes an identity table to edit in an image editor's color tools, or the sample warm evening grade Overlook uses.

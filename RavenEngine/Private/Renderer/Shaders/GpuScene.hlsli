@@ -22,10 +22,18 @@ struct MaterialData
 	uint4 Textures;
 	uint4 Samplers;
 	// Bit 0: lit.
+	// Bit 0: lit. Bit 1: cut out below AlphaCutoff.
 	uint Flags;
 	uint ValueOffset;
 	uint ValueCount;
-	uint Padding;
+	float AlphaCutoff;
+	// Metallic, perceptual roughness, normal-map scale, occlusion strength. Textures y, z and w are the
+	// normal, occlusion-roughness-metallic and emissive maps; element 0 means none.
+	float4 Surface;
+	// Linear emissive color, and its luminance in cd/m² in w.
+	float4 Emissive;
+	// Texture coordinates become uv * xy + zw.
+	float4 UvTransform;
 };
 
 struct MeshData
@@ -59,5 +67,7 @@ struct DrawCommand
 #define RAVEN_SCENE_UPLOAD 6
 // The materials' float4 values, which ValueOffset and ValueCount index (B0 contract 1).
 #define RAVEN_SCENE_MATERIAL_VALUES 7
+// The object records as the previous frame drew them, for motion vectors (docs/VisualQualityDesign.md, V-C).
+#define RAVEN_SCENE_PREVIOUS_OBJECTS 8
 
 #endif

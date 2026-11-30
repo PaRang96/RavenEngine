@@ -27,6 +27,9 @@ namespace Raven
 		Vec3 Scale{ 1.0f, 1.0f, 1.0f };
 		// The part's mesh asset; nil for a node that only groups parts.
 		AssetId Part;
+		// The part's own material file (glTF, docs/VisualQualityDesign.md, V-E); nil for FBX parts, which
+		// take the entity's material.
+		AssetId Material;
 	};
 
 	struct ModelDescription

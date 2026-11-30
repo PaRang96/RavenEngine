@@ -239,7 +239,8 @@ def live(executable, source, directory, capture=True):
     measurements = {}
     rejections = {}
     try:
-        with run_sample(executable, directory, capture=capture) as app:
+        # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter never allows.
+        with run_sample(executable, directory, ["--anti-aliasing", "none"], capture=capture) as app:
             screenshot = app.screenshot if capture else lambda *args: None
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")
@@ -264,9 +265,9 @@ def live(executable, source, directory, capture=True):
                 measurements[name] = (start, int(lines[-1]), "presentation clock")
                 return screenshot(name, previous, True)
 
-            baseline = b"RavenApplyLighting(input, albedo), 1.0"
-            warm = originals[shader].replace(baseline, b"RavenApplyLighting(input, albedo) * float3(1.0, 0.54, 0.36), 1.0")
-            cool = originals[shader].replace(baseline, b"RavenApplyLighting(input, albedo) * float3(0.45, 0.74, 1.0), 1.0")
+            baseline = b"RavenShade(input, surface), 1.0"
+            warm = originals[shader].replace(baseline, b"RavenShade(input, surface) * float3(1.0, 0.54, 0.36), 1.0")
+            cool = originals[shader].replace(baseline, b"RavenShade(input, surface) * float3(0.45, 0.74, 1.0), 1.0")
             check(warm != originals[shader] and cool != originals[shader], "Shader fixture moved")
             warm_image = change_shader("shader-warm", warm, original_image)
             generation = app.count(shader_marker)
@@ -277,13 +278,13 @@ def live(executable, source, directory, capture=True):
             rejections["shader-syntax"] = (start, time.perf_counter_ns())
             screenshot("syntax-retained", warm_image, False)
             check(app.count(shader_marker) == generation, "Failed shader was activated")
-            # An extra stage input (location 9) is outside the lit interface the vertex shader provides.
-            incompatible = cool.replace(b"float4 PSMain(RavenFragmentInput input) : SV_Target0",
-                b"float4 PSMain(RavenFragmentInput input, [[vk::location(9)]] float4 extra : TEXCOORD9) : SV_Target0").replace(
+            # An extra stage input (location 10) is outside the lit interface the vertex shader provides.
+            incompatible = cool.replace(b"RavenSceneOutput PSMain(RavenFragmentInput input)",
+                b"RavenSceneOutput PSMain(RavenFragmentInput input, [[vk::location(10)]] float4 extra : TEXCOORD9)").replace(
                 b"float3(0.45, 0.74, 1.0), 1.0", b"float3(0.45, 0.74, 1.0) + extra.rgb, 1.0")
             check(incompatible.count(b"extra") == 2, "Incompatible shader fixture moved")
             start = save(shader, incompatible)
-            app.marker(b"Incompatible shader: unexpected input at location 9")
+            app.marker(b"Incompatible shader: unexpected input at location 10")
             rejections["shader-interface"] = (start, time.perf_counter_ns())
             screenshot("interface-retained", warm_image, False)
             check(app.count(shader_marker) == generation, "Incompatible shader was activated")
@@ -305,9 +306,9 @@ def live(executable, source, directory, capture=True):
             measurements["shader-superseded-save"] = (start, int(lines[-1]), "presentation clock")
             warm_image = change_shader("shader-restored-warm", warm, original_image)
 
-            header_base = b"return albedo * (input.AmbientAndLit.rgb + input.LightColor * diffuse);"
+            header_base = b"float3 color = (sun + sky + surface.Emissive) * RavenFrameData.Exposure.x;"
             header_green = originals[header].replace(header_base,
-                b"return albedo * (input.AmbientAndLit.rgb + input.LightColor * diffuse) * float3(0.6, 1.0, 0.6);")
+                b"float3 color = (sun + sky + surface.Emissive) * RavenFrameData.Exposure.x * float3(0.6, 1.0, 0.6);")
             check(header_green != originals[header], "Material header fixture moved")
             count = app.count(shader_marker) + 1
             start = save(header, header_green)
@@ -359,7 +360,7 @@ def live(executable, source, directory, capture=True):
                          b"Color.vert.hlsl: Incompatible shader: set 2 binding 0 element stride 144",
                          b"Cull.comp.hlsl: Incompatible shader: set 0 binding 0 element stride 144")
             previous = warm_image
-            for view in ("unlit", "normals", "wireframe"):
+            for view in ("unlit", "normals", "wireframe", "shadow cascades"):
                 count = app.count(b"Render view: ") + 1
                 app.tap(0x76, 0x41)
                 app.marker(f"Render view: {view}".encode(), 1)
@@ -424,9 +425,9 @@ def live(executable, source, directory, capture=True):
             app.marker(b"Published project metadata", count)
             app.level("Perspective")
             perspective = screenshot("perspective")
-            count = app.count(b"Replaced PNG ") + 1
+            count = app.count(b"Replaced image ") + 1
             start = save(png, png.with_name("UVGrid.png").read_bytes())
-            app.marker(b"Replaced PNG ", count)
+            app.marker(b"Replaced image ", count)
             png_image = screenshot("png-replaced", perspective, True)
             measurements["png"] = (start, time.perf_counter_ns(),
                                    "observed changed screenshot" if capture else "observed publication")

@@ -1,7 +1,8 @@
 #include "Raven/Material.hlsli"
 
-float4 PSMain(RavenFragmentInput input) : SV_Target0
+RavenSceneOutput PSMain(RavenFragmentInput input)
 {
-	const float3 albedo = RavenSampleBaseColor(input).rgb;
-	return float4(RavenApplyLighting(input, albedo), 1.0);
+	const RavenSurface surface = RavenGetSurface(input);
+	RavenClipAlpha(input, surface.Alpha);
+	return RavenOutput(input, float4(RavenShade(input, surface), 1.0));
 }

@@ -6,13 +6,16 @@
 [[vk::binding(RAVEN_SCENE_VISIBLE, 0)]] RWStructuredBuffer<uint> Visible;
 [[vk::binding(RAVEN_SCENE_MESHES, 0)]] StructuredBuffer<MeshData> Meshes;
 [[vk::binding(RAVEN_SCENE_COMMANDS, 0)]] RWStructuredBuffer<DrawCommand> Commands;
+[[vk::binding(RAVEN_SCENE_UPLOAD, 0)]] ByteAddressBuffer Upload;
 
 struct CullConstants
 {
-	// Normalized planes of the Vulkan clip volume; see Renderer/Visibility.hpp.
-	float4 Planes[6];
+	// The view's planes in the upload ring, float4 each with visible bounds where dot + w >= 0: a camera's
+	// frustum (Renderer/Visibility.hpp) or a shadow cascade's caster volume (docs/VisualQualityDesign.md, T8).
+	uint PlaneOffset;
+	uint PlaneCount;
 	uint ObjectCount;
-	uint3 Padding;
+	uint Padding;
 };
 
 [[vk::push_constant]] CullConstants Cull;
@@ -35,10 +38,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float3 extent = float3(dot(abs(object.World[0].xyz), mesh.HalfExtent.xyz),
 		dot(abs(object.World[1].xyz), mesh.HalfExtent.xyz), dot(abs(object.World[2].xyz), mesh.HalfExtent.xyz)) +
 		mesh.Center.w;
-	[unroll]
-	for (uint plane = 0; plane < 6; ++plane)
+	for (uint plane = 0; plane < Cull.PlaneCount; ++plane)
 	{
-		const float4 p = Cull.Planes[plane];
+		const float4 p = asfloat(Upload.Load4(Cull.PlaneOffset + plane * 16u));
 		const float distance = dot(p.xyz, center) + p.w;
 		const float radius = dot(abs(p.xyz), extent);
 		// Keep touching bounds, with the CPU path's relative tolerance.

@@ -217,7 +217,7 @@ Order and decisions per step: [DataModelDesign.md](docs/DataModelDesign.md#step-
 - [x] M6-8: field migration with the migration case in `RegistryTests`.
 - [x] M6A exit check against the checklist, in the [exit record](docs/DataModelDesign.md#m6a-exit-record-2026-11-24). The owner accepted item 3 (spawn plus despawn: 1.6–2.0 ms at 100k) and item 4 (0.3–0.5 ms steady-state cost within budget, followed up in M6-9). Item 5 measured: the 100k load is 0.66 s, against 1.67 s for the pre-M6 reader.
 
-## M7 — Quality and release (current)
+## M7 — Quality and release (accepted; open items below)
 
 Design and step order: [ReleaseDesign.md](docs/ReleaseDesign.md) (accepted 2026-11-30). Windows exits here; macOS and Linux follow in M4 (planning decisions 9 and 21).
 
@@ -234,3 +234,20 @@ Design and step order: [ReleaseDesign.md](docs/ReleaseDesign.md) (accepted 2026-
 - [x] Joint review of M7. *Done 2026-11-30: accepted as built, with four review changes: C8 a profile option to bundle the Visual C++ runtime, C9 a profile's player data folder, C3 an "Open the folder" choice in the crash message, and C6 the sanitizer job made blocking later; plus a fix for paths turned into text in the system code page, found by the C9 check ([record](docs/ReleaseDesign.md#joint-review-changes-2026-11-30)).*
 - [ ] The Visual Studio breakpoint hand check across a reload (R3). *Skipped by the owner on 2026-11-30 (away from the laptop); steps in [section 6](docs/ReleaseDesign.md#6-joint-review-guide-2026-11-28).*
 - [ ] Make the `x64-asan` CI job blocking once it has passed ten runs on GitHub (owner decision C6, 2026-11-30): drop its `continue-on-error` in `.github/workflows/windows.yml`.
+
+## M8 — Visual quality (current)
+
+Design, decisions and step order: [VisualQualityDesign.md](docs/VisualQualityDesign.md) (decided 2026-11-30). Built directly, one joint review at the end (V-G); each download waits for the owner's yes.
+
+- [x] Owner decisions V-A to V-G, one at a time. *Done 2026-11-30: the modern standard; 60 FPS at high quality as the floor; TAA with an SMAA setting; no look workflow before the editor, real-world units; glTF import and public test assets; the recommended scope; built directly.*
+- [x] V0: the two showcase scenes and today's numbers at 2560 × 1440. *Done 2026-11-30: Overlook and Hall in Samples; GPU p95 0.66 and 0.30 ms at 165 FPS; per-pass timing moved to V1's render graph ([record](docs/VisualQualityDesign.md#v0--showcase-scenes-and-todays-numbers-2026-11-30)).*
+- [x] V1: render graph, HDR target and tone-map pass, reverse-Z, per-view split, anisotropic filtering. *Done 2026-11-30: three passes (Prepare, Scene, Output) timed per pass; captures unchanged apart from anisotropic filtering on grazing textures; 50k cost +0.05 ms GPU, CPU unchanged ([record](docs/VisualQualityDesign.md#v1--frame-foundation-2026-11-30)).*
+- [x] V2: tangents (MikkTSpace), the PBR model, material file version 2, glTF import (cgltf).
+- [x] V3: cascaded sun shadows with per-cascade GPU culling.
+- [x] V4: skies and image-based lighting, with time of day. Open: a cheaper computed-sky rebuild for a sun that moves every frame (0.5 ms now).
+- [x] V5: exposure, tone mapping and color in real-world units.
+- [ ] V6: clustered point and spot lights.
+- [ ] V7: ambient occlusion (GTAO) and height fog.
+- [ ] V8: bloom, decals, outlines and the screen mask hook.
+- [x] V9: TAA and SMAA as a setting (moved ahead of V4 at the owner's request). Open: the sharpening slider, a history reset on camera cuts, and SMAA in the player's settings (T15).
+- [ ] V10: quality settings, debug views and the exit check; then the joint review.

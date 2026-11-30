@@ -13,7 +13,9 @@ namespace Raven
 	class VulkanDebugLinePipeline
 	{
 	public:
-		VulkanDebugLinePipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat depthFormat,
+		// The scene's color and motion targets (docs/VisualQualityDesign.md, V-C); lines leave their motion to
+		// the camera.
+		VulkanDebugLinePipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat motionFormat, VkFormat depthFormat,
 			VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> vertexWords,
 			std::span<const std::uint32_t> fragmentWords);
 		~VulkanDebugLinePipeline();

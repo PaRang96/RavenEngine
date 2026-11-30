@@ -5,6 +5,7 @@
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <type_traits>
@@ -20,20 +21,59 @@ namespace Raven
 		Mat4 ViewProjection;
 		Mat4 View;
 		Vec4 CameraPosition;
-		Vec4 Ambient;
-		Vec4 LightDirection;
-		Vec4 LightColor;
+		// The sun's travel direction (docs/VisualQualityDesign.md, V-D).
+		Vec4 SunDirection;
+		// RGB: the sun's illuminance in lux times its color; W: the illuminance in lux.
+		Vec4 SunIlluminance;
+		// RGB: the sky's luminance in cd/m² times its color.
+		Vec4 SkyLuminance;
+		// X: the factor from cd/m² to exposed values (ExposureFromEv100); Y: the camera's EV100.
+		Vec4 Exposure;
 		// X: seconds since the renderer started; Y: seconds since the previous frame (B0 contract 1).
 		Vec4 Time;
+		// The sun's shadow cascades (docs/VisualQualityDesign.md, T8): world to each cascade's clip space.
+		Mat4 ShadowViewProjection[4];
+		// View depth in metres where each cascade ends.
+		Vec4 ShadowEnds;
+		// View depth where each cascade starts fading into the next one, or out for the last.
+		Vec4 ShadowBlendStarts;
+		// Metres covered by one shadow texel in each cascade.
+		Vec4 ShadowTexels;
+		// X: the shadow atlas's bindless element and Y the cascade count, both as bits; Z: one over the
+		// atlas's size in texels; W: the cascade's share of the atlas along each side.
+		Vec4 Shadow;
+		// X: the debug view as bits (VulkanFrameDebugView).
+		Vec4 Debug;
+		// Temporal anti-aliasing (docs/VisualQualityDesign.md, V-C): the previous frame's view-projection
+		// without jitter, for motion vectors.
+		Mat4 PreviousViewProjection;
+		// X, Y: this frame's sub-pixel jitter in clip space, which ViewProjection includes; Z, W: one over the
+		// render size in pixels.
+		Vec4 Jitter;
+		// The sky's light (docs/VisualQualityDesign.md, V4), as bits: X the reflection map's bindless element,
+		// Y the diffuse map's, Z the split-sum table's, W the reflection map's level count. X zero: the sky
+		// lights every surface evenly with SkyLuminance.
+		Vec4 Environment;
+	};
+
+	// What Frame.hlsli's Debug.x selects.
+	enum class VulkanFrameDebugView : std::uint32_t
+	{
+		None = 0,
+		// Each shadow cascade tints what it shades.
+		ShadowCascades = 1,
 	};
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);
 	static_assert(std::is_trivially_copyable_v<FrameUniformData>);
-	static_assert(sizeof(FrameUniformData) == 208);
+	static_assert(sizeof(FrameUniformData) == 656);
 	static_assert(offsetof(FrameUniformData, View) == 64);
 	static_assert(offsetof(FrameUniformData, CameraPosition) == 128);
-	static_assert(offsetof(FrameUniformData, LightColor) == 176);
-	static_assert(offsetof(FrameUniformData, Time) == 192);
+	static_assert(offsetof(FrameUniformData, Exposure) == 192);
+	static_assert(offsetof(FrameUniformData, Time) == 208);
+	static_assert(offsetof(FrameUniformData, ShadowViewProjection) == 224);
+	static_assert(offsetof(FrameUniformData, Shadow) == 528);
+	static_assert(offsetof(FrameUniformData, PreviousViewProjection) == 560);
 
 	// Set layout for the frame uniform. It outlives passes because retained pipelines use it.
 	class VulkanFrameLayout

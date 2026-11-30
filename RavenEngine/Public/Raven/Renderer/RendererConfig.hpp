@@ -16,9 +16,18 @@ namespace Raven
 		Discrete, Integrated,
 	};
 
+	// How edges are smoothed (docs/VisualQualityDesign.md, V-C). Temporal blends each frame with earlier,
+	// jittered ones; Smaa finds and blends edges within each frame, sharper but blind to detail smaller than a
+	// pixel; None draws every frame alone, so a still view gives identical frames (screenshot checks).
+	enum class AntiAliasing
+	{
+		Temporal, Smaa, None,
+	};
+
 	struct RendererConfig
 	{
 		PresentMode Present = PresentMode::Fifo;
 		GpuPreference Gpu = GpuPreference::Discrete;
+		AntiAliasing Smoothing = AntiAliasing::Temporal;
 	};
 }

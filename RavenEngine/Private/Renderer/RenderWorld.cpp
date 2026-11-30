@@ -597,7 +597,19 @@ namespace Raven
 				const auto& definition = *file;
 				record.BaseColor = definition.BaseColor;
 				textures = definition.Textures;
+				for (std::size_t index = 0; index < samplers.size(); ++index)
+					samplers[index] = definition.Repeat[index] ? 1u : 0u;
 				record.Flags = definition.Lit ? GpuMaterialLit : 0u;
+				record.Surface = { definition.Metallic, definition.Roughness, definition.NormalScale,
+					definition.OcclusionStrength };
+				record.Emissive = { definition.Emissive.X, definition.Emissive.Y, definition.Emissive.Z,
+					definition.EmissiveLuminance };
+				record.UvTransform = definition.UvTransform;
+				if (definition.AlphaCutoff > 0.0f)
+				{
+					record.Flags |= GpuMaterialCutout;
+					record.AlphaCutoff = definition.AlphaCutoff;
+				}
 				entry.Revision = entry.Lease.GetRevision();
 				const auto* loading = definition.Shader.IsValid() && m_Resolve ? m_Resolve(definition.Shader, AssetKind::Shader)
 					: nullptr;
@@ -811,6 +823,8 @@ namespace Raven
 				DrawPipelineKey pipeline;
 				pipeline.Shader = entry.ShaderKey;
 				pipeline.Offset = bound > 0.0f ? 1 : 0;
+				// Cut-out materials draw with the pipeline that discards (docs/VisualQualityDesign.md, V2).
+				pipeline.Blend = (state.Materials[material].Flags & GpuMaterialCutout) != 0 ? DrawBlendCutout : DrawBlendOpaque;
 				group = FindGroup({ pipeline, handle }, bound);
 				reference = mesh.Mesh;
 			}

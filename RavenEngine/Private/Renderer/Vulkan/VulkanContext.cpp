@@ -11,7 +11,7 @@
 #include "Renderer/Vulkan/VulkanTexture.hpp"
 #include "Renderer/Vulkan/VulkanTextureDescriptors.hpp"
 #include "Renderer/Vulkan/VulkanSwapchain.hpp"
-#include "Renderer/Vulkan/VulkanClearPass.hpp"
+#include "Renderer/Vulkan/VulkanFrameRenderer.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 #include "Renderer/Shaders/ShaderLibrary.hpp"
@@ -22,6 +22,10 @@
 #include "Core/FrameTrace.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
+#include "Renderer/Vulkan/VulkanDepthRange.hpp"
+#include "Renderer/Vulkan/VulkanSmaaTextures.hpp"
+#include "Renderer/Vulkan/VulkanEnvironment.hpp"
+#include "Renderer/Vulkan/VulkanExposure.hpp"
 #include "Renderer/RenderWorldState.hpp"
 
 #include "Raven/Core/Log.hpp"
@@ -98,7 +102,7 @@ namespace Raven
 		void ResetSwapchain();
 		void ApplyShaderReloads();
 		void UpdateLitBuild();
-		VulkanClearPass::LitShaders GetLitShaders() const;
+		VulkanFrameRenderer::LitShaders GetLitShaders() const;
 		void CollectResources() noexcept;
 		std::size_t CreateMeshSlot(std::span<const ColorVertex> vertices,
 			std::span<const std::uint32_t> indices, bool managed);
@@ -126,6 +130,32 @@ namespace Raven
 		};
 		std::vector<ShaderReloadReport> m_ShaderReports;
 		RenderView m_View = RenderView::Shaded;
+		// The sun's shadow at high quality until the quality settings choose it (docs/VisualQualityDesign.md, T15).
+		ShadowSettings m_ShadowSettings;
+		// SMAA's precomputed textures, uploaded once when SMAA is chosen (T18).
+		const VulkanTexture* m_SmaaArea = nullptr;
+		const VulkanTexture* m_SmaaSearch = nullptr;
+		VulkanFrameRenderer::AntiAliasingSetup GetAntiAliasingSetup()
+		{
+			VulkanFrameRenderer::AntiAliasingSetup setup;
+			setup.Mode = m_Config.Smoothing;
+			if (setup.Mode == AntiAliasing::Smaa)
+			{
+				if (!m_SmaaArea)
+				{
+					const auto area = GetSmaaAreaTexture();
+					const auto search = GetSmaaSearchTexture();
+					m_SmaaArea = &CreateTexture({ area.Width, area.Height, area.Pixels, TextureColorSpace::Linear });
+					m_SmaaSearch = &CreateTexture({ search.Width, search.Height, search.Pixels, TextureColorSpace::Linear });
+				}
+				setup.SmaaArea = m_SmaaArea->GetBindlessIndex();
+				setup.SmaaSearch = m_SmaaSearch->GetBindlessIndex();
+			}
+			return setup;
+		}
+		// Temporal anti-aliasing's jitter step and the camera it last drew (V-C).
+		std::uint64_t m_TemporalFrame = 0;
+		std::optional<Mat4> m_PreviousViewProjection;
 
 		// Owners are destroyed in reverse declaration order.
 		VulkanInstance m_Instance;
@@ -151,13 +181,21 @@ namespace Raven
 		std::optional<std::chrono::steady_clock::time_point> m_LastFrame;
 		// GPU-driven lit meshes (docs/GpuDrivenDesign.md, G2/G5); the pass borrows it.
 		VulkanGpuScene m_GpuScene;
+		// The camera's drawn depth range, which fits the shadow cascades (docs/VisualQualityDesign.md, T8).
+		VulkanDepthRange m_DepthRange;
+		// The sky's maps (V4).
+		VulkanEnvironment m_Environment;
+		// Automatic exposure's histogram, and the EV100 the camera has adapted to (V5).
+		VulkanExposure m_Exposure;
+		std::optional<float> m_AdaptedEv100;
+		VulkanEnvironment::Programs GetEnvironmentPrograms(const std::vector<ShaderLibrary::Candidate>* candidates = nullptr);
 		// Bumped when managed mesh contents are swapped or released; the GPU scene's resident mesh
 		// table re-resolves on a change (B0 contract 3).
 		std::uint64_t m_MeshRevision = 0;
 		std::optional<VulkanSwapchain> m_Swapchain;
 		// The overlay's texture regions for the next frame, resolved from their handles.
 		std::vector<VulkanDrawQueue::TextureUpload> m_ResolvedUploads;
-		std::optional<VulkanClearPass> m_ClearPass;
+		std::optional<VulkanFrameRenderer> m_Renderer;
 		VulkanDrawQueue m_DrawQueue;
 		std::uint64_t m_FramebufferRevision = 0;
 		bool m_HasPresentedFrame = false;
@@ -165,13 +203,13 @@ namespace Raven
 		// Lit pipelines (every view) build on a worker; a resize may retire the pass meanwhile.
 		struct LitPipelineResult
 		{
-			std::shared_ptr<const VulkanClearPass::LitPipelines> Pipelines;
+			std::shared_ptr<const VulkanFrameRenderer::LitPipelines> Pipelines;
 			double BuildMs;
 		};
 		struct LitPipelineBuild
 		{
 			std::vector<ShaderLibrary::Candidate> Shaders;
-			VulkanClearPass::LitPipelineFactory Factory;
+			VulkanFrameRenderer::LitPipelineFactory Factory;
 			std::future<LitPipelineResult> Result;
 		};
 		// Lit candidates waiting for the build in progress.
@@ -186,6 +224,8 @@ namespace Raven
 			// The material's vertex program when it moves vertices; empty for the engine's.
 			std::vector<std::uint32_t> VertexWords;
 			std::shared_ptr<const VulkanColorPipeline> Pipeline;
+			// Its shadow caster when it moves vertices (docs/VisualQualityDesign.md, T8).
+			std::shared_ptr<const VulkanColorPipeline> Shadow;
 			// What the pipeline was built from; a difference rebuilds it.
 			std::uint64_t BuiltRevision = 0;
 			std::uint64_t BuiltVertex = 0;
@@ -197,7 +237,7 @@ namespace Raven
 		std::uint64_t m_LitVertexGeneration = 1;
 		void UpdateMaterialPipelines();
 		// Pipelines kept across swapchain recreation while attachment formats match (R2).
-		std::optional<VulkanClearPass::Pipelines> m_RetainedPipelines;
+		std::optional<VulkanFrameRenderer::Pipelines> m_RetainedPipelines;
 	};
 
 	VulkanContext::Impl::Impl(const Window& window, const RendererConfig& config)
@@ -214,12 +254,17 @@ namespace Raven
 			  m_Instance.Get(), m_Surface.Get(), config.Gpu)),
 		  m_Device(m_PhysicalDevice, m_Instance.Get()),
 		  m_MeshPool(m_Device, m_PhysicalDevice),
-		  m_TextureDescriptors(m_Device),
+		  m_TextureDescriptors(m_Device, m_PhysicalDevice.MaxAnisotropy),
 		  m_FrameLayout(m_Device),
 		  m_Timeline(m_Device),
 		  m_Uploads(m_Device, m_PhysicalDevice, m_Timeline),
 		  m_GpuScene(m_Device, m_PhysicalDevice, m_Timeline,
-			  m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Cull))
+			  m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Cull)),
+		  m_DepthRange(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
+			  m_Shaders.Get(ShaderProgram::DepthRange)),
+		  m_Environment(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
+		  m_Exposure(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
+			  m_Shaders.Get(ShaderProgram::ExposureHistogram))
 	{
 		Log(LogLevel::Info,
 			std::string("Selected GPU: ") +
@@ -254,7 +299,7 @@ namespace Raven
 		if (m_Swapchain.has_value())
 		{
 			if (m_FramebufferRevision == framebuffer.Revision)
-				return m_ClearPass.has_value();
+				return m_Renderer.has_value();
 			ResetSwapchain();
 		}
 
@@ -266,12 +311,18 @@ namespace Raven
 		}
 		try
 		{
-			m_ClearPass.emplace(m_Device, m_PhysicalDevice, *m_Swapchain,
-				m_PhysicalDevice.QueueFamilies.Graphics.value(),
-				m_TextureDescriptors.GetBindlessLayout(), m_FrameLayout.Get(), m_GpuScene, GetLitShaders(),
+			const VulkanFrameRenderer::Shaders shaders{ GetLitShaders(),
 				m_Shaders.Get(ShaderProgram::SpriteVertex), m_Shaders.Get(ShaderProgram::SpriteFragment),
 				m_Shaders.Get(ShaderProgram::DebugLineVertex), m_Shaders.Get(ShaderProgram::DebugLineFragment),
-				m_Shaders.Get(ShaderProgram::OverlayVertex), m_Shaders.Get(ShaderProgram::OverlayFragment), m_Timeline,
+				m_Shaders.Get(ShaderProgram::OverlayVertex), m_Shaders.Get(ShaderProgram::OverlayFragment),
+				m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ToneMapFragment),
+				m_Shaders.Get(ShaderProgram::TemporalFragment), m_Shaders.Get(ShaderProgram::SmaaEdgesFragment),
+				m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
+				m_Shaders.Get(ShaderProgram::SkyFragment) };
+			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, m_PhysicalDevice.QueueFamilies.Graphics.value(),
+				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, shaders,
+				m_Timeline,
+				m_ShadowSettings.Resolution, GetAntiAliasingSetup(),
 				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
 			m_RetainedPipelines.reset();
 		}
@@ -288,6 +339,11 @@ namespace Raven
 			std::to_string(extent.height) + ", images=" +
 			std::to_string(m_Swapchain->GetImages().size()) + ", format=" +
 			std::to_string(m_Swapchain->GetFormat()) + ", present=" + PresentModeName(m_Swapchain->GetPresentMode()));
+		// The frame trace's gpu_pass_<n>_ns columns follow this order (docs/VisualQualityDesign.md, T2).
+		std::string passes;
+		for (const auto& pass : m_Renderer->GetPassNames())
+			passes += (passes.empty() ? "" : ", ") + pass;
+		Log(LogLevel::Info, "Render graph passes: " + passes);
 		return true;
 	}
 
@@ -297,7 +353,8 @@ namespace Raven
 		{
 			return program == ShaderProgram::LitVertex || program == ShaderProgram::LitFragment ||
 				program == ShaderProgram::UnlitFragment || program == ShaderProgram::NormalsFragment ||
-				program == ShaderProgram::WireframeFragment;
+				program == ShaderProgram::WireframeFragment || program == ShaderProgram::ShadowVertex ||
+				program == ShaderProgram::ShadowFragment;
 		}
 
 		std::string ProgramNames(const std::vector<ShaderLibrary::Candidate>& candidates)
@@ -359,6 +416,71 @@ namespace Raven
 			return result;
 		}
 
+		// The output pass's full-screen triangle: no vertex input (docs/VisualQualityDesign.md, T4).
+		ShaderInterface ToneMapVertexInterface()
+		{
+			return {};
+		}
+
+		// The output pass: the HDR image through the bindless array, two push-constant words.
+		ShaderInterface ToneMapFragmentInterface()
+		{
+			ShaderInterface result;
+			result.Kind = ShaderInterface::Stage::Fragment;
+			result.Outputs = { { 0, 4 } };
+			using Kind = ShaderImageBinding::Kind;
+			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+			using Constants = VulkanToneMapPipeline::Constants;
+			result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, EncodeSrgb), offsetof(Constants, Curve),
+				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
+				offsetof(Constants, Padding) };
+			return result;
+		}
+
+		// Temporal anti-aliasing's resolve (V-C): render-graph images through the bindless array and samplers.
+		ShaderInterface TemporalFragmentInterface()
+		{
+			using Constants = VulkanFrameRenderer::TemporalConstants;
+			ShaderInterface result;
+			result.Kind = ShaderInterface::Stage::Fragment;
+			result.Outputs = { { 0, 4 } };
+			using Kind = ShaderImageBinding::Kind;
+			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+			result.PushConstantOffsets = { offsetof(Constants, Reprojection), offsetof(Constants, Color),
+				offsetof(Constants, Motion), offsetof(Constants, Depth), offsetof(Constants, History),
+				offsetof(Constants, Reset), offsetof(Constants, Width), offsetof(Constants, Height),
+				offsetof(Constants, Feedback), offsetof(Constants, JitterX), offsetof(Constants, Padding) };
+			return result;
+		}
+
+		// The sky's passes (V4): images through the bindless array and samplers, one output of the given width.
+		ShaderInterface EnvironmentFragmentInterface(std::vector<std::uint32_t> constants, std::uint32_t components)
+		{
+			ShaderInterface result;
+			result.Kind = ShaderInterface::Stage::Fragment;
+			result.Outputs = { { 0, components } };
+			using Kind = ShaderImageBinding::Kind;
+			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+			result.PushConstantOffsets = std::move(constants);
+			return result;
+		}
+
+		// SMAA's passes (T18): render-graph images and SMAA's textures through the bindless array, one output of
+		// the given width.
+		ShaderInterface SmaaFragmentInterface(std::uint32_t components)
+		{
+			using Constants = VulkanFrameRenderer::SmaaConstants;
+			ShaderInterface result;
+			result.Kind = ShaderInterface::Stage::Fragment;
+			result.Outputs = { { 0, components } };
+			using Kind = ShaderImageBinding::Kind;
+			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
+			result.PushConstantOffsets = { offsetof(Constants, Metrics), offsetof(Constants, Color), offsetof(Constants, Edges),
+				offsetof(Constants, Weights), offsetof(Constants, Area), offsetof(Constants, Search),
+				offsetof(Constants, DecodeSrgb), offsetof(Constants, Padding) };
+			return result;
+		}
+
 		// The shared 2D path: OverlayQuad instances in, no descriptor buffers (docs/UIDesign.md, section 4).
 		ShaderInterface OverlayVertexInterface()
 		{
@@ -375,7 +497,7 @@ namespace Raven
 			ShaderInterface result;
 			result.Kind = ShaderInterface::Stage::Fragment;
 			result.Inputs = SpriteStageVariables();
-			result.Outputs = { { 0, 4 } };
+			result.Outputs = { { 0, 4 }, { 1, 2 } };
 			using Kind = ShaderImageBinding::Kind;
 			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
 			return result;
@@ -414,12 +536,57 @@ namespace Raven
 				// It reads what the vertex stage writes and the bindless array. Not checked: pipeline
 				// creation does not validate stage interfaces, and validation layers only log a mismatch.
 				break;
+			case ShaderProgram::ToneMapVertex:
+				CheckShaderInterface(words, ToneMapVertexInterface());
+				break;
+			case ShaderProgram::ToneMapFragment:
+				CheckShaderInterface(words, ToneMapFragmentInterface());
+				break;
 			case ShaderProgram::LitFragment:
 			case ShaderProgram::UnlitFragment:
 			case ShaderProgram::NormalsFragment:
 			case ShaderProgram::WireframeFragment:
 				// Every lit view's fragment shader uses the material interface.
 				CheckShaderInterface(words, LitFragmentInterface());
+				break;
+			case ShaderProgram::ShadowVertex:
+				CheckShaderInterface(words, ShadowVertexInterface());
+				break;
+			case ShaderProgram::ShadowFragment:
+				CheckShaderInterface(words, ShadowFragmentInterface());
+				break;
+			case ShaderProgram::TemporalFragment:
+				CheckShaderInterface(words, TemporalFragmentInterface());
+				break;
+			case ShaderProgram::EnvironmentSkyFragment:
+			case ShaderProgram::EnvironmentSpecularFragment:
+			case ShaderProgram::EnvironmentDiffuseFragment:
+				CheckShaderInterface(words, EnvironmentFragmentInterface({ 0, 16, 32, 48, 64 }, 4));
+				break;
+			case ShaderProgram::EnvironmentTableFragment:
+				CheckShaderInterface(words, EnvironmentFragmentInterface({ 0, 8, 12 }, 2));
+				break;
+			case ShaderProgram::SkyFragment:
+			{
+				using Constants = VulkanFrameRenderer::SkyConstants;
+				auto sky = EnvironmentFragmentInterface({ offsetof(Constants, ClipToDirection), offsetof(Constants, Source),
+					offsetof(Constants, Rotation), offsetof(Constants, Sun), offsetof(Constants, SunColor) }, 4);
+				sky.Outputs.push_back({ 1, 2 });
+				CheckShaderInterface(words, sky);
+				break;
+			}
+			case ShaderProgram::SmaaEdgesFragment:
+				CheckShaderInterface(words, SmaaFragmentInterface(2));
+				break;
+			case ShaderProgram::SmaaWeightsFragment:
+			case ShaderProgram::SmaaBlendFragment:
+				CheckShaderInterface(words, SmaaFragmentInterface(4));
+				break;
+			case ShaderProgram::DepthRange:
+				CheckShaderInterface(words, VulkanDepthRange::GetInterface());
+				break;
+			case ShaderProgram::ExposureHistogram:
+				CheckShaderInterface(words, VulkanExposure::GetInterface());
 				break;
 			default:
 				// A new program needs its own check and group here and in ApplyShaderReloads. This runs on
@@ -429,11 +596,23 @@ namespace Raven
 		}
 	}
 
-	VulkanClearPass::LitShaders VulkanContext::Impl::GetLitShaders() const
+	VulkanEnvironment::Programs VulkanContext::Impl::GetEnvironmentPrograms(const std::vector<ShaderLibrary::Candidate>* candidates)
+	{
+		static const std::vector<ShaderLibrary::Candidate> none;
+		const auto& list = candidates ? *candidates : none;
+		return { WordsOf(m_Shaders, list, ShaderProgram::ToneMapVertex),
+			WordsOf(m_Shaders, list, ShaderProgram::EnvironmentSkyFragment),
+			WordsOf(m_Shaders, list, ShaderProgram::EnvironmentSpecularFragment),
+			WordsOf(m_Shaders, list, ShaderProgram::EnvironmentDiffuseFragment),
+			WordsOf(m_Shaders, list, ShaderProgram::EnvironmentTableFragment) };
+	}
+
+	VulkanFrameRenderer::LitShaders VulkanContext::Impl::GetLitShaders() const
 	{
 		return { m_Shaders.Get(ShaderProgram::LitVertex), m_Shaders.Get(ShaderProgram::LitFragment),
 			m_Shaders.Get(ShaderProgram::UnlitFragment), m_Shaders.Get(ShaderProgram::NormalsFragment),
-			m_Shaders.Get(ShaderProgram::WireframeFragment) };
+			m_Shaders.Get(ShaderProgram::WireframeFragment), m_Shaders.Get(ShaderProgram::ShadowVertex),
+			m_Shaders.Get(ShaderProgram::ShadowFragment) };
 	}
 
 	void VulkanContext::Impl::ApplyShaderReloads()
@@ -446,6 +625,8 @@ namespace Raven
 		std::vector<ShaderLibrary::Candidate> compute;
 		std::vector<ShaderLibrary::Candidate> debugLines;
 		std::vector<ShaderLibrary::Candidate> overlay;
+		std::vector<ShaderLibrary::Candidate> toneMap;
+		std::vector<ShaderLibrary::Candidate> depthRange;
 		std::vector<ShaderLibrary::Candidate> lit;
 		for (auto& candidate : m_Shaders.TakeReady())
 		{
@@ -462,6 +643,18 @@ namespace Raven
 			else if (candidate.Program == ShaderProgram::SpriteVertex ||
 				candidate.Program == ShaderProgram::SpriteFragment)
 				sprites.push_back(std::move(candidate));
+			else if (candidate.Program == ShaderProgram::ToneMapVertex ||
+				candidate.Program == ShaderProgram::ToneMapFragment || candidate.Program == ShaderProgram::TemporalFragment ||
+				candidate.Program == ShaderProgram::SmaaEdgesFragment || candidate.Program == ShaderProgram::SmaaWeightsFragment ||
+				candidate.Program == ShaderProgram::SmaaBlendFragment || candidate.Program == ShaderProgram::SkyFragment ||
+				candidate.Program == ShaderProgram::EnvironmentSkyFragment ||
+				candidate.Program == ShaderProgram::EnvironmentSpecularFragment ||
+				candidate.Program == ShaderProgram::EnvironmentDiffuseFragment ||
+				candidate.Program == ShaderProgram::EnvironmentTableFragment)
+				// The temporal resolve draws with the tone map's full-screen triangle, so they publish together.
+				toneMap.push_back(std::move(candidate));
+			else if (candidate.Program == ShaderProgram::DepthRange || candidate.Program == ShaderProgram::ExposureHistogram)
+				depthRange.push_back(std::move(candidate));
 			else
 				// CheckProgram rejects unclassified programs first; never misroute one into a group.
 				Log(LogLevel::Error, "Shader reload dropped: the program has no pipeline group");
@@ -489,7 +682,7 @@ namespace Raven
 		};
 		publish("Sprite", sprites, [&]
 		{
-			m_ClearPass->ReplaceSpritePipelines(WordsOf(m_Shaders, sprites, ShaderProgram::SpriteVertex),
+			m_Renderer->ReplaceSpritePipelines(WordsOf(m_Shaders, sprites, ShaderProgram::SpriteVertex),
 				WordsOf(m_Shaders, sprites, ShaderProgram::SpriteFragment));
 		});
 		publish("GPU scene", compute, [&]
@@ -499,13 +692,32 @@ namespace Raven
 		});
 		publish("Debug line", debugLines, [&]
 		{
-			m_ClearPass->ReplaceDebugLinePipeline(WordsOf(m_Shaders, debugLines, ShaderProgram::DebugLineVertex),
+			m_Renderer->ReplaceDebugLinePipeline(WordsOf(m_Shaders, debugLines, ShaderProgram::DebugLineVertex),
 				WordsOf(m_Shaders, debugLines, ShaderProgram::DebugLineFragment));
 		});
 		publish("Overlay", overlay, [&]
 		{
-			m_ClearPass->ReplaceOverlayPipeline(WordsOf(m_Shaders, overlay, ShaderProgram::OverlayVertex),
+			m_Renderer->ReplaceOverlayPipeline(WordsOf(m_Shaders, overlay, ShaderProgram::OverlayVertex),
 				WordsOf(m_Shaders, overlay, ShaderProgram::OverlayFragment));
+		});
+		publish("Full-screen", toneMap, [&]
+		{
+			m_Renderer->ReplaceToneMapPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapFragment));
+			m_Renderer->ReplaceTemporalPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::TemporalFragment));
+			m_Renderer->ReplaceSmaaPipelines(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaEdgesFragment),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaWeightsFragment),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaBlendFragment));
+			m_Renderer->ReplaceSkyPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SkyFragment));
+			m_Environment.ReplacePipelines(GetEnvironmentPrograms(&toneMap));
+		});
+		publish("Measurement", depthRange, [&]
+		{
+			m_DepthRange.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::DepthRange));
+			m_Exposure.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::ExposureHistogram));
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -522,9 +734,9 @@ namespace Raven
 				auto build = std::move(*m_LitBuild);
 				m_LitBuild.reset();
 				auto result = build.Result.get();
-				if (m_LitQueued.empty() && m_ClearPass->IsCurrent(build.Factory))
+				if (m_LitQueued.empty() && m_Renderer->IsCurrent(build.Factory))
 				{
-					m_ClearPass->UseLitPipelines(std::move(result.Pipelines));
+					m_Renderer->UseLitPipelines(std::move(result.Pipelines));
 					m_ShaderReports.push_back({ "Lit", ProgramNames(build.Shaders), Triggers(build.Shaders),
 						MaxCompile(build.Shaders), result.BuildMs });
 					for (const auto& candidate : build.Shaders)
@@ -547,19 +759,21 @@ namespace Raven
 			auto shaders = std::make_shared<std::vector<ShaderLibrary::Candidate>>(std::move(m_LitQueued));
 			m_LitQueued.clear();
 			// The worker reads its own copy of every lit program's words.
-			auto words = std::make_shared<std::array<std::vector<std::uint32_t>, 5>>();
+			auto words = std::make_shared<std::array<std::vector<std::uint32_t>, 7>>();
 			const std::array programs{ ShaderProgram::LitVertex, ShaderProgram::LitFragment, ShaderProgram::UnlitFragment,
-				ShaderProgram::NormalsFragment, ShaderProgram::WireframeFragment };
+				ShaderProgram::NormalsFragment, ShaderProgram::WireframeFragment, ShaderProgram::ShadowVertex,
+				ShaderProgram::ShadowFragment };
 			for (std::size_t index = 0; index < programs.size(); ++index)
 			{
 				const auto source = WordsOf(m_Shaders, *shaders, programs[index]);
 				(*words)[index].assign(source.begin(), source.end());
 			}
-			const auto factory = m_ClearPass->GetLitPipelineFactory();
+			const auto factory = m_Renderer->GetLitPipelineFactory();
 			auto result = std::async(std::launch::async, [factory, words]
 			{
 				const auto start = std::chrono::steady_clock::now();
-				auto pipelines = factory.Create({ (*words)[0], (*words)[1], (*words)[2], (*words)[3], (*words)[4] });
+				auto pipelines = factory.Create({ (*words)[0], (*words)[1], (*words)[2], (*words)[3], (*words)[4],
+					(*words)[5], (*words)[6] });
 				const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
 				return LitPipelineResult{ std::move(pipelines), time.count() };
 			});
@@ -573,12 +787,14 @@ namespace Raven
 
 	void VulkanContext::Impl::UpdateMaterialPipelines()
 	{
-		if (m_MaterialPipelines.empty() || !m_ClearPass)
+		if (m_MaterialPipelines.empty() || !m_Renderer)
 			return;
-		const auto factory = m_ClearPass->GetLitPipelineFactory();
+		const auto factory = m_Renderer->GetLitPipelineFactory();
 		const auto vertex = m_Shaders.Get(ShaderProgram::LitVertex);
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> published;
+		std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows;
 		published.reserve(m_MaterialPipelines.size());
+		shadows.reserve(m_MaterialPipelines.size());
 		for (auto& entry : m_MaterialPipelines)
 		{
 			// Only materials on the engine's vertex program follow its reloads.
@@ -596,11 +812,17 @@ namespace Raven
 					const auto start = std::chrono::steady_clock::now();
 					auto pipeline = factory.CreateMaterial(entry.VertexWords.empty() ? vertex
 						: std::span<const std::uint32_t>(entry.VertexWords), entry.Words);
+					std::shared_ptr<const VulkanColorPipeline> shadow;
+					if (!entry.VertexWords.empty())
+						shadow = factory.CreateMaterialShadow(entry.VertexWords);
 					const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
-					// Submitted frames may still draw with the previous pipeline (R3).
+					// Submitted frames may still draw with the previous pipelines (R3).
 					if (entry.Pipeline)
 						m_Timeline.Retire(std::move(entry.Pipeline));
+					if (entry.Shadow)
+						m_Timeline.Retire(std::move(entry.Shadow));
 					entry.Pipeline = std::move(pipeline);
+					entry.Shadow = std::move(shadow);
 					Log(LogLevel::Info, "Material shader pipeline built: " + entry.Shader.ToString() + " in " +
 						std::to_string(time.count()) + " ms");
 				}
@@ -613,16 +835,17 @@ namespace Raven
 				}
 			}
 			published.push_back(entry.Pipeline);
+			shadows.push_back(entry.Shadow);
 		}
-		m_ClearPass->SetMaterialPipelines(std::move(published));
+		m_Renderer->SetMaterialPipelines(std::move(published), std::move(shadows));
 	}
 
 	void VulkanContext::Impl::ResetSwapchain()
 	{
 		CheckVulkanResult(vkDeviceWaitIdle(m_Device.Get()), "vkDeviceWaitIdle (swapchain recreation)");
-		if (m_ClearPass)
-			m_RetainedPipelines = m_ClearPass->GetPipelines();
-		m_ClearPass.reset();
+		if (m_Renderer)
+			m_RetainedPipelines = m_Renderer->GetPipelines();
+		m_Renderer.reset();
 		m_Swapchain.reset();
 		m_Timeline.Collect();
 	}
@@ -703,7 +926,55 @@ namespace Raven
 		const float seconds = std::chrono::duration<float>(now - m_ClockStart).count();
 		const float delta = m_LastFrame ? std::chrono::duration<float>(now - *m_LastFrame).count() : 0.0f;
 		m_LastFrame = now;
-		BuildVulkanDrawQueue(m_DrawQueue, view, viewProjection, lighting, seconds, delta);
+		// Automatic exposure (V5): the camera eases toward what the latest measured frame calls for, most of the way
+		// in its adaptation time, within its limits and offset by its compensation.
+		auto exposed = lighting;
+		if (exposed.Look.AutoExposure)
+		{
+			const auto& look = exposed.Look;
+			const auto measured = m_Renderer->TakeMeasuredEv100();
+			if (!m_AdaptedEv100)
+				m_AdaptedEv100 = std::clamp(measured.value_or(lighting.ExposureEv100), look.MinEv100, look.MaxEv100);
+			else if (measured)
+			{
+				const float target = std::clamp(*measured, look.MinEv100, look.MaxEv100);
+				const float blend = look.AdaptationSeconds > 0.0f ? 1.0f - std::exp(-delta / look.AdaptationSeconds) : 1.0f;
+				*m_AdaptedEv100 += (target - *m_AdaptedEv100) * blend;
+			}
+			exposed.ExposureEv100 = std::clamp(*m_AdaptedEv100 - look.Compensation, -16.0f, 32.0f);
+		}
+		else
+			m_AdaptedEv100.reset();
+		// The cascades fit the depth range of the last frame whose reduction was read (T8).
+		const auto drawn = m_Renderer->GetDrawnDepthRange();
+		// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the
+		// pixel, and the camera as the previous frame drew it.
+		VulkanTemporalView temporal;
+		const auto halton = [](std::uint32_t index, std::uint32_t base)
+		{
+			float fraction = 1.0f;
+			float result = 0.0f;
+			for (; index > 0; index /= base)
+			{
+				fraction /= static_cast<float>(base);
+				result += fraction * static_cast<float>(index % base);
+			}
+			return result;
+		};
+		temporal.Width = extent.width;
+		temporal.Height = extent.height;
+		// Without anti-aliasing there is no jitter and every frame starts without history.
+		if (m_Config.Smoothing == AntiAliasing::Temporal)
+		{
+			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
+			temporal.JitterX = halton(step, 2) - 0.5f;
+			temporal.JitterY = halton(step, 3) - 0.5f;
+			temporal.Previous = m_PreviousViewProjection;
+		}
+		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_ShadowSettings,
+			m_PhysicalDevice.DepthClamp, drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) :
+			std::nullopt, temporal, seconds, delta);
+		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
 		m_DrawQueue.DebugLines = debugLines;
 		m_DrawQueue.Overlay = overlay.Quads;
 		// Resolved by the public DrawFrame, which may read texture handles.
@@ -723,7 +994,7 @@ namespace Raven
 		UpdateMaterialPipelines();
 		// The batch goes first on the queue, so this frame samples what it filled.
 		m_Uploads.Submit();
-		if (!m_ClearPass->Draw(*m_Swapchain,
+		if (!m_Renderer->Draw(*m_Swapchain,
 			m_Device.GetGraphicsQueue(), m_Device.GetPresentQueue(),
 			m_DrawQueue, m_MeshPool, m_TextureDescriptors.GetBindlessSet(), metrics, m_View))
 		{

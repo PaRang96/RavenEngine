@@ -75,15 +75,27 @@ namespace Raven
 			throw std::runtime_error("incomplete PNG stream");
 		}
 
-		ImageData DecodePng(std::span<const std::byte> bytes, const std::filesystem::path& path)
+		// A JPEG stream starts with its start-of-image marker and ends with its end-of-image marker; an editor
+		// still writing the file has not written the end yet. Zero padding after the end is tolerated.
+		void ValidateJpeg(std::span<const std::byte> bytes)
 		{
-			ValidatePng(bytes);
-			return Images::Decode(bytes, path);
+			if (bytes.size() < 4 || bytes[0] != std::byte{0xff} || bytes[1] != std::byte{0xd8} || bytes[2] != std::byte{0xff})
+				throw std::runtime_error("expected a JPEG start-of-image marker");
+			while (bytes.size() > 2 && bytes.back() == std::byte{0})
+				bytes = bytes.first(bytes.size() - 1);
+			if (bytes[bytes.size() - 2] != std::byte{0xff} || bytes.back() != std::byte{0xd9})
+				throw std::runtime_error("incomplete JPEG stream");
 		}
 	}
 
 	ImageData DecodePngSource(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
-		return DecodePng(bytes, path);
+		// PNG and JPEG (docs/ImageLoading.md); the complete stream is verified before decoding, so a file
+		// still being saved is retried rather than shown half written.
+		if (bytes.size() >= 2 && bytes[0] == std::byte{0xff} && bytes[1] == std::byte{0xd8})
+			ValidateJpeg(bytes);
+		else
+			ValidatePng(bytes);
+		return Images::Decode(bytes, path);
 	}
 }

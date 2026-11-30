@@ -1,5 +1,7 @@
-// Engine interface for lit fragment shaders, version 2 (docs/RenderingContentDesign.md, B0
-// contract 1; docs/GpuDrivenDesign.md, G4).
+// Engine interface for lit fragment shaders, version 3 (docs/RenderingContentDesign.md, B0
+// contract 1; docs/GpuDrivenDesign.md, G4; docs/VisualQualityDesign.md, V2). Version 3 adds the
+// tangent, the physically based surface (RavenGetSurface, RavenShade) and real-world light units; the
+// light inputs of version 2 are gone, since lighting reads the frame uniform.
 //
 // Write lit fragment shaders against these declarations and functions; editing this file
 // reloads every watched lit shader. Declaring the same bindings and inputs directly is an
@@ -22,16 +24,30 @@ struct RavenFragmentInput
 	[[vk::location(0)]] float3 Color : COLOR0;
 	[[vk::location(1)]] float2 UV : TEXCOORD0;
 	[[vk::location(2)]] float3 Normal : NORMAL;
-	// RGB ambient light; W is 1 for lit materials.
-	[[vk::location(3)]] nointerpolation float4 AmbientAndLit : TEXCOORD1;
-	[[vk::location(4)]] nointerpolation float3 LightDirection : TEXCOORD2;
-	[[vk::location(5)]] nointerpolation float3 LightColor : COLOR1;
+	// World-space tangent along +U; W is the bitangent's sign: bitangent = cross(normal, tangent) * w.
+	[[vk::location(3)]] float4 Tangent : TANGENT;
 	// The base-color texture's bindless element (version 1); RavenMaterialTexture reads any slot.
 	[[vk::location(6)]] nointerpolation uint Texture : TEXCOORD3;
 	// The material's slot in RavenMaterials.
 	[[vk::location(7)]] nointerpolation uint Material : TEXCOORD4;
 	[[vk::location(8)]] float3 WorldPosition : TEXCOORD5;
+	// Clip-space position in the previous frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
+	[[vk::location(9)]] float4 PreviousClip : TEXCOORD6;
+	// The pixel's position in the render target.
+	float4 Position : SV_Position;
 };
+
+// What a scene fragment program writes: its color and its motion since the previous frame. A material
+// shader returns only the color; the engine adds the motion (Renderer/MaterialFile.cpp).
+struct RavenSceneOutput
+{
+	float4 Color : SV_Target0;
+	float2 Motion : SV_Target1;
+};
+
+// The motion that tells temporal anti-aliasing to follow the camera through the depth instead: written by
+// surfaces that do not know their own motion, such as sprites and debug lines.
+static const float2 RavenCameraMotion = float2(65504.0, 65504.0);
 
 struct RavenFrame
 {
@@ -135,20 +151,319 @@ float4 RavenMaterialValue(RavenFragmentInput input, uint index)
 	return index < material.ValueCount ? RavenMaterialValues[material.ValueOffset + index] : float4(0, 0, 0, 0);
 }
 
-// The material's base color: its base-color texture sampled at the UV, times the input color.
+// Set by the engine's cut-out lit pipeline (docs/VisualQualityDesign.md, V2): RavenClipAlpha discards texels
+// below the material's alpha-cutoff.
+[[vk::constant_id(0)]] const bool RavenMaterialCutout = false;
+
+// The material's texture coordinates: the mesh's UV times the material's uv-scale plus its uv-offset.
+float2 RavenMaterialUV(RavenFragmentInput input)
+{
+	const MaterialData material = RavenMaterials[input.Material];
+	return input.UV * material.UvTransform.xy + material.UvTransform.zw;
+}
+
+// The material's base color: its base-color texture sampled at the material's UV, times the input color.
 float4 RavenSampleBaseColor(RavenFragmentInput input)
 {
-	const float4 texel = RavenMaterialTexture(input, 0, input.UV);
+	const float4 texel = RavenMaterialTexture(input, 0, RavenMaterialUV(input));
 	return float4(texel.rgb * input.Color, texel.a);
 }
 
-// Ambient plus one directional light for lit materials; unlit materials return albedo.
+// A physically based surface in the glTF metallic-roughness model (docs/VisualQualityDesign.md, T6).
+struct RavenSurface
+{
+	// Linear base color: the albedo of dielectrics, the reflectance of metals.
+	float3 BaseColor;
+	// The base color's alpha: the texture's times the material's.
+	float Alpha;
+	// 0 for dielectrics, 1 for metals.
+	float Metallic;
+	// Perceptual roughness: 0 is a mirror, 1 fully rough.
+	float Roughness;
+	// How much ambient light reaches the point, 0 to 1.
+	float Occlusion;
+	// Unit world-space shading normal.
+	float3 Normal;
+	// Emitted luminance in cd/m².
+	float3 Emissive;
+};
+
+// The surface the material file describes: the base color, the normal map, the packed
+// occlusion-roughness-metallic map and the emissive map, each times the material's factors. A shader
+// may change any member before passing it to RavenShade.
+RavenSurface RavenGetSurface(RavenFragmentInput input)
+{
+	const MaterialData material = RavenMaterials[input.Material];
+	const float2 uv = RavenMaterialUV(input);
+	RavenSurface surface;
+	const float4 base = RavenMaterialTexture(input, 0, uv);
+	surface.BaseColor = base.rgb * input.Color;
+	surface.Alpha = base.a * material.BaseColor.a;
+	float3 normal = normalize(input.Normal);
+	if (material.Textures.y != 0)
+	{
+		// Tangent space as MikkTSpace builds it; OpenGL-convention maps (+Y up), as glTF defines them.
+		float3 tangentNormal = RavenMaterialTexture(input, 1, uv).xyz * 2.0 - 1.0;
+		tangentNormal.xy *= material.Surface.z;
+		const float3 tangent = normalize(input.Tangent.xyz - normal * dot(normal, input.Tangent.xyz));
+		const float3 bitangent = cross(normal, tangent) * (input.Tangent.w < 0.0 ? -1.0 : 1.0);
+		normal = normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+	}
+	surface.Normal = normal;
+	const float3 orm = material.Textures.z != 0 ? RavenMaterialTexture(input, 2, uv).rgb : float3(1.0, 1.0, 1.0);
+	surface.Occlusion = lerp(1.0, orm.r, material.Surface.w);
+	surface.Roughness = saturate(material.Surface.y * orm.g);
+	surface.Metallic = saturate(material.Surface.x * orm.b);
+	const float3 emissive = material.Textures.w != 0 ? RavenMaterialTexture(input, 3, uv).rgb : float3(1.0, 1.0, 1.0);
+	surface.Emissive = material.Emissive.rgb * material.Emissive.w * emissive;
+	return surface;
+}
+
+// Discards the fragment when the cut-out pipeline draws it and alpha is below the material's cutoff.
+void RavenClipAlpha(RavenFragmentInput input, float alpha)
+{
+	if (RavenMaterialCutout)
+		clip(alpha - RavenMaterials[input.Material].AlphaCutoff);
+}
+
+static const float RavenPi = 3.14159265;
+
+// How far the surface moved on screen since the previous frame, in texture coordinates: this frame's
+// position without jitter less the previous frame's.
+float2 RavenMotion(RavenFragmentInput input)
+{
+	const float2 current = (input.Position.xy * RavenFrameData.Jitter.zw) * 2.0 - 1.0 - RavenFrameData.Jitter.xy;
+	const float2 previous = input.PreviousClip.xy / max(input.PreviousClip.w, 1.0e-6);
+	return (current - previous) * 0.5;
+}
+
+// A scene fragment program's result: the color and the surface's motion.
+RavenSceneOutput RavenOutput(RavenFragmentInput input, float4 color)
+{
+	RavenSceneOutput output;
+	output.Color = color;
+	output.Motion = RavenMotion(input);
+	return output;
+}
+
+// GGX normal distribution.
+float RavenDistribution(float noh, float alpha)
+{
+	const float a2 = alpha * alpha;
+	const float d = noh * noh * (a2 - 1.0) + 1.0;
+	return a2 / (RavenPi * d * d);
+}
+
+// Height-correlated Smith visibility for GGX, which includes the 1 / (4 n.l n.v) of the BRDF.
+float RavenVisibility(float nov, float nol, float alpha)
+{
+	const float a2 = alpha * alpha;
+	const float lambdaV = nol * sqrt(nov * nov * (1.0 - a2) + a2);
+	const float lambdaL = nov * sqrt(nol * nol * (1.0 - a2) + a2);
+	return 0.5 / max(lambdaV + lambdaL, 1.0e-5);
+}
+
+float3 RavenFresnel(float3 f0, float voh)
+{
+	return f0 + (1.0 - f0) * pow(1.0 - voh, 5.0);
+}
+
+// The split-sum environment BRDF, analytic (Karis): the scale and bias applied to F0 for light arriving from
+// every direction. The precomputed table replaces it once the sky's maps exist (V4).
+float2 RavenEnvironmentBrdf(float nov, float roughness)
+{
+	const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+	const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+	const float4 r = roughness * c0 + c1;
+	const float a004 = min(r.x * r.x, exp2(-9.28 * nov)) * r.x + r.y;
+	return float2(-1.04, 1.04) * a004 + r.zw;
+}
+
+// One of the sky's maps (docs/VisualQualityDesign.md, V4), an equirectangular image, in a world direction at a
+// level of detail: u = 0.5 looks along +X, v = 0 is the zenith (Raven/Renderer/SkyImage.hpp).
+float3 RavenSampleSky(uint element, float3 direction, float lod)
+{
+	float2 uv = float2(0.5 - atan2(direction.y, direction.x) / (2.0 * RavenPi), acos(clamp(direction.z, -1.0, 1.0)) / RavenPi);
+	uint width;
+	uint height;
+	uint levels;
+	RavenTextures[NonUniformResourceIndex(element)].GetDimensions(0, width, height, levels);
+	const float rows = max(float(height) * exp2(-lod), 1.0);
+	uv.y = clamp(uv.y, 0.5 / rows, 1.0 - 0.5 / rows);
+	return RavenTextures[NonUniformResourceIndex(element)].SampleLevel(RavenSamplers[1], uv, lod).rgb;
+}
+
+// How much of the sun reaches a world position through one shadow cascade, 0 to 1, or -1 when the
+// position lies outside the cascade's square (docs/VisualQualityDesign.md, T8). A 3 x 3 bilinear
+// percentage-closer filter: four gathers cover the 4 x 4 texels around the position, weighted so the
+// result moves smoothly as the position crosses texels.
+float RavenShadowCascade(uint cascade, float3 position)
+{
+	const uint column = cascade * 4;
+	const float4 clip = RavenFrameData.ShadowViewProjection[column] * position.x +
+		RavenFrameData.ShadowViewProjection[column + 1] * position.y +
+		RavenFrameData.ShadowViewProjection[column + 2] * position.z + RavenFrameData.ShadowViewProjection[column + 3];
+	const float2 local = clip.xy * 0.5 + 0.5;
+	const float texel = RavenFrameData.Shadow.z;
+	const float share = RavenFrameData.Shadow.w;
+	// Two texels of margin keep the filter inside the cascade's own square of the atlas.
+	const float margin = 2.0 * texel / share;
+	if (any(local < margin) || any(local > 1.0 - margin))
+		return -1.0;
+	const float2 atlas = (local + float2(cascade & 1u, cascade >> 1u)) * share;
+	// Reverse-Z: a larger stored depth is nearer the sun. Receivers nearer than the cascade's near plane
+	// compare as nearest.
+	const float depth = min(clip.z, 1.0);
+	const float2 texelPosition = atlas / texel - 0.5;
+	const float2 base = floor(texelPosition);
+	const float2 f = texelPosition - base;
+	const uint element = asuint(RavenFrameData.Shadow.x);
+	// Lit where the stored depth is not nearer the sun than the receiver. Gather order: (0, 1), (1, 1),
+	// (1, 0), (0, 0) of the 2 x 2 texels around the coordinate.
+	const float4 g00 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
+		(base + float2(1.0, 1.0)) * texel), depth);
+	const float4 g10 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
+		(base + float2(3.0, 1.0)) * texel), depth);
+	const float4 g01 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
+		(base + float2(1.0, 3.0)) * texel), depth);
+	const float4 g11 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
+		(base + float2(3.0, 3.0)) * texel), depth);
+	// Rows of the 4 x 4 block, weighted (1 - f, 1, 1, f) along each axis.
+	const float4 row0 = float4(g00.w, g00.z, g10.w, g10.z);
+	const float4 row1 = float4(g00.x, g00.y, g10.x, g10.y);
+	const float4 row2 = float4(g01.w, g01.z, g11.w, g11.z);
+	const float4 row3 = float4(g01.x, g01.y, g11.x, g11.y);
+	const float4 weights = float4(1.0 - f.x, 1.0, 1.0, f.x);
+	const float4 rows = float4(dot(row0, weights), dot(row1, weights), dot(row2, weights), dot(row3, weights));
+	return dot(rows, float4(1.0 - f.y, 1.0, 1.0, f.y)) / 9.0;
+}
+
+// Metres along the camera's forward axis to a world position.
+float RavenViewDepth(float3 position)
+{
+	const float4 row = float4(RavenFrameData.View[0].z, RavenFrameData.View[1].z, RavenFrameData.View[2].z,
+		RavenFrameData.View[3].z);
+	return -dot(row, float4(position, 1.0));
+}
+
+// The cascade that shades a view depth, or the cascade count beyond the last.
+uint RavenShadowCascadeAt(float viewDepth)
+{
+	const uint count = asuint(RavenFrameData.Shadow.y);
+	uint cascade = 0;
+	while (cascade < count && viewDepth >= RavenFrameData.ShadowEnds[cascade])
+		++cascade;
+	return cascade;
+}
+
+// How much of the sun reaches a surface, 0 to 1 (docs/VisualQualityDesign.md, T8). The position moves
+// along the geometric normal by a texel or two, more at grazing light, so a surface does not shadow
+// itself; near its end each cascade fades into the next, and the last into full light.
+float RavenSunShadow(float3 position, float3 geometricNormal)
+{
+	const uint count = asuint(RavenFrameData.Shadow.y);
+	if (count == 0)
+		return 1.0;
+	const float viewDepth = RavenViewDepth(position);
+	const uint cascade = RavenShadowCascadeAt(viewDepth);
+	if (cascade >= count)
+		return 1.0;
+	const float grazing = 1.0 - saturate(dot(geometricNormal, -RavenFrameData.SunDirection.xyz));
+	const float offset = 1.5 + 1.5 * grazing;
+	const float lit = RavenShadowCascade(cascade, position + geometricNormal * RavenFrameData.ShadowTexels[cascade] * offset);
+	const bool outside = lit < 0.0;
+	const float blendStart = RavenFrameData.ShadowBlendStarts[cascade];
+	if (!outside && viewDepth <= blendStart)
+		return lit;
+	// The next cascade takes over at the fade, or at once where this one's square ends.
+	float next = 1.0;
+	if (cascade + 1 < count)
+	{
+		next = RavenShadowCascade(cascade + 1,
+			position + geometricNormal * RavenFrameData.ShadowTexels[cascade + 1] * offset);
+		next = next < 0.0 ? 1.0 : next;
+	}
+	if (outside)
+		return next;
+	const float t = saturate((viewDepth - blendStart) / max(RavenFrameData.ShadowEnds[cascade] - blendStart, 1.0e-4));
+	return lerp(lit, next, t);
+}
+
+// The cascade debug view's tint (Debug.x 1): red, green, blue and yellow, white beyond the last cascade.
+float3 RavenShadowCascadeTint(float3 position)
+{
+	const uint cascade = RavenShadowCascadeAt(RavenViewDepth(position));
+	const float3 tints[5] = { float3(1.0, 0.35, 0.35), float3(0.35, 1.0, 0.35), float3(0.4, 0.55, 1.0),
+		float3(1.0, 0.9, 0.3), float3(1.0, 1.0, 1.0) };
+	return tints[min(cascade, 4u)];
+}
+
+// The surface lit by the sun and the sky in real-world units and exposed by the camera
+// (docs/VisualQualityDesign.md, V-D), with the sun's cascaded shadow (T8) and the sky's reflections and diffuse
+// light (V4): GGX specular with height-correlated Smith visibility and Schlick
+// Fresnel, Lambert diffuse, and multiple-scattering energy compensation, so rough metals do not darken.
+// Unlit materials return their base color as it should appear on screen, without exposure.
+float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
+{
+	const MaterialData material = RavenMaterials[input.Material];
+	if ((material.Flags & 1u) == 0)
+		return surface.BaseColor;
+	const float3 n = surface.Normal;
+	const float3 v = normalize(RavenFrameData.CameraPosition.xyz - input.WorldPosition);
+	const float3 l = -RavenFrameData.SunDirection.xyz;
+	const float3 h = normalize(v + l);
+	const float nov = max(dot(n, v), 1.0e-4);
+	const float nol = saturate(dot(n, l));
+	const float noh = saturate(dot(n, h));
+	const float voh = saturate(dot(v, h));
+	const float roughness = clamp(surface.Roughness, 0.045, 1.0);
+	const float alpha = roughness * roughness;
+	const float3 f0 = lerp(float3(0.04, 0.04, 0.04), surface.BaseColor, surface.Metallic);
+	const float3 diffuseColor = surface.BaseColor * (1.0 - surface.Metallic);
+	// The sky's maps, once built (V4); before that, the even sky light and the analytic split-sum terms.
+	const uint reflections = asuint(RavenFrameData.Environment.x);
+	const float2 environment = reflections != 0 ?
+		RavenTextures[NonUniformResourceIndex(asuint(RavenFrameData.Environment.z))].SampleLevel(RavenSamplers[0],
+			float2(nov, roughness), 0).rg : RavenEnvironmentBrdf(nov, roughness);
+	const float3 energy = 1.0 + f0 * (1.0 / max(environment.x + environment.y, 1.0e-3) - 1.0);
+
+	const float3 specular = RavenDistribution(noh, alpha) * RavenVisibility(nov, nol, alpha) *
+		RavenFresnel(f0, voh) * energy;
+	// The sun's shadow, sampled only where the sun reaches the surface.
+	const float shadow = nol > 0.0 ? RavenSunShadow(input.WorldPosition, normalize(input.Normal)) : 0.0;
+	const float3 sun = (diffuseColor / RavenPi + specular) * RavenFrameData.SunIlluminance.rgb * nol * shadow;
+	float3 sky;
+	if (reflections != 0)
+	{
+		// Reflections from the level whose roughness matches the surface's, diffuse light from the normal.
+		const float levels = float(asuint(RavenFrameData.Environment.w));
+		const float3 reflected = RavenSampleSky(reflections, reflect(-v, n), roughness * (levels - 1.0));
+		const float3 diffuse = RavenSampleSky(asuint(RavenFrameData.Environment.y), n, 0.0);
+		sky = (diffuseColor * diffuse + reflected * (f0 * environment.x + environment.y) * energy) * surface.Occlusion;
+	}
+	else
+		sky = (diffuseColor + (f0 * environment.x + environment.y) * energy) * RavenFrameData.SkyLuminance.rgb *
+			surface.Occlusion;
+	float3 color = (sun + sky + surface.Emissive) * RavenFrameData.Exposure.x;
+	if (asuint(RavenFrameData.Debug.x) == 1u)
+		color *= RavenShadowCascadeTint(input.WorldPosition);
+	return color;
+}
+
+// A plain surface of the given albedo with the material's own roughness, metallic and emission: what
+// version-2 shaders called; kept so they need no change.
 float3 RavenApplyLighting(RavenFragmentInput input, float3 albedo)
 {
-	if (input.AmbientAndLit.w <= 0.5)
-		return albedo;
-	const float diffuse = saturate(dot(normalize(input.Normal), -input.LightDirection));
-	return albedo * (input.AmbientAndLit.rgb + input.LightColor * diffuse);
+	const MaterialData material = RavenMaterials[input.Material];
+	RavenSurface surface;
+	surface.BaseColor = albedo;
+	surface.Alpha = 1.0;
+	surface.Metallic = material.Surface.x;
+	surface.Roughness = material.Surface.y;
+	surface.Occlusion = 1.0;
+	surface.Normal = normalize(input.Normal);
+	surface.Emissive = material.Emissive.rgb * material.Emissive.w;
+	return RavenShade(input, surface);
 }
 
 #endif

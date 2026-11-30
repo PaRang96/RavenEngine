@@ -1,4 +1,5 @@
 #include "Assets/FbxMesh.hpp"
+#include "Assets/MeshTangents.hpp"
 
 #include "Raven/Core/Files.hpp"
 #include "Core/PathText.hpp"
@@ -184,10 +185,10 @@ namespace Raven
 		return Files::ReadBinary(path, MaxFileBytes);
 	}
 
-	FbxMesh DecodeFbxMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part)
+	ModelMesh DecodeFbxMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part)
 	{
 		const auto scene = LoadScene(bytes, path, !part.empty(), true);
-		FbxMesh result;
+		ModelMesh result;
 		std::size_t triangles = 0;
 		if (part.empty())
 		{
@@ -208,7 +209,9 @@ namespace Raven
 			AppendMesh(*found->Node, found->Node->geometry_to_node, result.Vertices, triangles, path);
 		}
 
-		// Merge complete vertex tuples while preserving normal, UV, and color seams.
+		// MikkTSpace tangents on the unwelded triangles (docs/VisualQualityDesign.md, T7), then merge complete
+		// vertex tuples while preserving normal, UV, color and tangent seams.
+		GenerateTangents(result.Vertices);
 		ufbx_error error{};
 		const ufbx_vertex_stream stream{result.Vertices.data(), result.Vertices.size(), sizeof(ColorVertex)};
 		std::vector<std::uint32_t> indices(result.Vertices.size());
@@ -222,7 +225,7 @@ namespace Raven
 		return result;
 	}
 
-	std::vector<FbxNode> ReadFbxNodes(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	std::vector<ModelFileNode> ReadFbxNodes(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		const auto scene = LoadScene(bytes, path, true, false);
 		const auto named = NameNodes(*scene);
@@ -237,7 +240,7 @@ namespace Raven
 				keep[static_cast<std::size_t>(named[index].Parent)] = true;
 		}
 		std::vector<std::int32_t> remap(named.size(), -1);
-		std::vector<FbxNode> result;
+		std::vector<ModelFileNode> result;
 		for (std::size_t index = 0; index < named.size(); ++index)
 		{
 			if (!keep[index])
@@ -250,7 +253,7 @@ namespace Raven
 				!finite(transform.rotation.x) || !finite(transform.rotation.y) || !finite(transform.rotation.z) ||
 				!finite(transform.rotation.w))
 				FbxError(path, "node " + named[index].Path + " has a non-finite transform");
-			FbxNode entry;
+			ModelFileNode entry;
 			entry.Path = named[index].Path;
 			entry.Name = std::string(node.name.data, node.name.length);
 			entry.Parent = named[index].Parent >= 0 ? remap[static_cast<std::size_t>(named[index].Parent)] : -1;

@@ -1,0 +1,3 @@
+raven-vendor-manifest 1
+0342ae0146f1e14854ad8d3309bbbc3d27adc9bc mikktspace.c
+52c44a713c60ebff71133a41e0711bbf7199fc5e mikktspace.h

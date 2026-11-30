@@ -83,6 +83,18 @@ namespace
 				throw std::invalid_argument("--max-fps expects 0 to 10000");
 			result.MaxFrameRate = static_cast<double>(rate);
 		}
+		else if (option == "--anti-aliasing")
+		{
+			const auto mode = next("taa, smaa or none");
+			if (mode == "taa")
+				result.Renderer.Smoothing = AntiAliasing::Temporal;
+			else if (mode == "smaa")
+				result.Renderer.Smoothing = AntiAliasing::Smaa;
+			else if (mode == "none")
+				result.Renderer.Smoothing = AntiAliasing::None;
+			else
+				throw std::invalid_argument("--anti-aliasing expects taa, smaa or none");
+		}
 		else if (option == "--gpu")
 		{
 			const auto type = next("discrete or integrated");
@@ -167,7 +179,7 @@ namespace
 	}
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
-		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] "
+		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--borderless <x> <y> <width> <height>] [--<game option>...]";
 }
 

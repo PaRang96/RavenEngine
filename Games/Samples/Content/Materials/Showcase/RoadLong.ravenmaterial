@@ -1,0 +1,10 @@
+raven-material 1
+# Overlook's north-south road, 6 m by 200 m. Poly Haven stone_tiles (CC0), docs/VisualQualityDesign.md V2.
+id 08f46502-494d-4857-9605-572637c70e5e
+texture base-color f524a705-7d40-4ff5-aa2a-228ff8dde696 repeat
+texture normal 654a9ab2-1561-4d04-9523-aa72d5bc70a9 repeat
+texture orm c30dce90-8249-420f-8b80-9c261591e1b6 repeat
+metallic 0
+roughness 1
+uv-scale 3 100
+lit

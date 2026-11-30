@@ -73,6 +73,9 @@ namespace Raven
 	// keeps its ID, a new one gets a new ID, and a recorded part the file lacks is kept and reported. A
 	// file with one mesh keeps no table unless it already had one: its own ID is that mesh.
 	RAVEN_API PartTableUpdate UpdatePartTable(const Sidecar& sidecar, const std::vector<std::string>& parts);
+	// A stable asset ID derived from another and a name, in UUIDv4 form: a model's parts, materials and
+	// images get the same IDs on every machine that imports the same file (docs/VisualQualityDesign.md, V-E).
+	RAVEN_API AssetId DeriveAssetId(AssetId base, std::string_view name);
 	// Reads the model file beside the sidecar and writes the sidecar when its table changes; the report
 	// lines name every added and missing part.
 	RAVEN_API PartTableUpdate ImportModel(const std::filesystem::path& source, std::vector<std::string>& report);

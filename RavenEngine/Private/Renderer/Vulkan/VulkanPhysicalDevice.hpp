@@ -25,6 +25,11 @@ namespace Raven
 		bool DrawIndirectCount = false;
 		// Optional: line polygon mode for the wireframe debug view (docs/HotReloadDesign.md, H3).
 		bool FillModeNonSolid = false;
+		// Optional: anisotropic texture filtering, up to 16x (docs/VisualQualityDesign.md, T13); 0 without it.
+		float MaxAnisotropy = 0.0f;
+		// Optional: shadow casters nearer the sun than a cascade clamp to its near plane
+		// (docs/VisualQualityDesign.md, T8); without it the cascade reaches further toward the sun.
+		bool DepthClamp = false;
 	};
 
 	VulkanPhysicalDevice SelectVulkanPhysicalDevice(

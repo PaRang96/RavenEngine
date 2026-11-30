@@ -26,6 +26,9 @@ Testing/
 _deps/
 _CPack_Packages/
 
+# Downloaded test content, fetched by scripts and never tracked (docs/VisualQualityDesign.md, V-E)
+/Games/*/Content/External/
+
 # Generated CMake and Ninja files
 CMakeCache.txt
 cmake_install.cmake

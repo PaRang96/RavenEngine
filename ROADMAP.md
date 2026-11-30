@@ -260,6 +260,20 @@ Design, decisions O1–O5 and the record: [ReleaseDesign.md](docs/ReleaseDesign.
 
 **Exit:** another developer can clone, build, run, modify and package a game on any supported platform from the documentation alone.
 
+### M8 — Visual quality · *decided 2026-11-30, being built on Windows*
+
+The first milestone after v1: the modern standard look (planning decision 17's path, shadows first), with RTS and RPG as the target genres. Design, decisions V-A to V-G and the step order: [VisualQualityDesign.md](docs/VisualQualityDesign.md). Built directly with one joint review (V-G).
+
+- [ ] V0–V1: per-pass GPU timing, two showcase scenes, a render graph, an HDR target with tone mapping, reverse-Z depth and the per-view culling split (FD-25).
+- [ ] V2: physically based materials (glTF metallic-roughness) with tangents and normal maps; glTF 2.0 import.
+- [ ] V3–V4: cascaded sun shadows culled on the GPU per cascade; HDR and procedural skies with image-based lighting and time of day.
+- [ ] V5–V8: exposure, tone mapping and color in real-world units; clustered point and spot lights; ambient occlusion and height fog; bloom, decals, outlines and a screen mask hook.
+- [ ] V9: TAA, with SMAA as a player setting.
+- [ ] V10: quality settings (low, medium, high), debug views, and the exit check.
+- Not in M8 (V-F), each on its trigger: global illumination (next), skeletal animation, terrain, the look-development workflow (with the editor), screen-space reflections, volumetric light, upscaling, compressed textures.
+
+**Exit:** both showcase scenes show the full modern standard at 60 FPS or more at high quality on the minimum-spec laptop at 2560 × 1440 (about 120 FPS at medium), the 50k benchmark holds 60 FPS with every effect on and no CPU regression, and every new part reloads live.
+
 ## Out of scope for v1
 
 A full visual editor, arbitrary C++ state migration beyond field-level component migration, generalized plugin loading, particle/VFX systems, a render graph, and simultaneous multi-view rendering (unless M3 needs one).

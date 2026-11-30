@@ -24,7 +24,8 @@ namespace Raven
 		// never starve them; content takes the rest (B0 contract 8). Element 0 stays white.
 		static constexpr std::uint32_t EngineReserve = 64;
 
-		explicit VulkanTextureDescriptors(const VulkanDevice& device);
+		// maxAnisotropy above 1 filters both samplers anisotropically (docs/VisualQualityDesign.md, T13).
+		VulkanTextureDescriptors(const VulkanDevice& device, float maxAnisotropy);
 		~VulkanTextureDescriptors();
 
 		// Set 0 of the lit pipeline: the bindless array and the sampler set.
@@ -40,12 +41,20 @@ namespace Raven
 		void ReleaseBinding(const VulkanTexture& texture) noexcept;
 		// Points target's element at contents' image. The caller completes earlier GPU use first.
 		void WriteBinding(const VulkanTexture& target, const VulkanTexture& contents) const noexcept;
+		// A render-graph image that later passes sample (docs/VisualQualityDesign.md, T2): an engine element
+		// naming view in layout. Returns 0, the white element, when the engine elements are full.
+		std::uint32_t BindView(VkImageView view, VkImageLayout layout);
+		// The frames that sampled element have completed (R3), so it can be reused.
+		void ReleaseElement(std::uint32_t element) noexcept;
 
 		VulkanTextureDescriptors(const VulkanTextureDescriptors&) = delete;
 		VulkanTextureDescriptors& operator=(const VulkanTextureDescriptors&) = delete;
 
 	private:
+		// The next free element of the class, or 0 when it is full (reported once per fill).
+		std::uint32_t AllocateElement(TextureUse use);
 		void WriteElement(std::uint32_t element, const VulkanTexture& contents) const noexcept;
+		void WriteView(std::uint32_t element, VkImageView view, VkImageLayout layout) const noexcept;
 		void Destroy() noexcept;
 
 		VkDevice m_Device = VK_NULL_HANDLE;

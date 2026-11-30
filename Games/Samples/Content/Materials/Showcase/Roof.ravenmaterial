@@ -1,0 +1,10 @@
+raven-material 1
+# The hall's wooden ceiling. Poly Haven wood_floor (CC0), docs/VisualQualityDesign.md V2.
+id 73676185-3fd3-451a-97d5-537c43de2cc2
+texture base-color 88f54610-981f-4615-b574-0f02aa1e7433 repeat
+texture normal 437133cc-f010-4a47-954d-42dcc7b20cbb repeat
+texture orm f40a9660-d319-411d-a6e9-70fcd6151cf4 repeat
+metallic 0
+roughness 1
+uv-scale 6 9
+lit

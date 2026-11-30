@@ -3,6 +3,7 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
 #include "Assets/ManagedAsset.hpp"
+#include "Assets/ImageSource.hpp"
 #include "Assets/PngFileWatch.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/ImporterVersions.hpp"
@@ -62,7 +63,7 @@ namespace Raven
 			{
 				const auto scratch = std::filesystem::temp_directory_path() / ("raven-shader-" + AssetId::Generate().ToString());
 				const auto cleanup = [&] { std::error_code ignored; std::filesystem::remove_all(scratch, ignored); };
-				auto compiled = CompileHlsl(path, "ps_6_0", "PSMain", scratch);
+				auto compiled = CompileMaterialFragment(path, scratch / "fragment");
 				CompiledHlsl vertex;
 				if (compiled.Error.empty() && DeclaresVertexOffset(bytes))
 					vertex = CompileOffsetVertex(path, scratch / "vertex");
@@ -98,10 +99,12 @@ namespace Raven
 			result.Bytes.assign(bytes.begin(), bytes.end());
 			result.BytesHash = ReloadService::HashContent(bytes);
 			const auto extension = LowercaseExtension(path);
-			if (extension == ".fbx")
-				result.Data = DecodeFbxMesh(bytes, path, part);
-			else if (extension == ".png")
+			if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
+				result.Data = DecodeModelMesh(bytes, path, part);
+			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
 				result.Data = DecodePngSource(bytes, path);
+			else if (extension == ".hdr")
+				result.Data = Images::DecodeSky(bytes, path);
 			else if (IsAudioExtension(path))
 				result.Data = DecodeAudio(bytes, path);
 			else if (extension == ".ravensound")
@@ -148,6 +151,7 @@ namespace Raven
 		Sound.swap(candidate.Sound);
 		Material.swap(candidate.Material);
 		Shader.swap(candidate.Shader);
+		Sky.swap(candidate.Sky);
 		++Revision;
 		std::swap(Record, candidate.Record);
 		std::swap(ColorSpace, candidate.ColorSpace);
@@ -280,7 +284,7 @@ namespace Raven
 				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Part);
 			if (record.Kind == AssetKind::Mesh)
 			{
-				const auto& mesh = std::get<FbxMesh>(decoded->Data);
+				const auto& mesh = std::get<ModelMesh>(decoded->Data);
 				result->Mesh = Renderer.CreateManagedMesh(mesh.Vertices, mesh.Indices);
 			}
 			else if (record.Kind == AssetKind::Texture)
@@ -305,6 +309,8 @@ namespace Raven
 			}
 			else if (record.Kind == AssetKind::Shader)
 				result->Shader = std::make_shared<const MaterialShader>(std::get<MaterialShader>(std::move(decoded->Data)));
+			else if (record.Kind == AssetKind::Sky)
+				result->Sky = std::make_shared<const SkyImage>(std::get<SkyImage>(std::move(decoded->Data)));
 			else
 				throw std::invalid_argument("Asset kind cannot be acquired by a scene");
 			result->BytesSize = decoded->Bytes.size();
@@ -313,13 +319,14 @@ namespace Raven
 			const bool sound = record.Kind == AssetKind::Audio || record.Kind == AssetKind::Sound;
 			const bool material = record.Kind == AssetKind::Material;
 			const bool shader = record.Kind == AssetKind::Shader;
+			const bool sky = record.Kind == AssetKind::Sky;
 			if ((record.Kind == AssetKind::Mesh && WatchMeshes) ||
-				((record.Kind == AssetKind::Texture || sound || material || shader) && WatchTextures))
+				((record.Kind == AssetKind::Texture || sound || material || shader || sky) && WatchTextures))
 			{
 				const bool mesh = record.Kind == AssetKind::Mesh;
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
-					: shader ? ImporterVersion::Hlsl : ImporterVersion::Png, ReadAsset,
+					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky : ImporterVersion::Png, ReadAsset,
 					[part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path)
 					{
 						return DecodeAsset(bytes, path, part);
@@ -552,6 +559,11 @@ namespace Raven
 	const SoundEvent* AssetLease::GetSoundEvent() const noexcept
 	{
 		return m_Asset ? m_Asset->Sound.get() : nullptr;
+	}
+
+	std::shared_ptr<const SkyImage> AssetLease::GetSky() const noexcept
+	{
+		return m_Asset ? m_Asset->Sky : nullptr;
 	}
 
 	const MaterialDefinition* AssetLease::GetMaterial() const noexcept

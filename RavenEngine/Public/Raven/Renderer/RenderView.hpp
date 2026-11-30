@@ -16,5 +16,8 @@ namespace Raven
 		Normals,
 		// Shaded, with triangle edges drawn over it. Needs the fillModeNonSolid device feature.
 		Wireframe,
+		// Shaded, tinted by the sun's shadow cascade that shades each pixel: red, green, blue, yellow
+		// (docs/VisualQualityDesign.md, T8, T14).
+		ShadowCascades,
 	};
 }
