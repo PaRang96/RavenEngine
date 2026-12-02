@@ -8,6 +8,7 @@
 /.aws/
 /.claude/settings.local.json
 /.claude/worktrees/
+CLAUDE.local.md
 .env
 .env.*
 !.env.example
@@ -28,6 +29,9 @@ _CPack_Packages/
 
 # Downloaded test content, fetched by scripts and never tracked (docs/VisualQualityDesign.md, V-E)
 /Games/*/Content/External/
+
+# Source-art tools' numbered backups beside the source files in Content/ (Blender's .blend1, .blend2, ...)
+*.blend[0-9]
 
 # Generated CMake and Ninja files
 CMakeCache.txt
@@ -118,9 +122,25 @@ venv/
 /.history/
 /tmp/
 /temp/
+# Merge and patch leftovers
+*.orig
+*.rej
+# Python tool caches (scripts/)
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Operating-system metadata
 .DS_Store
 ._*
 Thumbs.db
 Desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+.AppleDouble/
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+.directory
+.nfs*
+.Trash-*/
