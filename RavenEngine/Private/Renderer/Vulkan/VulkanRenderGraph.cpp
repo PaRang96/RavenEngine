@@ -223,14 +223,15 @@ namespace Raven
 	void VulkanRenderGraph::Transition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
 		ImageState& state, const ImageState& next, bool discard) const
 	{
-		// Reads after reads in the same layout need no barrier; anything involving a write, or a new
-		// layout, does.
-		if (state.Layout == next.Layout && !state.Writes && !next.Writes && !discard)
-		{
-			state.Stages |= next.Stages;
-			state.Access |= next.Access;
+		// A read after reads in the same layout needs no barrier only when the earlier barrier already covers its
+		// stages and access: that barrier made the last write visible to exactly those. A read in a new stage (a
+		// fragment read after a compute read) gets a same-layout barrier from the earlier readers' stages, which
+		// chains through the first barrier's execution dependency and makes the write visible to the new stage
+		// too; the state then covers both. Stages and access are kept as separate masks, which is exact while every
+		// graph read is a sampled read. Anything involving a write, a discard or a new layout replaces the state.
+		const bool sameLayoutReads = state.Layout == next.Layout && !state.Writes && !next.Writes && !discard;
+		if (sameLayoutReads && (next.Stages & ~state.Stages) == 0 && (next.Access & ~state.Access) == 0)
 			return;
-		}
 		VkImageMemoryBarrier2KHR barrier{};
 		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2_KHR;
 		barrier.srcStageMask = state.Stages;
@@ -249,7 +250,13 @@ namespace Raven
 		dependency.imageMemoryBarrierCount = 1;
 		dependency.pImageMemoryBarriers = &barrier;
 		m_DeviceOwner.GetCommands().PipelineBarrier2(commands, &dependency);
-		state = next;
+		if (sameLayoutReads)
+		{
+			state.Stages |= next.Stages;
+			state.Access |= next.Access;
+		}
+		else
+			state = next;
 	}
 
 	void VulkanRenderGraph::Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage, bool timed)

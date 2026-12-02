@@ -30,7 +30,7 @@ namespace Arena
 
 	void PlayUiSound(SystemContext& context, bool pause)
 	{
-		if (const auto* rules = context.World.Single<ArenaRulesComponent>())
+		if (const auto* rules = context.World.Single<const ArenaRulesComponent>())
 			context.Services.PlaySound(pause ? rules->PauseSound : rules->ClickSound);
 	}
 

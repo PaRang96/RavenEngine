@@ -3,6 +3,7 @@
 //   ArenaTool create-sounds <content root>   synthesized clips (Audio/*.wav, each with its .ravenasset
 //                                            sidecar) and their sound events (Sounds/*.ravensound)
 
+#include "Raven/Core/PathText.hpp"
 #include "ArenaComponents.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
@@ -57,7 +58,7 @@ namespace
 		std::ofstream file(path, std::ios::binary);
 		file << text;
 		if (!file)
-			throw std::runtime_error("Cannot write " + path.string());
+			throw std::runtime_error("Cannot write " + PathToUtf8(path));
 	}
 
 	// 16-bit mono PCM at 48 kHz, peak-normalized to `peak`, with its asset sidecar.
@@ -85,7 +86,7 @@ namespace
 		for (const float sample : samples)
 			u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(sample / loudest * peak * 32767.0f))));
 		if (!file)
-			throw std::runtime_error("Cannot write " + path.string());
+			throw std::runtime_error("Cannot write " + PathToUtf8(path));
 	}
 
 	float Tone(float time, float frequency) { return std::sin(2.0f * std::numbers::pi_v<float> * frequency * time); }

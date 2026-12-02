@@ -45,6 +45,14 @@ namespace Raven
 		ExposureHistogram, LightClusters, Count
 	};
 
+	// The pipelines a reloaded program replaces together (docs/HotReloadDesign.md, H2). Full-screen programs
+	// share ToneMapVertex, so they publish as one group.
+	enum class ShaderReloadGroup : std::uint8_t
+	{
+		Lit, Sprite, Scene, DebugLine, Overlay, FullScreen, Measurement
+	};
+	RAVEN_API ShaderReloadGroup GetReloadGroup(ShaderProgram program);
+
 	// The SPIR-V of every program, loaded from the build and replaced by watched compiles.
 	class ShaderLibrary
 	{

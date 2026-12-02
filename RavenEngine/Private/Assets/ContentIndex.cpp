@@ -6,7 +6,8 @@
 #include "Raven/Assets/Model.hpp"
 #include "Audio/SoundEvent.hpp"
 #include "Renderer/MaterialFile.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
+#include "Core/TextFormat.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Scene/SceneFile.hpp"
@@ -93,8 +94,8 @@ namespace Raven
 		while (std::getline(file, line))
 		{
 			++number;
-			if (const auto comment = line.find('#'); comment != std::string::npos)
-				line.erase(comment);
+			// Part names are quoted and may contain # (FD-23's repeats, Name#2).
+			StripComment(line);
 			std::istringstream input(line);
 			input.imbue(std::locale::classic());
 			std::string key, value;

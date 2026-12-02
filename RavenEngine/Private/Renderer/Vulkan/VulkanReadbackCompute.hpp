@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
@@ -13,7 +14,6 @@
 
 namespace Raven
 {
-	class VulkanFrameTimeline;
 	struct VulkanPhysicalDevice;
 
 	// A compute pass that reduces a render-graph image to a few words the CPU reads once the frame has completed
@@ -23,7 +23,7 @@ namespace Raven
 	class VulkanReadbackCompute
 	{
 	public:
-		static constexpr std::size_t FrameSlots = 2;
+		static constexpr std::size_t FrameSlots = FramesInFlight;
 
 		struct Description
 		{

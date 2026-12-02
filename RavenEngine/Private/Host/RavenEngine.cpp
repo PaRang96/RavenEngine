@@ -4,7 +4,9 @@
 #include "GameBuildConfig.hpp"
 
 #include "Raven/Core/Application.hpp"
+#include "Core/LogSession.hpp"
 #include "Raven/Core/Log.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Paths.hpp"
 #include "Raven/Platform/Window.hpp"
 
@@ -122,14 +124,6 @@ namespace
 		return true;
 	}
 
-	// Engine text is UTF-8; a path's string() is in the system code page and throws for characters it
-	// lacks (Core/PathText.hpp, which the host cannot include).
-	std::string PathText(const std::filesystem::path& path)
-	{
-		const auto text = path.u8string();
-		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-	}
-
 	// A packaged player's marker (scripts/BuildPlayer.py): which game it runs, the window title and
 	// its data folder under the OS per-user folder.
 	struct PlayerLaunch
@@ -143,7 +137,7 @@ namespace
 	// the marker holds (docs/ReleaseDesign.md, C9).
 	std::filesystem::path ParseDataFolder(std::string_view text)
 	{
-		const std::filesystem::path folder(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+		const auto folder = PathFromUtf8(text);
 		bool valid = !folder.empty() && !folder.has_root_path();
 		for (const auto& part : folder)
 			valid = valid && part != "." && part != ".." && !part.empty();
@@ -252,7 +246,7 @@ int main(int argc, char* argv[])
 		else
 			config.ContentRoot = executableDirectory / "Games" / game / "Content";
 		if (!std::filesystem::is_regular_file(config.ContentRoot / "Project.ravenproject"))
-			throw std::invalid_argument("Unknown game '" + game + "': no Project.ravenproject in " + PathText(config.ContentRoot));
+			throw std::invalid_argument("Unknown game '" + game + "': no Project.ravenproject in " + PathToUtf8(config.ContentRoot));
 		// Path concatenation reads the UTF-8 suffix on every OS.
 		if (GameBuild::Enabled)
 			config.GameModulePath = executableDirectory / (std::filesystem::path(game) += GameBuild::ModuleSuffix);

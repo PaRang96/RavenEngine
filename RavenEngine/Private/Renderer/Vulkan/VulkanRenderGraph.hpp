@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
@@ -37,7 +38,7 @@ namespace Raven
 	class VulkanRenderGraph
 	{
 	public:
-		static constexpr std::size_t FrameSlots = 2;
+		static constexpr std::size_t FrameSlots = FramesInFlight;
 		using ImageId = std::uint32_t;
 		// The swapchain image this frame presents. Passes that write it draw in display space.
 		static constexpr ImageId Output = 0;

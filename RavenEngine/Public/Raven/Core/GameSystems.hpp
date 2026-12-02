@@ -92,8 +92,10 @@ namespace Raven
 		virtual void SetTracePhase(double value) noexcept = 0;
 		// Per-user data that outlives a play session (docs/GameServicesDesign.md, FD-33). Read and
 		// write it in Control or Update; what the simulation needs enters through a component or a
-		// stream record. Development builds report a fixed-step call once.
+		// stream record. Development builds report a fixed-step call once. GetUserData throws in a host without
+		// a user data folder (the determinism check, tools); FindUserData returns null there instead.
 		virtual UserDataStore& GetUserData() = 0;
+		virtual UserDataStore* FindUserData() noexcept = 0;
 		// A game pause, for example behind a pause menu: from the next frame, fixed steps and physics
 		// stop while Control and Update keep running. Stream records emitted meanwhile are dropped.
 		// Kept across scene restarts and module reloads; the developer pause (F8) is separate.

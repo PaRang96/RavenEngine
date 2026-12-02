@@ -1,4 +1,5 @@
 #include "Renderer/ShadowCascades.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <algorithm>
 #include <cmath>
@@ -36,10 +37,10 @@ namespace Raven
 		// The plane through a, b and c, facing inside, where center lies.
 		bool PlaneFacing(Vec3 a, Vec3 b, Vec3 c, Vec3 inside, Plane& plane)
 		{
-			const Vec3 normal = Cross(b - a, c - a);
-			if (Dot(normal, normal) < 1.0e-12f)
+			const auto normal = TryNormalize(Cross(b - a, c - a));
+			if (!normal)
 				return false;
-			plane.Normal = Normalize(normal);
+			plane.Normal = *normal;
 			plane.W = -Dot(plane.Normal, a);
 			if (Dot(plane.Normal, inside) + plane.W < 0.0f)
 			{
@@ -104,6 +105,10 @@ namespace Raven
 				}
 			return count;
 		}
+
+		// A receiver's normal offset plus the filter's reach stay within the casters drawn for it.
+		static_assert(RAVEN_SHADOW_CASTER_MARGIN >=
+			RAVEN_SHADOW_NORMAL_OFFSET + RAVEN_SHADOW_GRAZING_OFFSET + RAVEN_SHADOW_FILTER_REACH);
 
 		// The fit is a few frames old, so it is widened toward the camera and away from it.
 		constexpr float FitNearMargin = 0.8f;
@@ -265,7 +270,8 @@ namespace Raven
 				corners[corner] = position + forward * depth + right * ((corner & 1u) != 0 ? scaleX : -scaleX) +
 					up * ((corner & 2u) != 0 ? scaleY : -scaleY);
 			}
-			result.CullPlaneCounts[index] = CasterVolume(corners, sunForward, 4.0f * texel, result.CullPlanes[index]);
+			result.CullPlaneCounts[index] = CasterVolume(corners, sunForward, RAVEN_SHADOW_CASTER_MARGIN * texel,
+				result.CullPlanes[index]);
 		}
 		result.Count = count;
 		return result;

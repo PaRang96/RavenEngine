@@ -31,14 +31,8 @@ namespace Arena
 
 	UserDataStore* Profiles(SystemContext& context)
 	{
-		try
-		{
-			return &context.Services.GetUserData();
-		}
-		catch (const std::exception&)
-		{
-			return nullptr;
-		}
+		// Null in hosts without user data, such as the determinism check.
+		return context.Services.FindUserData();
 	}
 
 	Vec3 RandomPoint(SystemContext& context, const ArenaRulesComponent& rules, float margin, float z)

@@ -12,7 +12,7 @@
 #include "Renderer/Shaders/ShaderLibrary.hpp"
 #include "Renderer/Vulkan/LitShaderInterfaces.hpp"
 #include "Raven/Core/Files.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Assets/AssetCatalog.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Renderer/Vulkan/VulkanContext.hpp"
@@ -564,6 +564,11 @@ namespace Raven
 	std::shared_ptr<const SkyImage> AssetLease::GetSky() const noexcept
 	{
 		return m_Asset ? m_Asset->Sky : nullptr;
+	}
+
+	std::shared_ptr<const PcmClip> AssetLease::GetClip() const noexcept
+	{
+		return m_Asset ? m_Asset->Clip : nullptr;
 	}
 
 	const MaterialDefinition* AssetLease::GetMaterial() const noexcept

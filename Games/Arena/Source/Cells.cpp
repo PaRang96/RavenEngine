@@ -37,7 +37,7 @@ namespace Arena
 	{
 		const auto& scene = context.World;
 		auto* run = scene.Single<ArenaRunComponent>();
-		const auto* rules = scene.Single<ArenaRulesComponent>();
+		const auto* rules = scene.Single<const ArenaRulesComponent>();
 		const auto craft = FindCraft(scene);
 		if (!run || !rules || !craft || run->State != RunState::Playing || run->Time <= 0.0f)
 			return;

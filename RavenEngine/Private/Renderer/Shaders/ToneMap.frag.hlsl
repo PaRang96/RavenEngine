@@ -2,6 +2,7 @@
 // display colors. In order: white balance, contrast and saturation around middle grey, the camera's tone
 // curve (AgX, Khronos PBR Neutral or ACES), sRGB encoding, and an optional grading table on the encoded colors.
 #include "Raven/Bindless.hlsli"
+#include "Raven/Limits.hlsli"
 
 struct ToneMapConstants
 {
@@ -9,7 +10,7 @@ struct ToneMapConstants
 	uint Input;
 	// Nonzero when the target stores the encoded value as is (UNORM), so the shader encodes sRGB.
 	uint EncodeSrgb;
-	// 0 AgX, 1 Neutral, 2 ACES.
+	// RAVEN_TONE_MAPPER_* (Raven/Limits.hlsli).
 	uint Curve;
 	// The grading table's bindless element, 0 for none.
 	uint Table;
@@ -122,9 +123,9 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 	const float luminance = dot(color, LuminanceWeights);
 	color = max(lerp(luminance.xxx, color, Constants.Saturation), 0.0);
 
-	if (Constants.Curve == 1u)
+	if (Constants.Curve == RAVEN_TONE_MAPPER_NEUTRAL)
 		color = Neutral(color);
-	else if (Constants.Curve == 2u)
+	else if (Constants.Curve == RAVEN_TONE_MAPPER_ACES)
 		color = Aces(color);
 	else
 		color = AgX(color);

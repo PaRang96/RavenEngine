@@ -1,7 +1,7 @@
 #include "Assets/GltfModel.hpp"
 
 #include "Assets/MeshTangents.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 
 #include <algorithm>

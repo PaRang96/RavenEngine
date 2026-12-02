@@ -4,6 +4,7 @@
 #include "Raven/Core/Log.hpp"
 #include "Raven/Platform/Window.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -14,35 +15,6 @@ namespace Raven
 {
 	namespace
 	{
-		void CheckSwapchain(VkResult result, const char* operation)
-		{
-			if (result != VK_SUCCESS)
-				throw std::runtime_error(
-					std::string(operation) + ": " + std::to_string(result));
-		}
-
-		template<typename T, typename Query>
-		std::vector<T> EnumerateSwapchainValues(Query query, const char* operation)
-		{
-			std::vector<T> values;
-			VkResult result = VK_SUCCESS;
-			do
-			{
-				std::uint32_t count = 0;
-				CheckSwapchain(query(&count, nullptr), operation);
-				values.resize(count);
-				if (count == 0)
-					return values;
-
-				result = query(&count, values.data());
-				if (result != VK_INCOMPLETE)
-					CheckSwapchain(result, operation);
-				values.resize(count);
-			}
-			while (result == VK_INCOMPLETE);
-			return values;
-		}
-
 		VkExtent2D ChooseSwapchainExtent(
 			const VkSurfaceCapabilitiesKHR& capabilities,
 			const FramebufferState& framebuffer)
@@ -87,21 +59,21 @@ namespace Raven
 			return;
 
 		VkSurfaceCapabilitiesKHR capabilities{};
-		CheckSwapchain(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+		CheckVulkanResult(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
 			physicalDevice.Handle, surface, &capabilities), "Query surface capabilities");
 
 		m_Extent = ChooseSwapchainExtent(capabilities, framebuffer);
 		if (m_Extent.width == 0 || m_Extent.height == 0)
 			return;
 
-		const auto formats = EnumerateSwapchainValues<VkSurfaceFormatKHR>(
+		const auto formats = EnumerateVulkan<VkSurfaceFormatKHR>(
 			[&](std::uint32_t* count, VkSurfaceFormatKHR* values)
 			{
 				return vkGetPhysicalDeviceSurfaceFormatsKHR(
 					physicalDevice.Handle, surface, count, values);
 			}, "Query surface formats");
 
-		const auto modes = EnumerateSwapchainValues<VkPresentModeKHR>(
+		const auto modes = EnumerateVulkan<VkPresentModeKHR>(
 			[&](std::uint32_t* count, VkPresentModeKHR* values)
 			{
 				return vkGetPhysicalDeviceSurfacePresentModesKHR(
@@ -172,11 +144,11 @@ namespace Raven
 			m_Swapchain = VK_NULL_HANDLE;
 			return;
 		}
-		CheckSwapchain(result, "Create swapchain");
+		CheckVulkanResult(result, "Create swapchain");
 
 		try
 		{
-			m_Images = EnumerateSwapchainValues<VkImage>(
+			m_Images = EnumerateVulkan<VkImage>(
 				[&](std::uint32_t* count, VkImage* values)
 				{
 					return vkGetSwapchainImagesKHR(m_Device, m_Swapchain, count, values);
@@ -196,7 +168,7 @@ namespace Raven
 				viewInfo.subresourceRange.levelCount = 1;
 				viewInfo.subresourceRange.layerCount = 1;
 				VkImageView view = VK_NULL_HANDLE;
-				CheckSwapchain(vkCreateImageView(
+				CheckVulkanResult(vkCreateImageView(
 					m_Device, &viewInfo, nullptr, &view), "Create swapchain image view");
 				m_ImageViews[i] = view;
 			}

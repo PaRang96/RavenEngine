@@ -28,7 +28,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	if (slot >= Cull.ObjectCount)
 		return;
 	const ObjectData object = Objects[slot];
-	if ((object.Flags & 1u) != 0 || (object.Flags & (Cull.Shadow != 0u ? 4u : 8u)) != 0)
+	if ((object.Flags & RAVEN_OBJECT_HIDDEN) != 0 ||
+		(object.Flags & (Cull.Shadow != 0u ? RAVEN_OBJECT_NO_SHADOW : RAVEN_OBJECT_SHADOW_ONLY)) != 0)
 		return;
 	const MeshData mesh = Meshes[object.Group];
 	if (mesh.IndexCount == 0)

@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include <algorithm>
 #include <cstring>
 #include <optional>
@@ -14,15 +15,6 @@ namespace Raven
 		constexpr const char* PortabilitySubset =
 			"VK_KHR_portability_subset";
 
-		void Check(VkResult result, const char* operation)
-		{
-			if (result != VK_SUCCESS)
-			{
-				throw std::runtime_error(
-					std::string(operation) + ": " +
-					std::to_string(result));
-			}
-		}
 
 		struct FeatureSupport
 		{
@@ -86,37 +78,12 @@ namespace Raven
 			};
 		}
 
-		template<typename T, typename Query>
-		std::vector<T> Enumerate(Query query, const char* operation)
-		{
-			std::vector<T> values;
-			VkResult result = VK_SUCCESS;
-
-			do
-			{
-				std::uint32_t count = 0;
-				Check(query(&count, nullptr), operation);
-
-				values.resize(count);
-				if (count == 0)
-					return values;
-
-				result = query(&count, values.data());
-				if (result != VK_INCOMPLETE)
-					Check(result, operation);
-
-				values.resize(count);
-			}
-			while (result == VK_INCOMPLETE);
-
-			return values;
-		}
 	}
 
 	VulkanPhysicalDevice SelectVulkanPhysicalDevice(
 		VkInstance instance, VkSurfaceKHR surface, GpuPreference preference)
 	{
-		const auto devices = Enumerate<VkPhysicalDevice>(
+		const auto devices = EnumerateVulkan<VkPhysicalDevice>(
 			[instance](std::uint32_t* count, VkPhysicalDevice* values)
 			{
 				return vkEnumeratePhysicalDevices(instance, count, values);
@@ -148,7 +115,7 @@ namespace Raven
 			if (!queues.IsComplete())
 				continue;
 
-			const auto extensions = Enumerate<VkExtensionProperties>(
+			const auto extensions = EnumerateVulkan<VkExtensionProperties>(
 				[device](std::uint32_t* count, VkExtensionProperties* values)
 				{
 					return vkEnumerateDeviceExtensionProperties(
@@ -184,12 +151,12 @@ namespace Raven
 				continue;
 
 			std::uint32_t formatCount = 0;
-			Check(vkGetPhysicalDeviceSurfaceFormatsKHR(
+			CheckVulkanResult(vkGetPhysicalDeviceSurfaceFormatsKHR(
 				device, surface, &formatCount, nullptr),
 				"Could not query Vulkan surface formats");
 
 			std::uint32_t presentModeCount = 0;
-			Check(vkGetPhysicalDeviceSurfacePresentModesKHR(
+			CheckVulkanResult(vkGetPhysicalDeviceSurfacePresentModesKHR(
 				device, surface, &presentModeCount, nullptr),
 				"Could not query Vulkan presentation modes");
 
@@ -197,7 +164,7 @@ namespace Raven
 				continue;
 
 			VkSurfaceCapabilitiesKHR capabilities{};
-			Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+			CheckVulkanResult(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
 				device, surface, &capabilities),
 				"Could not query Vulkan surface capabilities");
 

@@ -16,10 +16,11 @@ namespace Raven
 {
 	namespace
 	{
-		void CheckTextureResult(VkResult result, const char* operation)
-		{
-			CheckVulkanResult(result, operation);
-		}
+		// Every stage that can sample a bindless texture (VulkanTextureDescriptors.cpp): a material's vertex
+		// offset, its fragment program and the compute passes.
+		constexpr VkPipelineStageFlags2KHR SampledStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
+			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR;
+
 	}
 
 	VulkanTexture::VulkanTexture(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
@@ -64,7 +65,7 @@ namespace Raven
 		constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
 			VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		VkImageFormatProperties imageProperties{};
-		CheckTextureResult(vkGetPhysicalDeviceImageFormatProperties(physicalDevice.Handle, m_Format,
+		CheckVulkanResult(vkGetPhysicalDeviceImageFormatProperties(physicalDevice.Handle, m_Format,
 			VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &imageProperties),
 			"vkGetPhysicalDeviceImageFormatProperties (texture)");
 		if (description.Width > imageProperties.maxExtent.width ||
@@ -96,7 +97,7 @@ namespace Raven
 			viewInfo.subresourceRange.levelCount = m_Levels;
 			viewInfo.subresourceRange.layerCount = 1;
 			VkImageView view = VK_NULL_HANDLE;
-			CheckTextureResult(vkCreateImageView(m_Device, &viewInfo, nullptr, &view), "vkCreateImageView (texture)");
+			CheckVulkanResult(vkCreateImageView(m_Device, &viewInfo, nullptr, &view), "vkCreateImageView (texture)");
 			m_View = view;
 
 			// Everything that can fail comes before the first recorded command, so a failure never
@@ -168,7 +169,7 @@ namespace Raven
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
 				barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR;
 				barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT_KHR;
-				barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
+				barrier.dstStageMask = SampledStages;
 				barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR;
 				barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 				barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -179,7 +180,7 @@ namespace Raven
 			// The batch's closing barrier makes the writes visible; this one sets the sampled layout.
 			barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR;
 			barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR;
-			barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
+			barrier.dstStageMask = SampledStages;
 			barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR;
 			barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 			barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

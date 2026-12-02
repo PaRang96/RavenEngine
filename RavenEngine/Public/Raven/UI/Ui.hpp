@@ -90,8 +90,9 @@ namespace Raven::UI
 		// A multiple of FontSize; zero uses the font's own spacing.
 		float LineHeight = 0.0f;
 		bool Wrap = true;
-		// A game font; empty uses the engine's fonts, which also stay the fallback for scripts the
-		// game font lacks. Weight follows CSS: 400 regular, 700 bold.
+		// Reserved, not read yet: text always uses the engine's fonts at regular weight. When game fonts land, an
+		// empty Font keeps the engine's fonts, which also stay the fallback for scripts a game font lacks, and
+		// Weight follows CSS (400 regular, 700 bold).
 		AssetRef<FontAsset> Font;
 		std::uint16_t Weight = 400;
 	};

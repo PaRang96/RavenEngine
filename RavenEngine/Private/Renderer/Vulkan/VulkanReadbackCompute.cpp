@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanReadbackCompute.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
@@ -12,21 +13,6 @@ namespace Raven
 {
 	namespace
 	{
-		void Barrier(const VulkanDeviceCommands& vk, VkCommandBuffer commands, VkPipelineStageFlags2KHR sourceStages,
-			VkAccessFlags2KHR sourceAccess, VkPipelineStageFlags2KHR destinationStages, VkAccessFlags2KHR destinationAccess)
-		{
-			VkMemoryBarrier2KHR barrier{};
-			barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR;
-			barrier.srcStageMask = sourceStages;
-			barrier.srcAccessMask = sourceAccess;
-			barrier.dstStageMask = destinationStages;
-			barrier.dstAccessMask = destinationAccess;
-			VkDependencyInfoKHR dependency{};
-			dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
-			dependency.memoryBarrierCount = 1;
-			dependency.pMemoryBarriers = &barrier;
-			vk.PipelineBarrier2(commands, &dependency);
-		}
 
 		std::string Label(const char* call, const char* name)
 		{
@@ -167,19 +153,10 @@ namespace Raven
 	std::shared_ptr<const VulkanReadbackCompute::Pipeline> VulkanReadbackCompute::CreatePipeline(
 		std::span<const std::uint32_t> words) const
 	{
-		const VulkanShaderModule module(m_DeviceOwner, words);
-		VkComputePipelineCreateInfo info{};
-		info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-		info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-		info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-		info.stage.module = module.Get();
-		info.stage.pName = "CSMain";
-		info.layout = m_Layout;
 		auto pipeline = std::make_shared<Pipeline>();
 		pipeline->Device = m_Device;
-		const VkResult result = vkCreateComputePipelines(m_Device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline->Handle);
-		if (result != VK_SUCCESS)
-			CheckVulkanResult(result, Label("vkCreateComputePipelines", m_Description.Name).c_str());
+		pipeline->Handle = CreateComputePipeline(m_DeviceOwner, m_Layout, words,
+			Label("vkCreateComputePipelines", m_Description.Name).c_str());
 		return pipeline;
 	}
 
@@ -200,7 +177,7 @@ namespace Raven
 		const VkDeviceSize bytes = m_Description.Initial.size() * sizeof(std::uint32_t);
 		const VkBufferCopy reset{ 0, 0, bytes };
 		vkCmdCopyBuffer(commands, m_Initial->Get(), buffer, 1, &reset);
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipeline->Handle);
 		const std::array<VkDescriptorSet, 2> sets{ bindless, m_Sets.at(slot) };
@@ -210,11 +187,11 @@ namespace Raven
 			constants.data());
 		const auto tile = m_Description.TileTexels;
 		vkCmdDispatch(commands, (width + tile - 1) / tile, (height + tile - 1) / tile, 1);
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR);
 		const VkBufferCopy region{ 0, 0, bytes };
 		vkCmdCopyBuffer(commands, buffer, m_Readbacks.at(slot)->Get(), 1, &region);
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_HOST_BIT_KHR, VK_ACCESS_2_HOST_READ_BIT_KHR);
 		m_Recorded.at(slot) = true;
 	}

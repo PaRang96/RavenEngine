@@ -7,7 +7,7 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
 #include "Raven/Assets/AssetId.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/ECS/Component.hpp"
 #include "Raven/Scene/SceneFile.hpp"

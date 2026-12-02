@@ -1,0 +1,61 @@
+// Engine limits and pinned values that C++ and HLSL share (docs/CodingRules.md, rule 1). C++ includes this file
+// too (Renderer/Vulkan/VulkanFrameData.hpp and others), so it holds only #defines of plain numbers that both
+// languages read alike. These are the engine's internal limits, not a contract for game shaders.
+#ifndef RAVEN_LIMITS_HLSLI
+#define RAVEN_LIMITS_HLSLI
+
+// The local lights' clusters (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into
+// it, and the most lights one cluster lists.
+#define RAVEN_CLUSTER_TILES_X 16
+#define RAVEN_CLUSTER_TILES_Y 9
+#define RAVEN_CLUSTER_SLICES 24
+#define RAVEN_CLUSTER_MAX_LIGHTS 64
+
+// LocalLightComponent's shapes, pinned to ECS::LocalLightShape.
+#define RAVEN_LIGHT_POINT 0
+#define RAVEN_LIGHT_SPHERE 1
+#define RAVEN_LIGHT_SPOT 2
+#define RAVEN_LIGHT_RECT 3
+
+// Texels along each side of a local light's shadow tile (V6b).
+#define RAVEN_LOCAL_SHADOW_TILE 512
+// Frame view indices from here on draw a local light's shadow tile: the index less this one (V6b).
+#define RAVEN_FIRST_LOCAL_SHADOW_VIEW 5
+
+// The shadow filter (RavenShadowFilter) reads texels up to this many from the receiver's position, rounded up: its
+// 3 x 3 bilinear tent spans 1.5 texels each way.
+#define RAVEN_SHADOW_FILTER_REACH 2
+// A receiver moves along its normal by this many shadow texels, and by as many more again at grazing light, so a
+// surface does not shadow itself.
+#define RAVEN_SHADOW_NORMAL_OFFSET 1.5
+#define RAVEN_SHADOW_GRAZING_OFFSET 1.5
+// Shadow texels a cascade's caster volume reaches past its slice: at least the largest normal offset plus the
+// filter's reach, so every caster a filtered receiver can see is drawn.
+#define RAVEN_SHADOW_CASTER_MARGIN 5
+// Texels a local light's shadow view reaches past what it must cover, at least the filter's reach, so the filter
+// near a tile's edge never reads the neighbouring tile.
+#define RAVEN_LOCAL_SHADOW_TILE_MARGIN 4
+
+// Automatic exposure's luminance histogram (V5): bins over log2 luminance in cd/m² from the minimum across the
+// range, sampling one pixel in each block of this many texels across.
+#define RAVEN_EXPOSURE_BINS 128
+#define RAVEN_EXPOSURE_MIN_LOG -10.0
+#define RAVEN_EXPOSURE_LOG_RANGE 30.0
+#define RAVEN_EXPOSURE_SAMPLE_STRIDE 4
+
+// CameraToneMapper's curves, pinned to ECS::CameraToneMapper.
+#define RAVEN_TONE_MAPPER_AGX 0
+#define RAVEN_TONE_MAPPER_NEUTRAL 1
+#define RAVEN_TONE_MAPPER_ACES 2
+
+// Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
+#define RAVEN_MATERIAL_LIT 1
+#define RAVEN_MATERIAL_CUTOUT 2
+
+// Object record flag bits (GpuObjectHidden, GpuObjectNonFinite, GpuObjectNoShadow, GpuObjectShadowOnly).
+#define RAVEN_OBJECT_HIDDEN 1
+#define RAVEN_OBJECT_NON_FINITE 2
+#define RAVEN_OBJECT_NO_SHADOW 4
+#define RAVEN_OBJECT_SHADOW_ONLY 8
+
+#endif

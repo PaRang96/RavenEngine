@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Renderer/RenderWorldState.hpp"
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanMesh.hpp"
@@ -22,7 +23,6 @@ namespace Raven
 	inline constexpr std::uint32_t RavenSceneMaterialsBinding = 2;
 	inline constexpr std::uint32_t RavenSceneMaterialValuesBinding = 7;
 	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
-	class VulkanFrameTimeline;
 	class VulkanUploadRing;
 	struct VulkanMeshData;
 	struct VulkanPhysicalDevice;
@@ -41,7 +41,7 @@ namespace Raven
 	{
 	public:
 		using MeshResolver = std::function<const VulkanMeshData*(MeshHandle)>;
-		static constexpr std::size_t FrameSlots = 2;
+		static constexpr std::size_t FrameSlots = FramesInFlight;
 
 		VulkanGpuScene(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,

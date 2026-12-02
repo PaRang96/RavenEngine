@@ -643,8 +643,8 @@ namespace Raven
 				m_Registry.Add(entity, component);
 				worlds = m_Registry.GetPool(worldInfo);
 			};
-			// Unrepresentable values are kept as-is so descendants can still recompose; consumers skip
-			// non-finite worlds.
+			// Unrepresentable values (non-finite, a collapsed axis, a shear) are kept as composed so descendants can
+			// still recompose; readers check with non-throwing math and skip them (WorldTransformComponent).
 			for (const auto index : followUp.Recomposed)
 				write(index, ComposeTransformUnchecked(m_World[index].Entity, false));
 			for (const auto& [index, value] : followUp.Added)

@@ -67,7 +67,8 @@ namespace Raven
 			VkPipelineMultisampleStateCreateInfo multisample{};
 			multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
 			multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-			// Lines on a surface pass the depth test; hidden lines do not. Depth is left as the scene wrote it.
+			// Lines on a visible surface pass the depth test, since the vertex program pulls them toward the camera
+			// (DebugLine.vert.hlsl); hidden lines do not. Depth is left as the scene wrote it.
 			VkPipelineDepthStencilStateCreateInfo depth{};
 			depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 			depth.depthTestEnable = VK_TRUE;

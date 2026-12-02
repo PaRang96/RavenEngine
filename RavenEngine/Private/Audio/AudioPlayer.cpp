@@ -40,9 +40,10 @@ namespace Raven
 	{
 		try
 		{
-			if (!asset.m_Asset || !asset.m_Asset->Clip)
+			auto clip = asset.GetClip();
+			if (!clip)
 				throw std::invalid_argument("asset does not refer to a loaded audio clip");
-			return m_Impl->Voices.Play(asset.m_Asset->Clip, params);
+			return m_Impl->Voices.Play(std::move(clip), params);
 		}
 		catch (const std::exception& error)
 		{

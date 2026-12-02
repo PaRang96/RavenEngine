@@ -18,7 +18,7 @@
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/LitShaderInterfaces.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Core/FrameTrace.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
@@ -357,10 +357,7 @@ namespace Raven
 	{
 		bool IsLitProgram(ShaderProgram program)
 		{
-			return program == ShaderProgram::LitVertex || program == ShaderProgram::LitFragment ||
-				program == ShaderProgram::UnlitFragment || program == ShaderProgram::NormalsFragment ||
-				program == ShaderProgram::WireframeFragment || program == ShaderProgram::ShadowVertex ||
-				program == ShaderProgram::ShadowFragment;
+			return GetReloadGroup(program) == ShaderReloadGroup::Lit;
 		}
 
 		std::string ProgramNames(const std::vector<ShaderLibrary::Candidate>& candidates)
@@ -639,35 +636,19 @@ namespace Raven
 		std::vector<ShaderLibrary::Candidate> lit;
 		for (auto& candidate : m_Shaders.TakeReady())
 		{
-			if (IsLitProgram(candidate.Program))
-				lit.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::Scatter || candidate.Program == ShaderProgram::Cull)
-				compute.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::DebugLineVertex ||
-				candidate.Program == ShaderProgram::DebugLineFragment)
-				debugLines.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::OverlayVertex ||
-				candidate.Program == ShaderProgram::OverlayFragment)
-				overlay.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::SpriteVertex ||
-				candidate.Program == ShaderProgram::SpriteFragment)
-				sprites.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::ToneMapVertex ||
-				candidate.Program == ShaderProgram::ToneMapFragment || candidate.Program == ShaderProgram::TemporalFragment ||
-				candidate.Program == ShaderProgram::SmaaEdgesFragment || candidate.Program == ShaderProgram::SmaaWeightsFragment ||
-				candidate.Program == ShaderProgram::SmaaBlendFragment || candidate.Program == ShaderProgram::SkyFragment ||
-				candidate.Program == ShaderProgram::EnvironmentSkyFragment ||
-				candidate.Program == ShaderProgram::EnvironmentSpecularFragment ||
-				candidate.Program == ShaderProgram::EnvironmentDiffuseFragment ||
-				candidate.Program == ShaderProgram::EnvironmentTableFragment)
-				// The temporal resolve draws with the tone map's full-screen triangle, so they publish together.
-				toneMap.push_back(std::move(candidate));
-			else if (candidate.Program == ShaderProgram::DepthRange || candidate.Program == ShaderProgram::ExposureHistogram ||
-				candidate.Program == ShaderProgram::LightClusters)
-				depthRange.push_back(std::move(candidate));
-			else
-				// CheckProgram rejects unclassified programs first; never misroute one into a group.
-				Log(LogLevel::Error, "Shader reload dropped: the program has no pipeline group");
+			// The group comes from the program table (ShaderLibrary.cpp), which classifies every program.
+			switch (GetReloadGroup(candidate.Program))
+			{
+			case ShaderReloadGroup::Lit: lit.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::Sprite: sprites.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::Scene: compute.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::DebugLine: debugLines.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::Overlay: overlay.push_back(std::move(candidate)); break;
+			// Every full-screen pipeline draws with ToneMapVertex's triangle, so they publish together.
+			case ShaderReloadGroup::FullScreen: toneMap.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::Measurement: depthRange.push_back(std::move(candidate)); break;
+			default: throw std::logic_error("A shader program has an unknown reload group");
+			}
 		}
 		const auto publish = [&](const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
 			const std::function<void()>& replace)
@@ -722,7 +703,16 @@ namespace Raven
 				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaBlendFragment));
 			m_Renderer->ReplaceSkyPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
 				WordsOf(m_Shaders, toneMap, ShaderProgram::SkyFragment));
-			m_Environment.ReplacePipelines(GetEnvironmentPrograms(&toneMap));
+			// Replacing the environment's pipelines re-bakes the sky maps, so only their own programs do.
+			const bool environment = std::any_of(toneMap.begin(), toneMap.end(), [](const ShaderLibrary::Candidate& candidate)
+			{
+				const auto program = candidate.Program;
+				return program == ShaderProgram::ToneMapVertex || program == ShaderProgram::EnvironmentSkyFragment ||
+					program == ShaderProgram::EnvironmentSpecularFragment ||
+					program == ShaderProgram::EnvironmentDiffuseFragment || program == ShaderProgram::EnvironmentTableFragment;
+			});
+			if (environment)
+				m_Environment.ReplacePipelines(GetEnvironmentPrograms(&toneMap));
 		});
 		publish("Measurement", depthRange, [&]
 		{

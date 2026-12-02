@@ -38,8 +38,8 @@ namespace Arena
 	void DroneSystem(SystemContext& context)
 	{
 		const auto& scene = context.World;
-		const auto* rules = scene.Single<ArenaRulesComponent>();
-		const auto* run = scene.Single<ArenaRunComponent>();
+		const auto* rules = scene.Single<const ArenaRulesComponent>();
+		const auto* run = scene.Single<const ArenaRunComponent>();
 		const auto craft = FindCraft(scene);
 		if (!rules || !run || !craft)
 			return;

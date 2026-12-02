@@ -997,6 +997,9 @@ namespace Raven
 		m_Impl.reset();
 		m_Contacts.clear();
 		m_Impl = std::make_unique<Impl>(limits, *m_Workers);
+		// The collider view is this world's setting and outlives rebuilt Jolt worlds. The old Impl, with its line
+		// recorder and Jolt's single DebugRenderer instance, is gone by now, so a new recorder can be made.
+		SetColliderView(m_ColliderView);
 	}
 
 	void PhysicsWorld::Step(Scene& scene, ECS::Registry& registry, double seconds)
@@ -1022,7 +1025,9 @@ namespace Raven
 		bool rebuild = false;
 		if (m_Impl->Source != &scene || m_Impl->Registry != &registry || m_Impl->SceneId != scene.GetSceneId())
 		{
-			Clear();
+			// A world never bound to a scene is already fresh: building it again costs milliseconds per start.
+			if (m_Impl->Source)
+				Clear();
 			auto& world = *m_Impl;
 			world.Source = &scene;
 			world.SceneId = scene.GetSceneId();

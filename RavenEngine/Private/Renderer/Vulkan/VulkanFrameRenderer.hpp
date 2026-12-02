@@ -35,18 +35,9 @@ namespace Raven
 	struct FrameMetrics;
 	class VulkanTextureDescriptors;
 
-	// Records, submits and presents each frame (docs/VisualQualityDesign.md, T2): the frame is a render
-	// graph of up to twelve passes. Prepare applies the GPU scene's uploads and culls it into indirect commands
-	// for the camera, each shadow cascade and each shadowed local light; Lights lists each cluster's local lights
-	// (V6); Environment builds the sky's maps when they change (V4); Shadows draws the cascades' casters into the
-	// shadow atlas (T8); Local shadows draws the shadowed local lights' tiles (V6b); Depth writes the camera's
-	// depth, so Scene, which draws the lit meshes, sprites and debug lines into an HDR image, lights each pixel
-	// once; Exposure measures its
-	// luminance for automatic exposure (V5); Depth range reduces
-	// that depth to the range later frames fit their cascades to; Temporal blends the scene into the history
-	// of earlier frames (V-C); Output turns the
-	// HDR image into display colors on the swapchain image and draws the 2D overlay over it. Recreated
-	// with the swapchain; the pipelines outlive it when the formats stay.
+	// Records, submits and presents each frame (docs/VisualQualityDesign.md, T2): the frame is a render graph
+	// whose passes, in order and each with its purpose, are listed in BuildGraph. Recreated with the swapchain;
+	// the pipelines outlive it when the formats stay.
 	class VulkanFrameRenderer
 	{
 	public:

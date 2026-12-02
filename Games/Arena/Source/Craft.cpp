@@ -30,7 +30,7 @@ namespace Arena
 	void CraftSystem(SystemContext& context)
 	{
 		const auto& scene = context.World;
-		const auto* run = scene.Single<ArenaRunComponent>();
+		const auto* run = scene.Single<const ArenaRunComponent>();
 		bool received = false;
 		Vec3 move{};
 		bool jump = false;
@@ -41,7 +41,7 @@ namespace Arena
 			jump = jump || command.Jump;
 		});
 		const bool playing = run && run->State == RunState::Playing;
-		const auto* rules = scene.Single<ArenaRulesComponent>();
+		const auto* rules = scene.Single<const ArenaRulesComponent>();
 		bool latched = false;
 		scene.View<const CraftComponent, CraftInputComponent, ECS::MoverComponent, const ECS::TransformComponent>().Each(
 			[&](ECS::Entity, const CraftComponent& craft, CraftInputComponent& input, ECS::MoverComponent& mover,

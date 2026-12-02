@@ -25,6 +25,9 @@ namespace Raven::ECS
 	// Host-managed world matrix (docs/ECSDesign.md, D7). Scene::UpdateWorldTransforms adds and
 	// refreshes it for scene entities with a TransformComponent; game code reads it only.
 	// Gameplay needing a value composed after its own edits uses GetWorldTransform instead.
+	// The matrix is kept as composed even when it is unusable, so descendants can still recompose: it may hold
+	// non-finite values (an overflowing nested scale), a collapsed axis (a zero scale) or a shear. Readers check
+	// with non-throwing math (TryNormalize) and skip what they cannot use (docs/CodingRules.md, rule 12).
 	struct WorldTransformComponent : Component
 	{
 		Mat4 World = Mat4::Identity();

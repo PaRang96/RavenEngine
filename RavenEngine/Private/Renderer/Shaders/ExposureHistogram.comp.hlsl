@@ -1,6 +1,8 @@
 // Automatic exposure's measurement (docs/VisualQualityDesign.md, V5): a histogram of the scene's luminance in
-// cd/m², 128 bins of log2 luminance from 2^-10 to 2^20, from one pixel in each 4 x 4 block. The scene holds
+// cd/m², RAVEN_EXPOSURE_BINS bins of log2 luminance from 2^-10 to 2^20, from one pixel in each block of
+// RAVEN_EXPOSURE_SAMPLE_STRIDE texels across. The scene holds
 // exposed values, so each is divided by the exposure the frame used.
+#include "Raven/Limits.hlsli"
 
 [[vk::binding(0, 0)]] Texture2D<float4> RavenTextures[];
 [[vk::binding(0, 1)]] RWStructuredBuffer<uint> Bins;
@@ -16,9 +18,9 @@ struct ExposureConstants
 
 [[vk::push_constant]] ExposureConstants Exposure;
 
-static const uint BinCount = 128;
-static const float MinLog = -10.0;
-static const float LogRange = 30.0;
+static const uint BinCount = RAVEN_EXPOSURE_BINS;
+static const float MinLog = RAVEN_EXPOSURE_MIN_LOG;
+static const float LogRange = RAVEN_EXPOSURE_LOG_RANGE;
 
 groupshared uint GroupBins[BinCount];
 
@@ -28,7 +30,7 @@ void CSMain(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
 	if (index < BinCount)
 		GroupBins[index] = 0u;
 	GroupMemoryBarrierWithGroupSync();
-	const uint2 texel = id.xy * 4u + 1u;
+	const uint2 texel = id.xy * RAVEN_EXPOSURE_SAMPLE_STRIDE + 1u;
 	if (texel.x < Exposure.Width && texel.y < Exposure.Height)
 	{
 		const float3 color = RavenTextures[Exposure.Element].Load(int3(texel, 0)).rgb;

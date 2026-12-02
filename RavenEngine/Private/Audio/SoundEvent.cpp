@@ -1,6 +1,6 @@
 #include "Audio/SoundEvent.hpp"
 
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 
 #include <cmath>
 #include <locale>
@@ -76,11 +76,10 @@ namespace Raven
 				{
 					std::string bus;
 					input >> bus;
-					static constexpr const char* names[]{ "Master", "Music", "Effects", "Dialogue", "Ambience", "Interface" };
 					std::size_t index = 0;
-					while (index < std::size(names) && bus != names[index])
+					while (index < AudioBusNames.size() && bus != AudioBusNames[index])
 						++index;
-					if (index == std::size(names))
+					if (index == AudioBusNames.size())
 						throw std::runtime_error("unknown bus '" + bus + "'");
 					event.Defaults.Bus = static_cast<AudioBus>(index);
 				}

@@ -7,11 +7,13 @@
 
 namespace Raven
 {
-	// Each group covers 64 x 64 texels: 16 x 16 threads, one pixel in each 4 x 4 block.
+	// Each group covers 64 x 64 texels: 16 x 16 threads, one pixel in each block of RAVEN_EXPOSURE_SAMPLE_STRIDE
+	// texels across.
 	VulkanExposure::VulkanExposure(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 		VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words)
 		: m_Pass(device, physicalDevice, timeline, bindlessLayout, words,
-			{ "exposure histogram", std::vector<std::uint32_t>(BinCount, 0u), static_cast<std::uint32_t>(sizeof(Constants)), 64 })
+			{ "exposure histogram", std::vector<std::uint32_t>(BinCount, 0u), static_cast<std::uint32_t>(sizeof(Constants)),
+				16 * RAVEN_EXPOSURE_SAMPLE_STRIDE })
 	{
 	}
 

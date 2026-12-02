@@ -4,6 +4,7 @@
 #include "Raven/Assets/AssetStore.hpp"
 #include "Raven/Renderer/MeshHandle.hpp"
 #include "Raven/Math/Transform.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <array>
 #include <compare>
@@ -86,6 +87,10 @@ namespace Raven
 	inline constexpr std::uint32_t GpuObjectNoShadow = 4;
 	inline constexpr std::uint32_t GpuObjectShadowOnly = 8;
 	inline constexpr std::uint32_t GpuObjectShadowBits = GpuObjectNoShadow | GpuObjectShadowOnly;
+	// The shaders read the same bits (Raven/Limits.hlsli).
+	static_assert(GpuMaterialLit == RAVEN_MATERIAL_LIT && GpuMaterialCutout == RAVEN_MATERIAL_CUTOUT &&
+		GpuObjectHidden == RAVEN_OBJECT_HIDDEN && GpuObjectNonFinite == RAVEN_OBJECT_NON_FINITE &&
+		GpuObjectNoShadow == RAVEN_OBJECT_NO_SHADOW && GpuObjectShadowOnly == RAVEN_OBJECT_SHADOW_ONLY);
 
 	// The key of a material without a file: the entity's inline MaterialComponent values. The color is
 	// compared by its bits, so equal values share an entry.

@@ -3,6 +3,7 @@
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
 #include "Renderer/ShadowCascades.hpp"
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
@@ -16,13 +17,12 @@
 
 namespace Raven
 {
-	class VulkanFrameTimeline;
 	struct VulkanPhysicalDevice;
 
 	// The first GPU-scene view of the shadowed local lights, after the camera and the sun's cascades; as a pushed
 	// view, the first tile's (RAVEN_FIRST_LOCAL_SHADOW_VIEW in Raven/Frame.hlsli).
 	inline constexpr std::uint32_t FirstLocalShadowView = 1 + MaxShadowCascades;
-	static_assert(FirstLocalShadowView == 5);
+	static_assert(FirstLocalShadowView == RAVEN_FIRST_LOCAL_SHADOW_VIEW);
 
 	// The local lights of a frame and their clusters (docs/VisualQualityDesign.md, V6). The lights touching the
 	// camera's view, at most MaxLocalLights and the nearest first, go to the slot's mapped light buffer; a compute
@@ -36,7 +36,7 @@ namespace Raven
 	class VulkanLights
 	{
 	public:
-		static constexpr std::size_t FrameSlots = 2;
+		static constexpr std::size_t FrameSlots = FramesInFlight;
 
 		// A light whose shadow the frame draws: its tiles, and the planes, (x, y, z, w) with casters where
 		// dot + w >= 0, of the space its casters can occupy.

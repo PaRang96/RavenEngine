@@ -1,7 +1,8 @@
 #include "Raven/Core/Log.hpp"
+#include "Core/LogSession.hpp"
 #include "Raven/Core/Assert.hpp"
 #include "Core/LogHistory.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Platform/PlatformCapabilities.hpp"
 #include "Platform/PlatformDiagnostics.hpp"
 

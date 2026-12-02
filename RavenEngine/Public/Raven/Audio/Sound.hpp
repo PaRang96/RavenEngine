@@ -3,6 +3,7 @@
 #include "Raven/ECS/Component.hpp"
 #include "Raven/Math/Transform.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 
@@ -19,7 +20,11 @@ namespace Raven
 		Ambience,
 		Interface,
 	};
-	inline constexpr std::size_t AudioBusCount = 6;
+	// Each bus's name in .ravensound files, in enum order (file format; never change a name).
+	inline constexpr std::array<std::string_view, 6> AudioBusNames{ "Master", "Music", "Effects", "Dialogue", "Ambience",
+		"Interface" };
+	inline constexpr std::size_t AudioBusCount = AudioBusNames.size();
+	static_assert(static_cast<std::size_t>(AudioBus::Interface) + 1 == AudioBusCount, "Every bus needs its name");
 
 	// What happens when a concurrency group is full and another sound asks to play.
 	enum class SoundLimitRule : std::uint8_t

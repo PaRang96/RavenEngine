@@ -9,7 +9,7 @@ namespace Arena
 {
 	void HudSystem(SystemContext& context)
 	{
-		const auto* run = context.World.Single<ArenaRunComponent>();
+		const auto* run = context.World.Single<const ArenaRunComponent>();
 		if (!run || Swarm(context))
 			return;
 		HudModel model;

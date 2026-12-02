@@ -14,15 +14,6 @@
 
 namespace Raven
 {
-	namespace
-	{
-		void CheckDescriptorResult(VkResult result, const char* operation)
-		{
-			if (result != VK_SUCCESS)
-				throw std::runtime_error(std::string(operation) + " failed: " + std::to_string(result));
-		}
-	}
-
 	VulkanTextureDescriptors::VulkanTextureDescriptors(const VulkanDevice& device, float maxAnisotropy)
 		: m_Device(device.Get())
 	{
@@ -60,7 +51,7 @@ namespace Raven
 			bindlessInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
 			bindlessInfo.bindingCount = static_cast<std::uint32_t>(bindless.size());
 			bindlessInfo.pBindings = bindless.data();
-			CheckDescriptorResult(vkCreateDescriptorSetLayout(m_Device, &bindlessInfo, nullptr, &m_BindlessLayout),
+			CheckVulkanResult(vkCreateDescriptorSetLayout(m_Device, &bindlessInfo, nullptr, &m_BindlessLayout),
 				"vkCreateDescriptorSetLayout (bindless textures)");
 
 			const std::array<VkDescriptorPoolSize, 2> sizes
@@ -74,14 +65,14 @@ namespace Raven
 			poolInfo.maxSets = 1;
 			poolInfo.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
 			poolInfo.pPoolSizes = sizes.data();
-			CheckDescriptorResult(vkCreateDescriptorPool(m_Device, &poolInfo, nullptr, &m_BindlessPool),
+			CheckVulkanResult(vkCreateDescriptorPool(m_Device, &poolInfo, nullptr, &m_BindlessPool),
 				"vkCreateDescriptorPool (bindless textures)");
 			VkDescriptorSetAllocateInfo allocation{};
 			allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
 			allocation.descriptorPool = m_BindlessPool;
 			allocation.descriptorSetCount = 1;
 			allocation.pSetLayouts = &m_BindlessLayout;
-			CheckDescriptorResult(vkAllocateDescriptorSets(m_Device, &allocation, &m_BindlessSet),
+			CheckVulkanResult(vkAllocateDescriptorSets(m_Device, &allocation, &m_BindlessSet),
 				"vkAllocateDescriptorSets (bindless textures)");
 
 			// The fixed sampler set (FD-21): linear, blending between mip levels, so textures with a
@@ -106,7 +97,7 @@ namespace Raven
 					samplerInfo.anisotropyEnable = VK_TRUE;
 					samplerInfo.maxAnisotropy = maxAnisotropy;
 				}
-				CheckDescriptorResult(vkCreateSampler(m_Device, &samplerInfo, nullptr, &m_Samplers[index]),
+				CheckVulkanResult(vkCreateSampler(m_Device, &samplerInfo, nullptr, &m_Samplers[index]),
 					"vkCreateSampler (bindless textures)");
 				samplers[index] = { m_Samplers[index], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
 			}

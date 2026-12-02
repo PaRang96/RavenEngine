@@ -8,10 +8,8 @@
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Renderer/MeshHandle.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
-#include "Raven/Renderer/PerspectiveCamera.hpp"
 #include "Raven/Renderer/RenderView.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
-#include "Raven/Renderer/OrthographicCamera.hpp"
 #include "Raven/Renderer/TextureDesc.hpp"
 #include "Raven/Renderer/TextureHandle.hpp"
 #include "Raven/Renderer/CameraView.hpp"
@@ -22,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 
 namespace Raven
 {
@@ -102,7 +101,7 @@ namespace Raven
 
 		using CameraViewBuilder = std::function<std::optional<CameraView>(
 			std::uint32_t width, std::uint32_t height)>;
-		
+
 		struct RenderedCameraView
 		{
 			CameraView Camera;

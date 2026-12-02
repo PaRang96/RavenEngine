@@ -3,6 +3,8 @@
 #ifndef RAVEN_GPU_SCENE_HLSLI
 #define RAVEN_GPU_SCENE_HLSLI
 
+#include "Raven/Limits.hlsli"
+
 struct ObjectData
 {
 	float4 World[3];
@@ -10,7 +12,7 @@ struct ObjectData
 	float4 Tint;
 	uint Group;
 	uint Material;
-	// Bit 0: hidden; bit 2: casts no shadow; bit 3: only casts a shadow (V6b).
+	// RAVEN_OBJECT_* bits (Raven/Limits.hlsli).
 	uint Flags;
 	uint Padding;
 };
@@ -21,8 +23,7 @@ struct MaterialData
 	// Bindless elements; x is the base color.
 	uint4 Textures;
 	uint4 Samplers;
-	// Bit 0: lit.
-	// Bit 0: lit. Bit 1: cut out below AlphaCutoff.
+	// RAVEN_MATERIAL_* bits (Raven/Limits.hlsli): lit, and cut out below AlphaCutoff.
 	uint Flags;
 	uint ValueOffset;
 	uint ValueCount;

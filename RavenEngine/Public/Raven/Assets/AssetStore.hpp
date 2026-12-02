@@ -18,8 +18,8 @@ namespace Raven
 	class VulkanContext;
 	class VulkanTexture;
 	struct SkyImage;
-	class AudioPlayer;
 	struct ManagedAsset;
+	struct PcmClip;
 	struct SoundEvent;
 	struct MaterialDefinition;
 	struct MaterialShader;
@@ -44,6 +44,9 @@ namespace Raven
 		RAVEN_API const MaterialDefinition* GetMaterial() const noexcept;
 		// A sky asset's decoded image, shared with the renderer that lights with it; null for other kinds.
 		RAVEN_API std::shared_ptr<const SkyImage> GetSky() const noexcept;
+		// An audio clip asset's decoded samples, shared with the voices that play it; null for other kinds and
+		// before it loads.
+		RAVEN_API std::shared_ptr<const PcmClip> GetClip() const noexcept;
 		// A material shader asset's compiled program and parameters; null for other kinds.
 		RAVEN_API const MaterialShader* GetMaterialShader() const noexcept;
 		// Changes with every reload committed to the asset, and when a background load arrives; holders
@@ -52,7 +55,6 @@ namespace Raven
 
 	private:
 		friend class AssetStore;
-		friend class AudioPlayer;
 		explicit AssetLease(std::shared_ptr<ManagedAsset> asset) : m_Asset(std::move(asset)) {}
 		std::shared_ptr<ManagedAsset> m_Asset;
 	};

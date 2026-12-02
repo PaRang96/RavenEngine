@@ -40,7 +40,7 @@ namespace Arena
 		run.Timer = 2.5f;
 		run.End = end;
 		run.Unrecorded = true;
-		if (const auto* rules = context.World.Single<ArenaRulesComponent>())
+		if (const auto* rules = context.World.Single<const ArenaRulesComponent>())
 			context.Services.PlaySound(rules->CaughtSound);
 		const auto* how = end == RunEnd::FellOut ? "Fell out of the arena" : "Caught by a drone";
 		Log(LogLevel::Info, IsNewBest(run) ? std::format("{}: score {}, a new best", how, run.Score) :
@@ -51,7 +51,7 @@ namespace Arena
 	{
 		const auto& scene = context.World;
 		auto* run = scene.Single<ArenaRunComponent>();
-		const auto* rules = scene.Single<ArenaRulesComponent>();
+		const auto* rules = scene.Single<const ArenaRulesComponent>();
 		const auto craft = FindCraft(scene);
 		if (!run || !rules || !craft)
 			return;

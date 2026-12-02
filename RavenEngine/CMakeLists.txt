@@ -45,7 +45,8 @@ raven_add_vorbis(RavenCore)
 include("${PROJECT_SOURCE_DIR}/cmake/RavenText.cmake")
 raven_add_text(RavenCore)
 
-target_include_directories(RavenEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Generated")
+# The host reaches host-only engine headers (the log session) from Private; games see only Public.
+target_include_directories(RavenEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/Generated" "${CMAKE_CURRENT_SOURCE_DIR}/Private")
 target_link_libraries(RavenEngine PRIVATE RavenCore)
 target_link_libraries(RavenSceneTool PRIVATE RavenCore)
 target_include_directories(RavenSceneTool PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Private")

@@ -5,6 +5,7 @@
 #include "Raven/Renderer/LightUnits.hpp"
 #include "Renderer/Visibility.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -51,14 +52,6 @@ namespace Raven
 			return result;
 		}
 
-		template<typename Handle>
-		void CheckCreation(VkResult result, Handle& handle, const char* operation)
-		{
-			// Failed creation does not guarantee a usable output handle.
-			if (result != VK_SUCCESS)
-				handle = VK_NULL_HANDLE;
-			CheckVulkanResult(result, operation);
-		}
 
 		// Depth-only formats keep a stencil contract out of the scene pass. The first one the device can
 		// attach; D32 keeps reverse-Z precise (T5).
@@ -523,6 +516,10 @@ namespace Raven
 			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_SceneColor, RenderImageRead::Fragment } },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordOutput(context); } });
 		graph.Compile();
+		// The frame trace has a column for each pass, up to MaxTimedPasses.
+		if (graph.GetPassNames().size() > MaxTimedPasses)
+			throw std::logic_error("The frame's render graph has " + std::to_string(graph.GetPassNames().size()) +
+				" passes; the frame trace times at most " + std::to_string(MaxTimedPasses));
 	}
 
 	void VulkanFrameRenderer::RecordToneMap(const VulkanRenderGraph::PassContext& context, VulkanRenderGraph::ImageId input,
@@ -536,7 +533,10 @@ namespace Raven
 		VulkanToneMapPipeline::Constants constants;
 		constants.Input = m_Graph->GetBindlessElement(input, context.Slot);
 		constants.EncodeSrgb = encodeSrgb ? 1u : 0u;
-		constants.Curve = look.ToneMapper;
+		static_assert(static_cast<std::uint32_t>(ECS::CameraToneMapper::AgX) == RAVEN_TONE_MAPPER_AGX &&
+			static_cast<std::uint32_t>(ECS::CameraToneMapper::Neutral) == RAVEN_TONE_MAPPER_NEUTRAL &&
+			static_cast<std::uint32_t>(ECS::CameraToneMapper::Aces) == RAVEN_TONE_MAPPER_ACES);
+		constants.Curve = static_cast<std::uint32_t>(look.ToneMapper);
 		constants.Table = look.GradingTable;
 		constants.Balance = { white.X / chosen.X, white.Y / chosen.Y, white.Z / chosen.Z, look.Contrast };
 		constants.Saturation = look.Saturation;
@@ -996,11 +996,11 @@ namespace Raven
 			{
 				metrics->GpuFrame = frame.TimestampFrame;
 				metrics->Gpu = 0;
+				// BuildGraph checked that every pass has a column.
 				for (std::size_t pass = 0; pass < m_PassTimes.size(); ++pass)
 				{
 					metrics->Gpu += m_PassTimes[pass];
-					if (pass < metrics->GpuPasses.size())
-						metrics->GpuPasses[pass] = m_PassTimes[pass];
+					metrics->GpuPasses[pass] = m_PassTimes[pass];
 				}
 				metrics->GpuCull = m_PassTimes.empty() ? 0.0 : m_PassTimes.front();
 			}

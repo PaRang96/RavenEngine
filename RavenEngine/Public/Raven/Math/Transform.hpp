@@ -3,6 +3,7 @@
 #include <cmath>
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 
@@ -50,12 +51,25 @@ namespace Raven
 			left.X * right.Y - left.Y * right.X };
 	}
 
-	inline Vec3 Normalize(Vec3 value)
+	// The shortest direction Normalize and TryNormalize accept, squared: below it, rounding dominates the result.
+	inline constexpr float MinNormalizeLengthSquared = 1.0e-12f;
+
+	// The direction of value, or nothing for a zero, too short or non-finite vector. Engine code reading scene data
+	// uses this, never the throwing Normalize (docs/CodingRules.md, rule 12).
+	inline std::optional<Vec3> TryNormalize(Vec3 value) noexcept
 	{
 		const float squaredLength = Dot(value, value);
-		if (!std::isfinite(squaredLength) || squaredLength <= 1.0e-12f)
-			throw std::invalid_argument("Cannot normalize a zero or non-finite direction");
+		if (!std::isfinite(squaredLength) || squaredLength <= MinNormalizeLengthSquared)
+			return std::nullopt;
 		return value * (1.0f / std::sqrt(squaredLength));
+	}
+
+	inline Vec3 Normalize(Vec3 value)
+	{
+		const auto direction = TryNormalize(value);
+		if (!direction)
+			throw std::invalid_argument("Cannot normalize a zero or non-finite direction");
+		return *direction;
 	}
 
 	// Column-major storage and column vectors: clip = projection * view * model * local.

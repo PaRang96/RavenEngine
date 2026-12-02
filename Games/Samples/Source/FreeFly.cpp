@@ -43,8 +43,8 @@ namespace Samples
 			const Vec3 right{ view(0, 0), view(0, 1), view(0, 2) };
 			const Vec3 forward{ -view(2, 0), -view(2, 1), -view(2, 2) };
 			const Vec3 direction = right * movement.X + forward * movement.Y + Vec3{ 0.0f, 0.0f, movement.Z };
-			if (Dot(direction, direction) > 1.0e-12f)
-				transform.Position = transform.Position + Normalize(direction) * (FreeFlySpeed * delta);
+			if (const auto heading = TryNormalize(direction))
+				transform.Position = transform.Position + *heading * (FreeFlySpeed * delta);
 		}
 		if (turn || move)
 			scene.Write(entity, transform);

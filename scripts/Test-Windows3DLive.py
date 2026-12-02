@@ -35,7 +35,9 @@ USER.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes
                              ctypes.c_int, ctypes.c_int, wintypes.UINT]
 USER.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-DIAGNOSTIC = rb"\[ERROR\]|VUID-|SYNC-HAZARD|Validation (?:Error|Warning)|Cannot play audio"
+# Current validation layers leave the message ID out of the text, so every line the engine's debug messenger
+# logs counts, not only those naming a VUID or SYNC-HAZARD.
+DIAGNOSTIC = rb"\[ERROR\]|VUID-|SYNC-HAZARD|Validation (?:Error|Warning)|VulkanDebugMessenger\.cpp|Cannot play audio"
 
 
 def check(condition, message):
@@ -127,7 +129,8 @@ class Sample:
         for _ in range(limit):
             loads = self.count(b"Loaded level '") + 1
             self.tap(0x73, 0x3E)
-            self.marker(b"Loaded level '", loads)
+            # The glTF test scenes load for well over the default wait in Debug under synchronization validation.
+            self.marker(b"Loaded level '", loads, timeout=60)
             if self.count(marker) >= expected:
                 return
         raise RuntimeError(f"F4 did not reach {name} within {limit} levels. See {self.log}")
@@ -187,15 +190,20 @@ class Sample:
 
 
 @contextlib.contextmanager
-def run_sample(executable, directory, args=(), capture=False):
+def run_sample(executable, directory, args=(), capture=False, validate=False):
     directory.mkdir()
     env = os.environ.copy()
-    for name in ("VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_SCREENSHOT_FRAMES", "VK_SCREENSHOT_DIR"):
+    for name in ("VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_KHRONOS_VALIDATION_VALIDATE_SYNC",
+                 "VK_SCREENSHOT_FRAMES", "VK_SCREENSHOT_DIR"):
         env.pop(name, None)
     env["RAVEN_FRAME_TRACE"] = str(directory / "frames.csv")
+    # Capture runs are validated too, synchronization included; validate alone takes no screenshots.
+    if capture or validate:
+        env["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+        # The layer's current setting name; the layer's start-up report lists Synchronization with it on.
+        env["VK_KHRONOS_VALIDATION_VALIDATE_SYNC"] = "true"
     if capture:
         env["VK_INSTANCE_LAYERS"] = "VK_LAYER_LUNARG_screenshot;VK_LAYER_KHRONOS_validation"
-        env["VK_LAYER_VALIDATE_SYNC"] = "1"
         env["VK_SCREENSHOT_FRAMES"] = "0-16000-20"
         env["VK_SCREENSHOT_DIR"] = str(directory / "frames")
         (directory / "frames").mkdir()
@@ -538,6 +546,19 @@ def idle(executable, directory, args):
             "frame_ms": summary(intervals(frames, start, end))}
 
 
+# Hall: automatic exposure, local lights and their shadows (docs/VisualQualityDesign.md, V6).
+HALL = "3c98e81c-66cb-472d-96a2-cf97d1bf1e36"
+
+
+def validated_graph(executable, directory, anti_aliasing):
+    # The graphs players see, under synchronization validation: the main live run has no anti-aliasing, so its
+    # screenshots can match exactly (CQ2-BLD-13). run_sample fails on any SYNC-HAZARD or VUID line.
+    with run_sample(executable, directory, ["--scene", HALL, "--anti-aliasing", anti_aliasing], validate=True) as app:
+        app.marker(b"Loaded level 'Hall.ravenscene'", timeout=60)
+        # Long enough for automatic exposure to measure and adapt over many frames.
+        time.sleep(3)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("preset", choices=("x64-debug", "x64-release"))
@@ -561,6 +582,9 @@ def main():
     executable = runtime / "RavenEngine.exe"
     results = {"reloads": live(executable, source, report / "live")}
     print("Default launch and live reload checks passed.", flush=True)
+    for anti_aliasing in ("taa", "smaa"):
+        validated_graph(executable, report / f"validated-{anti_aliasing}", anti_aliasing)
+    print("Validated TAA and SMAA graphs passed.", flush=True)
     if preset == "x64-release":
         results["reloads_without_layers"] = live(executable, source, report / "live-no-layers", capture=False)
         results["idle_samples"] = []

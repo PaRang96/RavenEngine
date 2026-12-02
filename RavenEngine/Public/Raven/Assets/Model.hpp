@@ -40,7 +40,7 @@ namespace Raven
 		std::vector<ModelNode> Nodes;
 	};
 
-	// The model file at `source` (an FBX beside its sidecar), with each part's ID from the sidecar. A file
+	// The model file at `source` (an FBX or glTF beside its sidecar), with each part's ID from the sidecar. A file
 	// with one mesh is one node holding the file's own ID. Throws when the file has a part its sidecar does
 	// not list yet: the development content scan, or RavenSceneTool import-model, adds it.
 	RAVEN_API ModelDescription ReadModel(const std::filesystem::path& source);

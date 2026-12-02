@@ -82,12 +82,10 @@ namespace Raven::Physics
 				return false;
 		const Vec3 x = axes[0] * (1.0f / lengths[0]);
 		// Not Normalize, which throws: a throw in this noexcept function would end the process.
-		// The limit is Normalize's own.
-		const Vec3 orthogonal = axes[1] - x * Dot(x, axes[1]);
-		const float orthogonalSquared = Dot(orthogonal, orthogonal);
-		if (!std::isfinite(orthogonalSquared) || orthogonalSquared <= 1.0e-12f)
+		const auto orthogonal = TryNormalize(axes[1] - x * Dot(x, axes[1]));
+		if (!orthogonal)
 			return false;
-		const Vec3 y = orthogonal * (1.0f / std::sqrt(orthogonalSquared));
+		const Vec3 y = *orthogonal;
 		const Vec3 z = Cross(x, y);
 		result.Position = { world(0, 3), world(1, 3), world(2, 3) };
 		result.Scale = { lengths[0], lengths[1], Dot(z, axes[2]) < 0.0f ? -lengths[2] : lengths[2] };

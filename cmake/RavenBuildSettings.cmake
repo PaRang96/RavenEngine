@@ -35,6 +35,11 @@ if(APPLE)
     endif()
 endif()
 
+# The repository has no C++20 modules. CMake 3.28's policy CMP0155, which the 3.28 floor turns on, would otherwise
+# scan every C++23 source for module dependencies: an extra preprocess per edited file (about 0.6-0.7 s of every host
+# edit build, CQ2-BLD-01). Turn it back on per target if modules are adopted.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 foreach(raven_language IN ITEMS CXX OBJCXX)
     set(CMAKE_${raven_language}_STANDARD 23)
     set(CMAKE_${raven_language}_STANDARD_REQUIRED ON)

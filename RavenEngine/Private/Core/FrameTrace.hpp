@@ -17,6 +17,10 @@ namespace Raven
 		return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
 	}
 
+	// Render-graph passes the frame trace has a column for: headroom for V7 and V8's passes, at 256 bytes per
+	// sample. The frame renderer rejects a graph with more (docs/CodingRules.md, rule 11).
+	inline constexpr std::size_t MaxTimedPasses = 32;
+
 	struct FrameMetrics
 	{
 		std::int64_t Start = 0;
@@ -35,7 +39,7 @@ namespace Raven
 		double GpuCull = 0;
 		// GPU time of each render-graph pass in order, from the same frame as Gpu (docs/VisualQualityDesign.md,
 		// T2); the renderer logs the pass names once. Gpu is their sum.
-		std::array<double, 12> GpuPasses{};
+		std::array<double, MaxTimedPasses> GpuPasses{};
 		std::size_t VisibleMeshes = 0;
 		std::size_t DrawCalls = 0;
 		std::uint64_t GameGeneration = 0;

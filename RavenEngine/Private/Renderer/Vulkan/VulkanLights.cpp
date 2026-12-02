@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanLights.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Raven/Renderer/CameraView.hpp"
 #include "Renderer/Vulkan/LitShaderInterfaces.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
@@ -19,11 +20,17 @@ namespace Raven
 	namespace
 	{
 		constexpr float Pi = 3.14159265f;
+		// The shaders' shape numbers are the component's.
+		static_assert(static_cast<std::uint32_t>(ECS::LocalLightShape::Point) == RAVEN_LIGHT_POINT &&
+			static_cast<std::uint32_t>(ECS::LocalLightShape::Sphere) == RAVEN_LIGHT_SPHERE &&
+			static_cast<std::uint32_t>(ECS::LocalLightShape::Spot) == RAVEN_LIGHT_SPOT &&
+			static_cast<std::uint32_t>(ECS::LocalLightShape::Rect) == RAVEN_LIGHT_RECT);
 		// LightClusters.comp.hlsl's group size.
 		constexpr std::uint32_t ClusterGroup = 64;
 		// A shadow view reaches a little past what it must cover, so the shading filter's texels near a tile's edge
 		// stay inside the tile.
-		constexpr float ShadowTileMargin = (LocalShadowTile * 0.5f) / (LocalShadowTile * 0.5f - 4.0f);
+		constexpr float ShadowTileMargin = (LocalShadowTile * 0.5f) / (LocalShadowTile * 0.5f - RAVEN_LOCAL_SHADOW_TILE_MARGIN);
+		static_assert(RAVEN_LOCAL_SHADOW_TILE_MARGIN >= RAVEN_SHADOW_FILTER_REACH);
 		// The nearest a shadow view starts, in metres; nearer casters are kept by depth clamping where it exists.
 		constexpr float ShadowNear = 0.05f;
 		// Half the field of view a rect light's shadow covers along its forward axis.
@@ -31,21 +38,6 @@ namespace Raven
 		// The widest half-angle a spot's shadow can cover.
 		constexpr float MaxSpotShadowHalfAngle = 1.3963f;
 
-		void Barrier(const VulkanDeviceCommands& vk, VkCommandBuffer commands, VkPipelineStageFlags2KHR sourceStages,
-			VkAccessFlags2KHR sourceAccess, VkPipelineStageFlags2KHR destinationStages, VkAccessFlags2KHR destinationAccess)
-		{
-			VkMemoryBarrier2KHR barrier{};
-			barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR;
-			barrier.srcStageMask = sourceStages;
-			barrier.srcAccessMask = sourceAccess;
-			barrier.dstStageMask = destinationStages;
-			barrier.dstAccessMask = destinationAccess;
-			VkDependencyInfoKHR dependency{};
-			dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
-			dependency.memoryBarrierCount = 1;
-			dependency.pMemoryBarriers = &barrier;
-			vk.PipelineBarrier2(commands, &dependency);
-		}
 	}
 
 	struct VulkanLights::Pipeline
@@ -126,18 +118,9 @@ namespace Raven
 
 	std::shared_ptr<const VulkanLights::Pipeline> VulkanLights::CreatePipeline(std::span<const std::uint32_t> words) const
 	{
-		const VulkanShaderModule module(m_DeviceOwner, words);
-		VkComputePipelineCreateInfo info{};
-		info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-		info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-		info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-		info.stage.module = module.Get();
-		info.stage.pName = "CSMain";
-		info.layout = m_Layout;
 		auto pipeline = std::make_shared<Pipeline>();
 		pipeline->Device = m_Device;
-		CheckVulkanResult(vkCreateComputePipelines(m_Device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline->Handle),
-			"vkCreateComputePipelines (light clusters)");
+		pipeline->Handle = CreateComputePipeline(m_DeviceOwner, m_Layout, words, "vkCreateComputePipelines (light clusters)");
 		return pipeline;
 	}
 
@@ -202,11 +185,11 @@ namespace Raven
 			record.PositionRange = { light.Position.X, light.Position.Y, light.Position.Z, light.Range };
 			// Point, sphere and spot: intensity in candela, as if the light shone everywhere, so a spot's cone does not
 			// change its brightness. Rect: the luminance in cd/m² of a panel shining from one side.
-			const bool rect = light.Shape == 3;
+			const bool rect = light.Shape == ECS::LocalLightShape::Rect;
 			const float strength = rect ? light.Lumens / (Pi * std::max(light.Width * light.Height, 1.0e-6f)) :
 				light.Lumens / (4.0f * Pi);
 			record.Color = { light.Color.X * strength, light.Color.Y * strength, light.Color.Z * strength,
-				std::bit_cast<float>(light.Shape) };
+				std::bit_cast<float>(static_cast<std::uint32_t>(light.Shape)) };
 			record.Forward = { light.Forward.X, light.Forward.Y, light.Forward.Z, rect ? light.Width * 0.5f : light.Radius };
 			record.Right = { light.Right.X, light.Right.Y, light.Right.Z, light.Height * 0.5f };
 			const float outer = std::cos(light.OuterAngle);
@@ -233,12 +216,12 @@ namespace Raven
 		{
 			const auto written = m_Casters[caster].second;
 			const auto& light = lights[m_Order[written].second];
-			const bool cube = light.Shape == 0 || light.Shape == 1;
+			const bool cube = light.Shape == ECS::LocalLightShape::Point || light.Shape == ECS::LocalLightShape::Sphere;
 			const std::uint32_t tiles = cube ? 6 : 1;
 			if (tile + tiles > MaxShadowTiles)
 				break;
 			// A sphere's own ball casts no shadow: its view starts at its surface.
-			const float nearPlane = std::min(light.Shape == 1 ? std::max(light.Radius, ShadowNear) : ShadowNear,
+			const float nearPlane = std::min(light.Shape == ECS::LocalLightShape::Sphere ? std::max(light.Radius, ShadowNear) : ShadowNear,
 				light.Range * 0.5f);
 			auto& shadow = shadows[shadowCount++];
 			shadow.FirstTile = tile;
@@ -267,7 +250,7 @@ namespace Raven
 			else
 			{
 				// A spot covers its cone; a rect, which lights its whole front, a wide cone along its forward axis.
-				const float half = light.Shape == 3 ? RectShadowHalfAngle :
+				const float half = light.Shape == ECS::LocalLightShape::Rect ? RectShadowHalfAngle :
 					std::clamp(light.OuterAngle, 0.01f, MaxSpotShadowHalfAngle);
 				tangent = std::tan(half) * ShadowTileMargin;
 				const Mat4 matrix = PerspectiveVulkanRH(2.0f * std::atan(tangent), 1.0f, nearPlane, light.Range) *
@@ -295,13 +278,13 @@ namespace Raven
 		const auto& vk = m_DeviceOwner.GetCommands();
 		// The index counter starts at zero; earlier frames' shading has finished reading the slot's lists.
 		vkCmdFillBuffer(commands, m_Ranges.at(slot)->Get(), ClusterCount * 2 * sizeof(std::uint32_t), sizeof(std::uint32_t), 0u);
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipeline->Handle);
 		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Layout, 0, 1, &frameSet, 0, nullptr);
 		vkCmdDispatch(commands, (ClusterCount + ClusterGroup - 1) / ClusterGroup, 1, 1);
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR);
 	}
 }

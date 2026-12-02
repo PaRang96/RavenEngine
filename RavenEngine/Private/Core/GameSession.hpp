@@ -124,6 +124,7 @@ namespace Raven
 		bool HasOption(std::string_view name) const noexcept override;
 		void SetTracePhase(double value) noexcept override { m_TracePhase = value; }
 		UserDataStore& GetUserData() override;
+		UserDataStore* FindUserData() noexcept override;
 		void SetSimulationPaused(bool paused) noexcept override;
 		void RequestScene(AssetRef<SceneAsset> scene) noexcept override;
 		void RequestNextScene() noexcept override;
@@ -147,6 +148,9 @@ namespace Raven
 		std::string m_LightingProblem;
 		// This frame's local lights, gathered from the scene (docs/VisualQualityDesign.md, V6).
 		std::vector<LocalLight> m_LocalLights;
+		// Lights skipped for a bad value or transform, each logged once.
+		std::vector<ECS::Entity> m_SkippedLights;
+		void SkipLight(ECS::Entity entity, const char* reason);
 		bool m_Playing = true;
 		double m_TracePhase = 0.0;
 		UserDataStore* m_UserData = nullptr;

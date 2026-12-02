@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Visibility.hpp"
 #include "Renderer/Vulkan/VulkanColorPipeline.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
@@ -47,49 +48,8 @@ namespace Raven
 		constexpr VkPipelineStageFlags2KHR GeometryStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
 			VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT_KHR;
 
-		void CheckSceneResult(VkResult result, const char* operation)
-		{
-			CheckVulkanResult(result, operation);
-		}
 
-		void Barrier(const VulkanDeviceCommands& vk, VkCommandBuffer commands,
-			VkPipelineStageFlags2KHR sourceStages, VkAccessFlags2KHR sourceAccess,
-			VkPipelineStageFlags2KHR destinationStages, VkAccessFlags2KHR destinationAccess)
-		{
-			VkMemoryBarrier2KHR barrier{};
-			barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR;
-			barrier.srcStageMask = sourceStages;
-			barrier.srcAccessMask = sourceAccess;
-			barrier.dstStageMask = destinationStages;
-			barrier.dstAccessMask = destinationAccess;
-			VkDependencyInfoKHR dependency{};
-			dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
-			dependency.memoryBarrierCount = 1;
-			dependency.pMemoryBarriers = &barrier;
-			vk.PipelineBarrier2(commands, &dependency);
-		}
 
-		VkPipeline CreateCompute(VkDevice device, const VulkanDevice& owner, VkPipelineLayout layout,
-			std::span<const std::uint32_t> words, const char* name)
-		{
-			const VulkanShaderModule module(owner, words);
-			VkComputePipelineCreateInfo info{};
-			info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-			info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-			info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-			info.stage.module = module.Get();
-			info.stage.pName = "CSMain";
-			info.layout = layout;
-			VkPipeline pipeline = VK_NULL_HANDLE;
-			const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-			if (result != VK_SUCCESS)
-			{
-				if (pipeline != VK_NULL_HANDLE)
-					vkDestroyPipeline(device, pipeline, nullptr);
-				CheckSceneResult(result, name);
-			}
-			return pipeline;
-		}
 
 		template<typename T>
 		std::span<const std::byte> Bytes(const std::vector<T>& values, std::size_t first = 0)
@@ -124,7 +84,7 @@ namespace Raven
 			layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 			layoutInfo.bindingCount = Count;
 			layoutInfo.pBindings = bindings.data();
-			CheckSceneResult(vkCreateDescriptorSetLayout(m_Device, &layoutInfo, nullptr, &m_Layout),
+			CheckVulkanResult(vkCreateDescriptorSetLayout(m_Device, &layoutInfo, nullptr, &m_Layout),
 				"vkCreateDescriptorSetLayout (GPU scene)");
 
 			const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants) };
@@ -134,7 +94,7 @@ namespace Raven
 			pipelineLayout.pSetLayouts = &m_Layout;
 			pipelineLayout.pushConstantRangeCount = 1;
 			pipelineLayout.pPushConstantRanges = &constants;
-			CheckSceneResult(vkCreatePipelineLayout(m_Device, &pipelineLayout, nullptr, &m_PipelineLayout),
+			CheckVulkanResult(vkCreatePipelineLayout(m_Device, &pipelineLayout, nullptr, &m_PipelineLayout),
 				"vkCreatePipelineLayout (GPU scene)");
 			m_Pipelines = CreatePipelines(scatterWords, cullWords);
 			ReserveViews(1);
@@ -158,7 +118,7 @@ namespace Raven
 			poolInfo.maxSets = FrameSlots;
 			poolInfo.poolSizeCount = 1;
 			poolInfo.pPoolSizes = &size;
-			CheckSceneResult(vkCreateDescriptorPool(m_Device, &poolInfo, nullptr, &view.Pool),
+			CheckVulkanResult(vkCreateDescriptorPool(m_Device, &poolInfo, nullptr, &view.Pool),
 				"vkCreateDescriptorPool (GPU scene view)");
 			std::array<VkDescriptorSetLayout, FrameSlots> layouts{};
 			layouts.fill(m_Layout);
@@ -171,7 +131,7 @@ namespace Raven
 			if (result != VK_SUCCESS)
 			{
 				vkDestroyDescriptorPool(m_Device, view.Pool, nullptr);
-				CheckSceneResult(result, "vkAllocateDescriptorSets (GPU scene view)");
+				CheckVulkanResult(result, "vkAllocateDescriptorSets (GPU scene view)");
 			}
 			m_Views.push_back(std::move(view));
 		}
@@ -202,9 +162,9 @@ namespace Raven
 	{
 		auto pipelines = std::make_shared<ComputePipelines>();
 		pipelines->Device = m_Device;
-		pipelines->Scatter = CreateCompute(m_Device, m_DeviceOwner, m_PipelineLayout, scatterWords,
+		pipelines->Scatter = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, scatterWords,
 			"vkCreateComputePipelines (scatter)");
-		pipelines->Cull = CreateCompute(m_Device, m_DeviceOwner, m_PipelineLayout, cullWords,
+		pipelines->Cull = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, cullWords,
 			"vkCreateComputePipelines (cull)");
 		return pipelines;
 	}
@@ -617,7 +577,7 @@ namespace Raven
 		const auto& camera = m_Views[CameraView];
 		const auto& vk = m_DeviceOwner.GetCommands();
 		// Earlier frames on this queue may still read or write these buffers.
-		Barrier(vk, commands, GeometryStages | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, GeometryStages | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
 			VK_ACCESS_2_SHADER_WRITE_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR |
@@ -639,7 +599,7 @@ namespace Raven
 		{
 			// Last frame's records become the previous transforms before the upload overwrites them.
 			keepPrevious();
-			Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 				VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | GeometryStages,
 				VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 		}
@@ -695,7 +655,7 @@ namespace Raven
 			// Eight threads per record, one per 16 bytes.
 			vkCmdDispatch(commands, (static_cast<std::uint32_t>(m_DirtySlots.size()) * 8 + 63) / 64, 1, 1);
 		}
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
@@ -717,17 +677,17 @@ namespace Raven
 				vkCmdDispatch(commands, (m_ObjectCount + 63) / 64, 1, 1);
 			}
 		}
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			GeometryStages | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
 			VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_READ_BIT_KHR);
 		if (slot.PreviousAfterUpload && objectBytes != 0)
 		{
 			// Without last frame's records, this frame's are the previous transforms too.
-			Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 				VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR, VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
 				VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 			keepPrevious();
-			Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR, GeometryStages,
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR, GeometryStages,
 				VK_ACCESS_2_SHADER_READ_BIT_KHR);
 		}
 	}
@@ -788,7 +748,7 @@ namespace Raven
 		const auto& slot = m_Slots.at(slotIndex);
 		const VkBufferCopy region{ 0, 0, VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand) };
 		vkCmdCopyBuffer(commands, m_Views[CameraView].Commands.Buffer->Get(), slot.Readback->Get(), 1, &region);
-		Barrier(m_DeviceOwner.GetCommands(), commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(m_DeviceOwner.GetCommands(), commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_HOST_BIT_KHR, VK_ACCESS_2_HOST_READ_BIT_KHR);
 	}
 

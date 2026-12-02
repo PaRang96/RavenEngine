@@ -78,11 +78,13 @@ namespace Raven
 				return static_cast<T*>(TryGetComponent(entity, info));
 			}
 		}
-		// The first scene-owned component of type T, or null; use for single-instance state.
-		template<ECS::ComponentType T>
+		// The first scene-owned component of type T, or null; use for single-instance state. Single<const T> reads
+		// without marking it changed, as TryGet<const T> does.
+		template<ECS::ViewComponent T>
 		T* Single() const
 		{
-			static_assert(!ECS::HostOwned<T>, "This component is written only by the host");
+			static_assert(std::is_const_v<T> || !ECS::HostOwned<std::remove_const_t<T>>,
+				"Read host-owned components with Single<const T>");
 			T* result = nullptr;
 			View<T>().Each([&result](ECS::Entity, T& value)
 			{

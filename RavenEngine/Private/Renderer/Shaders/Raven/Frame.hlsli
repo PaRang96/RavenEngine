@@ -4,6 +4,8 @@
 #ifndef RAVEN_FRAME_HLSLI
 #define RAVEN_FRAME_HLSLI
 
+#include "Limits.hlsli"
+
 struct FrameData
 {
 	float4 ViewProjection[4];
@@ -77,13 +79,5 @@ struct RavenLightData
 	float4 Cone;
 };
 
-#define RAVEN_CLUSTER_TILES_X 16
-#define RAVEN_CLUSTER_TILES_Y 9
-#define RAVEN_CLUSTER_SLICES 24
-#define RAVEN_CLUSTER_MAX_LIGHTS 64
-// Texels along each side of a local light's shadow tile (V6b).
-#define RAVEN_LOCAL_SHADOW_TILE 512.0
-// Frame view indices from here on draw a local light's shadow tile: the index less this one (V6b).
-#define RAVEN_FIRST_LOCAL_SHADOW_VIEW 5u
 
 #endif

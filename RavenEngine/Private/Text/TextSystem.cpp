@@ -1,7 +1,7 @@
 #include "Text/TextSystem.hpp"
 
 #include "Core/JobSystem.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Renderer/TextureDesc.hpp"

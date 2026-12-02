@@ -2,7 +2,7 @@
 
 #include "Assets/AssetKinds.hpp"
 #include "Assets/ContentIndex.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 #include "Raven/Scene/SceneProject.hpp"

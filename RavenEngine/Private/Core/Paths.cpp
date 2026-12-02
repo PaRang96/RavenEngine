@@ -1,7 +1,7 @@
 #include "Raven/Core/Paths.hpp"
 
 #include "Core/Paths.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Platform/PlatformPaths.hpp"
 
 #include <mutex>

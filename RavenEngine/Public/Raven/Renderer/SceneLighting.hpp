@@ -1,6 +1,9 @@
 #pragma once
 
+#include "Raven/Components/CameraComponent.hpp"
+#include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Math/Transform.hpp"
+#include "Raven/Renderer/LightUnits.hpp"
 #include "Raven/Renderer/SkyImage.hpp"
 
 #include <cmath>
@@ -21,8 +24,7 @@ namespace Raven
 		float MinEv100 = -4.0f;
 		float MaxEv100 = 18.0f;
 		float AdaptationSeconds = 1.0f;
-		// 0 AgX, 1 Neutral, 2 ACES (CameraToneMapper).
-		std::uint32_t ToneMapper = 0;
+		ECS::CameraToneMapper ToneMapper = ECS::CameraToneMapper::AgX;
 		float Contrast = 1.0f;
 		float Saturation = 1.0f;
 		float WhiteBalance = 6500.0f;
@@ -34,8 +36,7 @@ namespace Raven
 	// world space.
 	struct LocalLight
 	{
-		// LocalLightShape: 0 point, 1 sphere, 2 spot, 3 rect.
-		std::uint32_t Shape = 0;
+		ECS::LocalLightShape Shape = ECS::LocalLightShape::Point;
 		Vec3 Position;
 		// Where a spot or rect light faces, and a rect's width axis; unit vectors.
 		Vec3 Forward{ 0.0f, 1.0f, 0.0f };
@@ -81,22 +82,23 @@ namespace Raven
 
 		void Validate() const
 		{
+			using namespace LightLimits;
+			const auto within = [](float value, float low, float high) { return std::isfinite(value) && value >= low && value <= high; };
 			for (const float value : { SunIlluminance, SkyLuminance })
-				if (!std::isfinite(value) || value < 0.0f || value > 1.0e7f)
+				if (!within(value, 0.0f, MaxIlluminance))
 					throw std::invalid_argument("Sun illuminance and sky luminance must be between 0 and 10,000,000");
 			for (const float value : { SunTemperature, SkyTemperature })
-				if (!std::isfinite(value) || value < 1000.0f || value > 40000.0f)
+				if (!within(value, MinKelvin, MaxKelvin))
 					throw std::invalid_argument("Light color temperatures must be between 1,000 and 40,000 K");
-			if (!std::isfinite(ExposureEv100) || ExposureEv100 < -16.0f || ExposureEv100 > 32.0f)
+			if (!within(ExposureEv100, MinEv100, MaxEv100))
 				throw std::invalid_argument("Exposure must be between EV100 -16 and 32");
-			if (!std::isfinite(Look.Compensation) || std::abs(Look.Compensation) > 16.0f || !std::isfinite(Look.MinEv100) ||
-				!std::isfinite(Look.MaxEv100) || Look.MinEv100 < -16.0f || Look.MaxEv100 > 32.0f || Look.MinEv100 > Look.MaxEv100 ||
-				!std::isfinite(Look.AdaptationSeconds) || Look.AdaptationSeconds < 0.0f || Look.AdaptationSeconds > 60.0f)
+			if (!within(Look.Compensation, -MaxCompensation, MaxCompensation) || !within(Look.MinEv100, MinEv100, MaxEv100) ||
+				!within(Look.MaxEv100, MinEv100, MaxEv100) || Look.MinEv100 > Look.MaxEv100 ||
+				!within(Look.AdaptationSeconds, 0.0f, MaxAdaptationSeconds))
 				throw std::invalid_argument("Automatic exposure needs compensation within 16 EV, limits between EV100 -16 and 32 "
 					"in order, and an adaptation of 0 to 60 seconds");
-			if (Look.ToneMapper > 2 || !std::isfinite(Look.Contrast) || Look.Contrast < 0.1f || Look.Contrast > 4.0f ||
-				!std::isfinite(Look.Saturation) || Look.Saturation < 0.0f || Look.Saturation > 4.0f ||
-				!std::isfinite(Look.WhiteBalance) || Look.WhiteBalance < 1000.0f || Look.WhiteBalance > 40000.0f)
+			if (Look.ToneMapper > ECS::CameraToneMapper::Aces || !within(Look.Contrast, MinContrast, MaxContrast) ||
+				!within(Look.Saturation, 0.0f, MaxSaturation) || !within(Look.WhiteBalance, MinKelvin, MaxKelvin))
 				throw std::invalid_argument("The camera's look needs a known tone mapper, contrast 0.1 to 4, saturation 0 to 4 "
 					"and white balance 1,000 to 40,000 K");
 			Normalize(Direction);

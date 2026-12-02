@@ -1,6 +1,6 @@
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 #include "Raven/Core/Files.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 
 #include <cstdint>
 #include <cstring>

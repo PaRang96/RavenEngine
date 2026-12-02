@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Assets/AssetRecord.hpp"
 #include "Raven/Assets/AssetRef.hpp"
 #include "Raven/ECS/Component.hpp"

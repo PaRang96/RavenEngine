@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Renderer/Vulkan/VulkanReadbackCompute.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <cstdint>
 #include <optional>
@@ -14,10 +15,10 @@ namespace Raven
 	class VulkanExposure
 	{
 	public:
-		static constexpr std::uint32_t BinCount = 128;
+		static constexpr std::uint32_t BinCount = RAVEN_EXPOSURE_BINS;
 		// The histogram's range of log2 luminance in cd/m² (ExposureHistogram.comp.hlsl).
-		static constexpr float MinLog = -10.0f;
-		static constexpr float LogRange = 30.0f;
+		static constexpr float MinLog = static_cast<float>(RAVEN_EXPOSURE_MIN_LOG);
+		static constexpr float LogRange = static_cast<float>(RAVEN_EXPOSURE_LOG_RANGE);
 
 		// ExposureHistogram.comp.hlsl's push constants.
 		struct Constants

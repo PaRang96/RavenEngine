@@ -64,12 +64,12 @@ namespace Samples
 		if (!attemptState)
 			return;
 		auto& attempt = *attemptState;
-		const bool hasPickups = scene.Count<PickupComponent>() != 0;
+		const bool hasPickups = scene.Single<const PickupComponent>() != nullptr;
 		if (!attempt.Announced)
 		{
 			if (hasPickups)
 				Log(LogLevel::Info, "Collection: left-click the gold pickups, then fly to the cyan exit. R restarts.");
-			else if (scene.Count<SwitchComponent>() != 0)
+			else if (scene.Single<const SwitchComponent>() != nullptr)
 				Log(LogLevel::Info, "Puzzle: left-click both orange switches, wait for the gate to open, then fly to the cyan goal. R restarts.");
 			attempt.Announced = true;
 		}

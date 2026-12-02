@@ -263,17 +263,32 @@ namespace Raven
 
 	UserDataStore& GameSession::GetUserData()
 	{
-		if (!m_UserData)
+		auto* store = FindUserData();
+		if (!store)
 			throw std::runtime_error("This host has no user data folder");
+		return *store;
+	}
+
+	UserDataStore* GameSession::FindUserData() noexcept
+	{
 #if defined(RAVEN_DEVELOPMENT)
 		// Per-player data must not feed the simulation, and a fixed step must not wait on files
 		// (review amendment, AA2-GP-05 step 4).
 		static bool reported = false;
-		if (m_InFixedStep && !std::exchange(reported, true))
-			Log(LogLevel::Warning, "A fixed-step system reads user data; read and write it in Control or Update, "
-				"and pass what the simulation needs through a component or a stream record");
+		if (m_UserData && m_InFixedStep && !std::exchange(reported, true))
+		{
+			try
+			{
+				Log(LogLevel::Warning, "A fixed-step system reads user data; read and write it in Control or Update, "
+					"and pass what the simulation needs through a component or a stream record");
+			}
+			catch (...)
+			{
+				// The report is advice; the data is still returned.
+			}
+		}
 #endif
-		return *m_UserData;
+		return m_UserData;
 	}
 
 	void GameSession::EndFixedStep() noexcept
@@ -517,6 +532,14 @@ namespace Raven
 		return { m_Overlay, m_Text->TakeUploads() };
 	}
 
+	void GameSession::SkipLight(ECS::Entity entity, const char* reason)
+	{
+		if (std::find(m_SkippedLights.begin(), m_SkippedLights.end(), entity) != m_SkippedLights.end())
+			return;
+		m_SkippedLights.push_back(entity);
+		Log(LogLevel::Warning, reason);
+	}
+
 	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
 		std::span<const DebugLineVertex> debugLines)
 	{
@@ -558,7 +581,7 @@ namespace Raven
 			look.MinEv100 = lens.AutoExposureMinEv100;
 			look.MaxEv100 = lens.AutoExposureMaxEv100;
 			look.AdaptationSeconds = lens.AdaptationSeconds;
-			look.ToneMapper = static_cast<std::uint32_t>(lens.ToneMapper);
+			look.ToneMapper = lens.ToneMapper;
 			look.Contrast = lens.Contrast;
 			look.Saturation = lens.Saturation;
 			look.WhiteBalance = lens.WhiteBalance;
@@ -585,25 +608,39 @@ namespace Raven
 		// light can have are left out.
 		m_LocalLights.clear();
 		access.View<const ECS::LocalLightComponent, const ECS::WorldTransformComponent>().Each(
-			[this](ECS::Entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
+			[this](ECS::Entity entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
 			{
 				const auto& world = transform.World;
+				using namespace LightLimits;
 				const auto valid = [](float number, float low, float high) { return std::isfinite(number) && number >= low && number <= high; };
-				if (!valid(value.Lumens, 0.0f, 1.0e9f) || !valid(value.Range, 0.01f, 1.0e5f) ||
-					!valid(value.Temperature, 1000.0f, 40000.0f) || static_cast<std::uint32_t>(value.Shape) > 3 ||
-					!valid(value.Radius, 0.0f, 100.0f) || !valid(value.InnerAngleRadians, 0.0f, 1.57f) ||
-					!valid(value.OuterAngleRadians, 0.001f, 1.57f) || !valid(value.Width, 0.001f, 1000.0f) ||
-					!valid(value.Height, 0.001f, 1000.0f))
+				if (!valid(value.Lumens, 0.0f, MaxLumens) || !valid(value.Range, MinRange, MaxRange) ||
+					!valid(value.Temperature, MinKelvin, MaxKelvin) || value.Shape > ECS::LocalLightShape::Rect ||
+					!valid(value.Radius, 0.0f, MaxRadius) || !valid(value.InnerAngleRadians, 0.0f, MaxConeHalfAngle) ||
+					!valid(value.OuterAngleRadians, MinOuterHalfAngle, MaxConeHalfAngle) ||
+					!valid(value.Width, MinPanelSize, MaxPanelSize) || !valid(value.Height, MinPanelSize, MaxPanelSize))
+				{
+					SkipLight(entity, "A local light has a value outside its range (docs/MeshMaterials.md); it is left out until "
+						"the value is fixed");
 					return;
+				}
 				LocalLight light;
-				light.Shape = static_cast<std::uint32_t>(value.Shape);
+				light.Shape = value.Shape;
 				light.Position = { world(0, 3), world(1, 3), world(2, 3) };
-				const Vec3 forward{ world(0, 1), world(1, 1), world(2, 1) };
-				const Vec3 right{ world(0, 0), world(1, 0), world(2, 0) };
-				if (Dot(forward, forward) < 1.0e-12f || Dot(right, right) < 1.0e-12f)
+				// A group scaled to zero or an overflowing nested scale gives a collapsed or non-finite transform
+				// (Scene keeps those for its readers to skip): that light alone is left out, with one log line
+				// (docs/CodingRules.md, rule 12).
+				const auto forward = TryNormalize({ world(0, 1), world(1, 1), world(2, 1) });
+				const auto right = forward ? TryNormalize(Vec3{ world(0, 0), world(1, 0), world(2, 0) } -
+					*forward * Dot(Vec3{ world(0, 0), world(1, 0), world(2, 0) }, *forward)) : std::nullopt;
+				if (!forward || !right || !std::isfinite(light.Position.X) || !std::isfinite(light.Position.Y) ||
+					!std::isfinite(light.Position.Z))
+				{
+					SkipLight(entity, "A local light has a collapsed or non-finite transform; it is left out until its "
+						"transform is fixed");
 					return;
-				light.Forward = Normalize(forward);
-				light.Right = Normalize(right - light.Forward * Dot(right, light.Forward));
+				}
+				light.Forward = *forward;
+				light.Right = *right;
 				light.Color = ColorFromTemperature(value.Temperature);
 				light.Lumens = value.Lumens;
 				light.Range = value.Range;

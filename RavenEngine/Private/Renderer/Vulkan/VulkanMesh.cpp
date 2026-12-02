@@ -1,6 +1,7 @@
 #include "Renderer/Vulkan/VulkanMesh.hpp"
 #include "Core/DataError.hpp"
 
+#include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Vulkan/VulkanUploadBatch.hpp"
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
@@ -21,11 +22,6 @@ namespace Raven
 		// Initial pool sizes cover the samples and the 4,000-mesh benchmark without growth.
 		constexpr std::uint32_t InitialVertices = 1u << 16;
 		constexpr std::uint32_t InitialIndices = 1u << 18;
-
-		void CheckMeshResult(VkResult result, const char* operation)
-		{
-			CheckVulkanResult(result, operation);
-		}
 
 		std::span<const ColorVertex> ValidateMesh(std::span<const ColorVertex> vertices,
 			std::span<const std::uint32_t> indices)
@@ -141,22 +137,6 @@ namespace Raven
 			return *first;
 		}
 
-		void Barrier(const VulkanDeviceCommands& vk, VkCommandBuffer commands,
-			VkPipelineStageFlags2KHR sourceStages, VkAccessFlags2KHR sourceAccess,
-			VkPipelineStageFlags2KHR destinationStages, VkAccessFlags2KHR destinationAccess)
-		{
-			VkMemoryBarrier2KHR barrier{};
-			barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR;
-			barrier.srcStageMask = sourceStages;
-			barrier.srcAccessMask = sourceAccess;
-			barrier.dstStageMask = destinationStages;
-			barrier.dstAccessMask = destinationAccess;
-			VkDependencyInfoKHR dependency{};
-			dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
-			dependency.memoryBarrierCount = 1;
-			dependency.pMemoryBarriers = &barrier;
-			vk.PipelineBarrier2(commands, &dependency);
-		}
 	}
 
 	VulkanMeshPool::VulkanMeshPool(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice)
@@ -203,7 +183,7 @@ namespace Raven
 		constexpr VkPipelineStageFlags2KHR geometryInput =
 			VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT_KHR;
 		// Earlier uploads and frames may still write or read the pools, including freed ranges.
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | geometryInput, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | geometryInput, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 		const auto copyOutgrown = [commands](const std::shared_ptr<const VulkanBuffer>& outgrown,
 			const Pool& pool, std::uint32_t capacity)
@@ -217,7 +197,7 @@ namespace Raven
 		copyOutgrown(outgrownIndices, indexPool, outgrownIndexCapacity);
 		// A grown pool's copied free space may overlap the new ranges.
 		if (outgrownVertices || outgrownIndices)
-			Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 				VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 		const VkBufferCopy vertexCopy{ 0, vertexPool.ElementSize * firstVertex, vertexBytes.size() };
 		vkCmdCopyBuffer(commands, staging->Get(), vertexPool.Buffer->Get(), 1, &vertexCopy);
@@ -225,7 +205,7 @@ namespace Raven
 		vkCmdCopyBuffer(commands, staging->Get(), indexPool.Buffer->Get(), 1, &indexCopy);
 		// Later uploads in the same batch may reuse or grow the pools; the batch's closing barrier makes
 		// the copies visible to vertex input.
-		Barrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 
 		// Committed: nothing below throws.

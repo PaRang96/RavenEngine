@@ -3,6 +3,7 @@
 #include "Raven/Math/Transform.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <cstddef>
 #include <cstdint>
@@ -68,16 +69,16 @@ namespace Raven
 
 	// The local light grid (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into it,
 	// and the most lights one cluster lists.
-	inline constexpr std::uint32_t ClusterTilesX = 16;
-	inline constexpr std::uint32_t ClusterTilesY = 9;
-	inline constexpr std::uint32_t ClusterSlices = 24;
+	inline constexpr std::uint32_t ClusterTilesX = RAVEN_CLUSTER_TILES_X;
+	inline constexpr std::uint32_t ClusterTilesY = RAVEN_CLUSTER_TILES_Y;
+	inline constexpr std::uint32_t ClusterSlices = RAVEN_CLUSTER_SLICES;
 	inline constexpr std::uint32_t ClusterCount = ClusterTilesX * ClusterTilesY * ClusterSlices;
-	inline constexpr std::uint32_t ClusterMaxLights = 64;
+	inline constexpr std::uint32_t ClusterMaxLights = RAVEN_CLUSTER_MAX_LIGHTS;
 	inline constexpr std::uint32_t MaxLocalLights = 1024;
 	// Local lights' shadows (V6b): the nearest shadow-casting lights in view, each a tile of the atlas per view it
 	// needs (six for point and sphere lights, one for spot and rect), so eight point lights fill the atlas's 8 x 6.
 	inline constexpr std::uint32_t MaxShadowedLights = 8;
-	inline constexpr std::uint32_t LocalShadowTile = 512;
+	inline constexpr std::uint32_t LocalShadowTile = RAVEN_LOCAL_SHADOW_TILE;
 	inline constexpr std::uint32_t LocalShadowTilesPerRow = 8;
 	inline constexpr std::uint32_t LocalShadowTileRows = 6;
 	inline constexpr std::uint32_t MaxShadowTiles = LocalShadowTilesPerRow * LocalShadowTileRows;

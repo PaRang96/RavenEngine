@@ -10,6 +10,7 @@
 //   SamplesTool create-sponza <output.ravenscene>      (needs scripts/FetchTestModels.py)
 //   SamplesTool create-cart-model <output.fbx>
 
+#include "Raven/Core/PathText.hpp"
 #include "CartModel.hpp"
 #include "SampleSceneBuilder.hpp"
 
@@ -648,7 +649,7 @@ namespace
 	{
 		const auto path = contentRoot / "External/Khronos" / model;
 		if (!std::filesystem::is_regular_file(path))
-			throw std::runtime_error(path.string() + " is missing: run scripts/FetchTestModels.py --tool <RavenSceneTool>");
+			throw std::runtime_error(PathToUtf8(path) + " is missing: run scripts/FetchTestModels.py --tool <RavenSceneTool>");
 		return path;
 	}
 

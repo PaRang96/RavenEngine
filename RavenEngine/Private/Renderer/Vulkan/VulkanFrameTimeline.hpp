@@ -9,6 +9,10 @@
 
 namespace Raven
 {
+	// Frames the CPU records while the GPU works on earlier ones (docs/RendererDesign.md, R3): every class that
+	// keeps a copy of something per frame slot sizes it with this.
+	inline constexpr std::size_t FramesInFlight = 2;
+
 	// One timeline semaphore counts submitted frames, and released or replaced resources wait
 	// in one queue until the GPU passes every frame that could use them (docs/RendererDesign.md, R3).
 	// It outlives swapchain recreation, so its values only grow.

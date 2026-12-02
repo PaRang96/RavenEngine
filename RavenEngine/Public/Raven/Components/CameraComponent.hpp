@@ -97,13 +97,4 @@ namespace Raven::ECS
 	{
 		RAVEN_COMPONENT(Raven::ECS::ActiveCameraComponent);
 	};
-
-	inline CameraView GetCameraView(
-		const TransformComponent& transform,
-		const CameraComponent& camera,
-		float aspect)
-	{
-		const Mat4 view = ViewFromPoseRH(transform.Position, transform.Rotation);
-		return CameraView{ view, camera.GetProjection(aspect) };
-	}
 }

@@ -3,7 +3,7 @@
 #include "Assets/AssetPath.hpp"
 #include "Assets/SettledFileWatch.hpp"
 #include "Raven/Core/Files.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Log.hpp"
 
 #include <algorithm>

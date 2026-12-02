@@ -6,7 +6,7 @@
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
 #include "Core/Paths.hpp"
-#include "Core/PathText.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
 #include "Input/InputBindingsFile.hpp"
 #include "Input/InputRouter.hpp"

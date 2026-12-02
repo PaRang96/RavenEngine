@@ -2,6 +2,7 @@
 
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/SkyImage.hpp"
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanFullscreenPipeline.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
@@ -14,7 +15,6 @@
 
 namespace Raven
 {
-	class VulkanFrameTimeline;
 	class VulkanTextureDescriptors;
 	struct VulkanPhysicalDevice;
 
@@ -28,7 +28,7 @@ namespace Raven
 	class VulkanEnvironment
 	{
 	public:
-		static constexpr std::size_t FrameSlots = 2;
+		static constexpr std::size_t FrameSlots = FramesInFlight;
 		static constexpr std::uint32_t SpecularLevels = 6;
 
 		// What the sky is this frame.
