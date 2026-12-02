@@ -47,8 +47,10 @@ namespace Raven
 		{
 			std::string Name;
 			VkFormat Format = VK_FORMAT_UNDEFINED;
-			// A fixed size, such as a shadow atlas; zero follows the output's size.
+			// A fixed size, such as a shadow atlas; zero follows the output's size divided by Divisor (rounded up),
+			// such as half-resolution ambient occlusion (docs/VisualQualityDesign.md, V7).
 			VkExtent2D Extent{};
+			std::uint32_t Divisor = 1;
 		};
 
 		struct Attachment
@@ -78,6 +80,9 @@ namespace Raven
 			bool DepthReadOnly = false;
 			std::vector<std::pair<ImageId, RenderImageRead>> Reads;
 			Recorder Record;
+			// Images a pass without attachments writes whole from a compute shader, as storage images in the
+			// general layout (V7); their earlier contents are discarded.
+			std::vector<ImageId> ComputeWrites;
 		};
 
 		VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
@@ -94,6 +99,8 @@ namespace Raven
 
 		// The bindless element through which shaders read image in slot; 0 for an image no pass reads.
 		std::uint32_t GetBindlessElement(ImageId image, std::size_t slot) const;
+		// The view of image in slot, for a compute pass's storage-image descriptor; valid after Compile.
+		VkImageView GetView(ImageId image, std::size_t slot) const;
 		// The slot whose images a frame in slot reads as the previous frame's.
 		static constexpr std::size_t PreviousSlot(std::size_t slot) noexcept { return (slot + FrameSlots - 1) % FrameSlots; }
 		VkFormat GetFormat(ImageId image) const;

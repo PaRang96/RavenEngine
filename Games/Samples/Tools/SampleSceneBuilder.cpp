@@ -132,6 +132,11 @@ namespace Samples
 		m_Registry.Add(Create(name), lighting);
 	}
 
+	void SampleSceneBuilder::Fog(const std::string& name, const ECS::FogComponent& fog)
+	{
+		m_Registry.Add(Create(name), fog);
+	}
+
 	void SampleSceneBuilder::Light(const std::string& name, const ECS::TransformComponent& transform,
 		const ECS::LocalLightComponent& light)
 	{

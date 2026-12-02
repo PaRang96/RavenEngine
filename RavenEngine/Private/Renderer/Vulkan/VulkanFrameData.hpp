@@ -65,6 +65,14 @@ namespace Raven
 		// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element as bits, Y its
 		// tiles per row as bits, Z and W one over its width and height in texels.
 		Vec4 LocalShadows;
+		// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred half-resolution image's bindless element
+		// as bits, 0 for none; Z, W its width and height in texels.
+		Vec4 AmbientOcclusion;
+		// Height fog (V7): X the extinction at the base height in 1/m, 0 for no fog; Y how fast it thins with height,
+		// in 1/m; Z the base height in metres; W the sun's forward scattering (Henyey-Greenstein g).
+		Vec4 Fog;
+		// RGB: the fog's albedo, the share of light it scatters rather than absorbs, per channel.
+		Vec4 FogColor;
 	};
 
 	// The local light grid (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into it,
@@ -107,11 +115,13 @@ namespace Raven
 		None = 0,
 		// Each shadow cascade tints what it shades.
 		ShadowCascades = 1,
+		// Surfaces show the ambient occlusion they receive (V7).
+		AmbientOcclusion = 2,
 	};
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);
 	static_assert(std::is_trivially_copyable_v<FrameUniformData>);
-	static_assert(sizeof(FrameUniformData) == 720);
+	static_assert(sizeof(FrameUniformData) == 768);
 	static_assert(offsetof(FrameUniformData, View) == 64);
 	static_assert(offsetof(FrameUniformData, CameraPosition) == 128);
 	static_assert(offsetof(FrameUniformData, Exposure) == 192);

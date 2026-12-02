@@ -3,6 +3,7 @@
 #include "SampleComponents.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
+#include "Raven/Components/FogComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
@@ -51,6 +52,7 @@ namespace Samples
 		void Camera(const std::string& name, const Raven::ECS::TransformComponent& spawn,
 			const Raven::ECS::CameraComponent& lens, Raven::Vec3 orbitTarget);
 		void Lighting(const std::string& name, const Raven::ECS::LightingComponent& lighting);
+		void Fog(const std::string& name, const Raven::ECS::FogComponent& fog);
 		// A local light (docs/VisualQualityDesign.md, V6), placed and turned by transform.
 		void Light(const std::string& name, const Raven::ECS::TransformComponent& transform,
 			const Raven::ECS::LocalLightComponent& light);

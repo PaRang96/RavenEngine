@@ -26,6 +26,9 @@ namespace Raven
 		// (docs/VisualQualityDesign.md, V-C).
 		Mat4 UnjitteredViewProjection;
 		bool ResetHistory = true;
+		// The camera's projection without jitter: ambient occlusion reconstructs view positions from depth with it
+		// (docs/VisualQualityDesign.md, V7).
+		Mat4 Projection;
 		// The sky (docs/VisualQualityDesign.md, V4); none while a photograph is still loading, when the sky lights
 		// every surface evenly instead.
 		std::optional<VulkanEnvironment::Inputs> Environment;

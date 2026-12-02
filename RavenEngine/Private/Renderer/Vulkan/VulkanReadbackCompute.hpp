@@ -47,8 +47,9 @@ namespace Raven
 		// Outside rendering: reduces an image of this size with these push constants into the slot's words.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, std::span<const std::byte> constants,
 			std::uint32_t width, std::uint32_t height) const;
-		// After the slot's previous frame has completed: its words, or empty when it recorded no reduction.
-		std::span<const std::uint32_t> Read(std::size_t slot) const;
+		// After the slot's previous frame has completed: its words, or empty when it recorded no reduction. Taking
+		// them clears the slot, so a frame that skipped the pass never returns an older frame's words.
+		std::span<const std::uint32_t> Take(std::size_t slot) const;
 
 		VulkanReadbackCompute(const VulkanReadbackCompute&) = delete;
 		VulkanReadbackCompute& operator=(const VulkanReadbackCompute&) = delete;

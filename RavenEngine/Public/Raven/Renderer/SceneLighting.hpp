@@ -53,6 +53,19 @@ namespace Raven
 		bool CastShadows = false;
 	};
 
+	// Height fog in the renderer's terms (docs/VisualQualityDesign.md, V7), from a FogComponent. Zero extinction is no fog.
+	struct SceneFog
+	{
+		// The fog's extinction at its base height, per metre.
+		float Extinction = 0.0f;
+		// How fast the extinction falls with height above the base, per metre.
+		float HeightFalloff = 0.0f;
+		float BaseHeight = 0.0f;
+		// Henyey-Greenstein g of the sun's scattering.
+		float SunScattering = 0.0f;
+		Vec3 Albedo{ 0.0f, 0.0f, 0.0f };
+	};
+
 	// The light a frame is drawn with, in real-world units (docs/VisualQualityDesign.md, V-D, V4): the sun, the
 	// sky, and the camera's exposure. The sky is a photograph when Sky is set, scaled to SkyLuminance; otherwise
 	// it is computed from the sun through a clear atmosphere. SkyLuminance and SkyTemperature also light every
@@ -77,6 +90,8 @@ namespace Raven
 		bool UsesSkyImage = false;
 		// The camera's look.
 		SceneLook Look;
+		// The scene's height fog (V7); checked when it is built from its component, not by Validate.
+		SceneFog Fog;
 		// The scene's local lights, borrowed for the frame.
 		std::span<const LocalLight> LocalLights;
 

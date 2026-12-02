@@ -19,5 +19,7 @@ namespace Raven
 		// Shaded, tinted by the sun's shadow cascade that shades each pixel: red, green, blue, yellow
 		// (docs/VisualQualityDesign.md, T8, T14).
 		ShadowCascades,
+		// The ambient occlusion each surface receives, white open and black closed (V7, T14).
+		AmbientOcclusion,
 	};
 }

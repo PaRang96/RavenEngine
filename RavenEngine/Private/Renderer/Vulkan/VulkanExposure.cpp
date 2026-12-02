@@ -31,7 +31,7 @@ namespace Raven
 
 	std::optional<float> VulkanExposure::ReadEv100(std::size_t slot) const
 	{
-		const auto bins = m_Pass.Read(slot);
+		const auto bins = m_Pass.Take(slot);
 		if (bins.size() != BinCount)
 			return std::nullopt;
 		double total = 0.0;

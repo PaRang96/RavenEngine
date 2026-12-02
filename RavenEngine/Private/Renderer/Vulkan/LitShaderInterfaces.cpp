@@ -20,7 +20,8 @@ namespace Raven
 			offsetof(FrameUniformData, PreviousViewProjection), offsetof(FrameUniformData, Jitter),
 			offsetof(FrameUniformData, Environment), offsetof(FrameUniformData, Clusters),
 			offsetof(FrameUniformData, ClusterProjection), offsetof(FrameUniformData, LocalLights),
-			offsetof(FrameUniformData, LocalShadows) };
+			offsetof(FrameUniformData, LocalShadows), offsetof(FrameUniformData, AmbientOcclusion),
+			offsetof(FrameUniformData, Fog), offsetof(FrameUniformData, FogColor) };
 	}
 
 	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):

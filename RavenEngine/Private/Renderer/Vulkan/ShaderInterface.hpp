@@ -26,7 +26,8 @@ namespace Raven
 	// A texture or sampler binding the engine provides.
 	struct ShaderImageBinding
 	{
-		enum class Kind { Texture, TextureArray, Sampler, SamplerArray };
+		// StorageImage: a float RWTexture2D with the rgba16f format (docs/VisualQualityDesign.md, V7).
+		enum class Kind { Texture, TextureArray, Sampler, SamplerArray, StorageImage };
 		std::uint32_t Set = 0;
 		std::uint32_t Binding = 0;
 		Kind Type = Kind::Texture;

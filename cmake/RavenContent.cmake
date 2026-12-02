@@ -87,6 +87,9 @@ raven_add_shader("Sky.frag.hlsl" ps_6_0 PSMain)
 raven_add_shader("ExposureHistogram.comp.hlsl" cs_6_0 CSMain)
 # The local lights' clusters (docs/VisualQualityDesign.md, V6).
 raven_add_shader("LightClusters.comp.hlsl" cs_6_0 CSMain)
+# Ambient occlusion, traced and blurred (docs/VisualQualityDesign.md, V7).
+raven_add_shader("AmbientTrace.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("AmbientBlur.comp.hlsl" cs_6_0 CSMain)
 foreach(include IN LISTS RAVEN_SHADER_INCLUDES)
     target_sources(RavenCore PRIVATE "${include}")
     set_source_files_properties("${include}" PROPERTIES HEADER_FILE_ONLY TRUE)

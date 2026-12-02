@@ -18,6 +18,11 @@ namespace Raven
 {
 	namespace
 	{
+		// Ambient occlusion's reach in metres (docs/VisualQualityDesign.md, V7): occluders within it darken a
+		// surface's ambient light, the scale of corners, furniture and a unit's footprint. The quality settings
+		// (V10) may change it.
+		constexpr float AmbientRadius = 1.0f;
+
 		// The inverse of a 4 x 4 matrix by cofactors, in double precision; identity for a singular one.
 		Mat4 InverseMatrix(const Mat4& matrix)
 		{
@@ -223,7 +228,7 @@ namespace Raven
 		// Inside the scene pass: the scene's color, motion and depth.
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, SceneColorFormat,
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(SkyConstants)), "sky",
-			VulkanFullscreenPipeline::SceneTargets{ SceneMotionFormat, m_DepthFormat });
+			VulkanFullscreenPipeline::SceneTargets{ SceneMotionFormat, m_DepthFormat, m_FrameLayout });
 		m_Timeline.Retire(std::move(m_Sky));
 		m_Sky = std::move(candidate);
 	}
@@ -258,12 +263,13 @@ namespace Raven
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 		const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
-		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, const Shaders& shaders,
+		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
+		const Shaders& shaders,
 		VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
 		const Pipelines* reuse)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
-		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights),
+		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient),
 		  m_Extent(swapchain.GetExtent()),
 		  m_ShadowResolution(shadowResolution), m_AntiAliasing(antiAliasing)
 	{
@@ -388,6 +394,23 @@ namespace Raven
 	{
 		m_Graph = std::make_unique<VulkanRenderGraph>(m_DeviceOwner, m_PhysicalDevice, m_Bindless, m_Extent, m_OutputFormat,
 			swapchain.GetImages(), swapchain.GetImageViews());
+		DeclareImages();
+		AddPreparePasses();
+		AddShadowPasses();
+		AddScenePasses();
+		AddOutputPasses();
+		auto& graph = *m_Graph;
+		graph.Compile();
+		// The frame trace has a column for each pass, up to MaxTimedPasses.
+		if (graph.GetPassNames().size() > MaxTimedPasses)
+			throw std::logic_error("The frame's render graph has " + std::to_string(graph.GetPassNames().size()) +
+				" passes; the frame trace times at most " + std::to_string(MaxTimedPasses));
+		for (std::size_t slot = 0; slot < VulkanRenderGraph::FrameSlots; ++slot)
+			m_Ambient.BindTargets(slot, graph.GetView(m_AmbientTraced, slot), graph.GetView(m_AmbientBlurred, slot));
+	}
+
+	void VulkanFrameRenderer::DeclareImages()
+	{
 		auto& graph = *m_Graph;
 		m_SceneColor = graph.AddImage({ "Scene color", SceneColorFormat });
 		m_SceneMotion = graph.AddImage({ "Scene motion", SceneMotionFormat });
@@ -405,7 +428,15 @@ namespace Raven
 		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_ShadowResolution * 2, m_ShadowResolution * 2 } });
 		m_LocalShadowAtlas = graph.AddImage({ "Local shadow atlas", m_DepthFormat,
 			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * LocalShadowTileRows } });
+		// Ambient occlusion at half resolution, traced then blurred (docs/VisualQualityDesign.md, V7).
+		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, 2 });
+		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, 2 });
+	}
 
+	// Uploads, culling, the local lights' clusters and the sky's maps: compute work before any drawing.
+	void VulkanFrameRenderer::AddPreparePasses()
+	{
+		auto& graph = *m_Graph;
 		graph.AddPass({ "Prepare", {}, std::nullopt, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordPrepare(context); } });
 
@@ -424,7 +455,12 @@ namespace Raven
 				if (const auto& inputs = m_Recording.Queue->Environment)
 					m_Environment.Record(context.Commands, context.Slot, m_Recording.Bindless, *inputs);
 			} });
+	}
 
+	// The sun's cascades and the nearest shadowed local lights' tiles.
+	void VulkanFrameRenderer::AddShadowPasses()
+	{
+		auto& graph = *m_Graph;
 		// Reverse-Z: cleared to the far plane, so texels no caster covers stay lit.
 		VulkanRenderGraph::Attachment shadows{ m_ShadowAtlas, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		shadows.Clear.depthStencil = { 0.0f, 0 };
@@ -436,7 +472,12 @@ namespace Raven
 		localShadows.Clear.depthStencil = { 0.0f, 0 };
 		graph.AddPass({ "Local shadows", {}, localShadows, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordLocalShadows(context); } });
+	}
 
+	// The camera's depth, ambient occlusion from it, the lit scene, and the measurements later frames use.
+	void VulkanFrameRenderer::AddScenePasses()
+	{
+		auto& graph = *m_Graph;
 		VulkanRenderGraph::Attachment color{ m_SceneColor, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		// The clear color in linear light, as the 8-bit sRGB target received it before.
 		color.Clear.color = { { 0.03f, 0.08f, 0.18f, 1.0f } };
@@ -446,12 +487,18 @@ namespace Raven
 		prepass.Clear.depthStencil = { 0.0f, 0 };
 		graph.AddPass({ "Depth", {}, prepass, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordDepth(context); } });
+		// Ambient occlusion from the camera's depth, traced at half resolution and then blurred by depth (V7).
+		graph.AddPass({ "Ambient occlusion", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
+			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientTrace(context); }, { m_AmbientTraced } });
+		graph.AddPass({ "Ambient occlusion blur", {}, std::nullopt, false, { { m_AmbientTraced, RenderImageRead::Compute } },
+			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientBlur(context); }, { m_AmbientBlurred } });
 		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		motion.Clear.color = { { 65504.0f, 65504.0f, 0.0f, 0.0f } };
 		graph.AddPass({ "Scene", { color, motion }, depth, false,
-			{ { m_ShadowAtlas, RenderImageRead::Fragment }, { m_LocalShadowAtlas, RenderImageRead::Fragment } },
+			{ { m_ShadowAtlas, RenderImageRead::Fragment }, { m_LocalShadowAtlas, RenderImageRead::Fragment },
+				{ m_AmbientBlurred, RenderImageRead::Fragment } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordScene(context); } });
 
 		// The scene's luminance, which automatic exposure adapts to (V5); it records nothing for a manual camera.
@@ -459,7 +506,7 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context)
 			{
 				const auto& queue = *m_Recording.Queue;
-				if (!queue.Look.AutoExposure)
+				if (!queue.Look.AutoExposure || !MeasuresExposure(m_Recording.View))
 					return;
 				m_Exposure.Record(context.Commands, context.Slot, m_Recording.Bindless,
 					{ m_Graph->GetBindlessElement(m_SceneColor, context.Slot), m_Extent.width, m_Extent.height,
@@ -473,9 +520,14 @@ namespace Raven
 				m_DepthRange.Record(context.Commands, context.Slot, m_Recording.Bindless,
 					{ m_Graph->GetBindlessElement(m_SceneDepth, context.Slot), m_Extent.width, m_Extent.height, 0 });
 			} });
+	}
 
-		// The scene reaches the display through the anti-aliasing chosen (V-C). Full-screen passes write every
-		// pixel, so their targets' previous contents are not loaded.
+	// The scene reaches the display through the anti-aliasing chosen (V-C).
+	void VulkanFrameRenderer::AddOutputPasses()
+	{
+		auto& graph = *m_Graph;
+		const auto mode = m_AntiAliasing.Mode;
+		// Full-screen passes write every pixel, so their targets' previous contents are not loaded.
 		const VulkanRenderGraph::Attachment output{ VulkanRenderGraph::Output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, {} };
 		if (mode == AntiAliasing::Temporal)
 		{
@@ -515,11 +567,6 @@ namespace Raven
 		else
 			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_SceneColor, RenderImageRead::Fragment } },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordOutput(context); } });
-		graph.Compile();
-		// The frame trace has a column for each pass, up to MaxTimedPasses.
-		if (graph.GetPassNames().size() > MaxTimedPasses)
-			throw std::logic_error("The frame's render graph has " + std::to_string(graph.GetPassNames().size()) +
-				" passes; the frame trace times at most " + std::to_string(MaxTimedPasses));
 	}
 
 	void VulkanFrameRenderer::RecordToneMap(const VulkanRenderGraph::PassContext& context, VulkanRenderGraph::ImageId input,
@@ -604,7 +651,8 @@ namespace Raven
 		auto frameData = queue.Frame;
 		frameData.Shadow.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_ShadowAtlas, m_FrameIndex));
 		frameData.Debug.X = std::bit_cast<float>(static_cast<std::uint32_t>(view == RenderView::ShadowCascades ?
-			VulkanFrameDebugView::ShadowCascades : VulkanFrameDebugView::None));
+			VulkanFrameDebugView::ShadowCascades : view == RenderView::AmbientOcclusion ? VulkanFrameDebugView::AmbientOcclusion :
+			VulkanFrameDebugView::None));
 		// The sky's maps for this slot; until they exist, or while a photograph loads, the sky lights evenly.
 		const auto maps = queue.Environment ? m_Environment.GetMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
@@ -615,6 +663,11 @@ namespace Raven
 			viewer);
 		m_LightCounts[m_FrameIndex] = listed.Count;
 		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
+		// Ambient occlusion where the view has the depth prepass it is traced from (V7).
+		const auto ambientExtent = m_Graph->GetExtent(m_AmbientBlurred);
+		frameData.AmbientOcclusion = { std::bit_cast<float>(UsesDepthPrepass(view) ?
+			m_Graph->GetBindlessElement(m_AmbientBlurred, m_FrameIndex) : 0u), 0.0f,
+			static_cast<float>(ambientExtent.width), static_cast<float>(ambientExtent.height) };
 		if (listed.Count != 0)
 		{
 			// The depth slices cover only the depths the lights reach: nearer and farther pixels, which no light
@@ -838,14 +891,45 @@ namespace Raven
 			}, recording.Bindless, recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices());
 	}
 
+	void VulkanFrameRenderer::RecordAmbientTrace(const VulkanRenderGraph::PassContext& context) const
+	{
+		// The debug views without the depth prepass have no depth to trace.
+		const auto& recording = m_Recording;
+		if (!UsesDepthPrepass(recording.View))
+			return;
+		const auto& projection = recording.Queue->Projection;
+		const auto extent = m_Graph->GetExtent(m_AmbientTraced);
+		VulkanAmbientOcclusion::TraceConstants constants;
+		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
+		constants.Width = m_Extent.width;
+		constants.Height = m_Extent.height;
+		// The noise turns each frame only for temporal anti-aliasing, which averages it; otherwise it would flicker.
+		constants.Frame = m_AntiAliasing.Mode == AntiAliasing::Temporal ? m_AmbientFrame++ : 0u;
+		constants.Projection = { projection(0, 0), projection(1, 1), projection(2, 2), projection(2, 3) };
+		constants.Settings = { AmbientRadius, projection(3, 2) != 0.0f ? 1.0f : 0.0f, static_cast<float>(extent.width),
+			static_cast<float>(extent.height) };
+		m_Ambient.RecordTrace(context.Commands, context.Slot, recording.Bindless, constants, extent);
+	}
+
+	void VulkanFrameRenderer::RecordAmbientBlur(const VulkanRenderGraph::PassContext& context) const
+	{
+		if (!UsesDepthPrepass(m_Recording.View))
+			return;
+		const auto extent = m_Graph->GetExtent(m_AmbientBlurred);
+		const VulkanAmbientOcclusion::BlurConstants constants{ m_Graph->GetBindlessElement(m_AmbientTraced, context.Slot),
+			extent.width, extent.height, 0 };
+		m_Ambient.RecordBlur(context.Commands, context.Slot, m_Recording.Bindless, constants, extent);
+	}
+
 	void VulkanFrameRenderer::RecordScene(const VulkanRenderGraph::PassContext& context) const
 	{
 		const auto commands = context.Commands;
 		const auto& recording = m_Recording;
 		const auto& meshes = *recording.Meshes;
 		const auto frameSet = recording.Slot->FrameSet;
-		// The cascade view shades like the shaded view; the frame uniform asks for the tint.
-		const auto view = recording.View == RenderView::ShadowCascades ? RenderView::Shaded : recording.View;
+		// The cascade and ambient occlusion views shade like the shaded view; the frame uniform asks for the difference.
+		const auto view = recording.View == RenderView::ShadowCascades || recording.View == RenderView::AmbientOcclusion ?
+			RenderView::Shaded : recording.View;
 		// Every lit mesh lives in the two pools (R6) and is drawn by the culled indirect commands.
 		const auto& lit = *m_LitPipelines;
 		const auto& filled = view == RenderView::Unlit ? *lit.Unlit : view == RenderView::Normals ? *lit.Normals : *lit.Shaded;
@@ -916,7 +1000,7 @@ namespace Raven
 		constants.Sun = { inputs.Sun.X, inputs.Sun.Y, inputs.Sun.Z, 1.0f / static_cast<float>(context.Extent.width) };
 		constants.SunColor = { inputs.SunColor.X, inputs.SunColor.Y, inputs.SunColor.Z,
 			1.0f / static_cast<float>(context.Extent.height) };
-		m_Sky->Record(context.Commands, m_Recording.Bindless, std::as_bytes(std::span(&constants, 1)));
+		m_Sky->Record(context.Commands, m_Recording.Bindless, std::as_bytes(std::span(&constants, 1)), m_Recording.Slot->FrameSet);
 	}
 
 	void VulkanFrameRenderer::RecordTemporal(const VulkanRenderGraph::PassContext& context) const

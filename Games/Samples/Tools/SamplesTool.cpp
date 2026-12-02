@@ -504,6 +504,13 @@ namespace
 		sunset.SkyLuminance = 2500.0f;
 		sunset.SkyTemperature = 9000.0f;
 		scene.Lighting("sun", sunset);
+		// An evening haze in the low ground, lit gold toward the sun (docs/VisualQualityDesign.md, V7).
+		ECS::FogComponent haze;
+		haze.VisibilityMeters = 2500.0f;
+		haze.BaseHeight = 0.0f;
+		haze.HalvingHeight = 25.0f;
+		haze.SunScattering = 0.7f;
+		scene.Fog("haze", haze);
 		return scene.Finish();
 	}
 

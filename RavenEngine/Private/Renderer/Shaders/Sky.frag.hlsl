@@ -1,7 +1,11 @@
 // The sky behind the scene (docs/VisualQualityDesign.md, V4), drawn where nothing else is: a photograph,
 // turned and scaled to cd/m², or the computed sky with the sun's disc. Exposed like every lit surface; its
-// motion is the camera's.
+// motion is the camera's. The scene's height fog lies over it (V7).
 #include "Environment.hlsli"
+#include "Fog.hlsli"
+
+// The frame, for the fog between the camera and the sky (V7).
+[[vk::binding(0, 1)]] ConstantBuffer<FrameData> RavenFrameData;
 
 struct SkyConstants
 {
@@ -43,7 +47,9 @@ SkyOutput PSMain(float4 position : SV_Position)
 		radiance += Constants.SunColor.rgb * Constants.Rotation.w * (0.4 + 0.6 * sqrt(rim));
 	}
 	SkyOutput output;
-	output.Color = float4(radiance * Constants.Source.w, 1.0);
+	const float3 sky = RavenApplyFog(RavenFrameData, radiance * Constants.Source.w, RavenFrameData.CameraPosition.xyz, direction,
+		RavenFogSkyDistance);
+	output.Color = float4(sky, 1.0);
 	output.Motion = float2(65504.0, 65504.0);
 	return output;
 }

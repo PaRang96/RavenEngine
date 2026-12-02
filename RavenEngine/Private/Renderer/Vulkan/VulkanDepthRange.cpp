@@ -28,7 +28,7 @@ namespace Raven
 
 	std::optional<VulkanDepthRange::Range> VulkanDepthRange::Read(std::size_t slot) const
 	{
-		const auto words = m_Pass.Read(slot);
+		const auto words = m_Pass.Take(slot);
 		// Word 0 is the smallest drawn depth (the farthest), word 1 the largest (the nearest).
 		if (words.size() != 2 || words[0] == 0xFFFFFFFFu || words[1] == 0u)
 			return std::nullopt;

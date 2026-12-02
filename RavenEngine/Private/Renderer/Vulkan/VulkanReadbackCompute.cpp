@@ -6,6 +6,7 @@
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 
 #include <cstring>
+#include <utility>
 #include <stdexcept>
 #include <string>
 
@@ -196,9 +197,9 @@ namespace Raven
 		m_Recorded.at(slot) = true;
 	}
 
-	std::span<const std::uint32_t> VulkanReadbackCompute::Read(std::size_t slot) const
+	std::span<const std::uint32_t> VulkanReadbackCompute::Take(std::size_t slot) const
 	{
-		if (!m_Recorded.at(slot))
+		if (!std::exchange(m_Recorded.at(slot), false))
 			return {};
 		return { reinterpret_cast<const std::uint32_t*>(m_Readbacks.at(slot)->GetMapped()), m_Description.Initial.size() };
 	}

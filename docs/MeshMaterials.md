@@ -130,6 +130,21 @@ Since M8's V6 ([VisualQualityDesign.md](VisualQualityDesign.md#v6a--local-lights
 - **Shadows:** `CastShadows` makes the light cast them from every lit mesh, as the sun does. The eight nearest such lights in view draw shadows each frame; others light unshadowed. A rect casts as a wide cone (120 degrees) along its forward axis. Meshes right next to a light cast too, so set a flame or bulb mesh around or beside its own light to `Shadows` Off; a sphere light's shadow also starts at its radius.
 - **Cost:** each pixel shades only the lights whose range reaches its part of the screen, up to 64; each shadowed point or sphere light draws the meshes in its range six times, a spot or rect once.
 
+## Ambient occlusion and fog (2026-12-02)
+
+Since M8's V7 ([VisualQualityDesign.md](VisualQualityDesign.md#v7--ambient-occlusion-and-height-fog-2026-12-02)):
+
+- **Ambient occlusion** is automatic: creases, corners and the ground under objects receive less of the sky's light. It reaches about 1 m and darkens only ambient (sky) light, never the sun or local lights, which have shadows. Where a material has its own occlusion map, the darker of the two applies. F7's *ambient occlusion* view shows what each surface receives, white open and black closed. Cut-out materials (leaves) do not occlude, since they are not in the depth the effect reads.
+- **Height fog** comes from a `FogComponent` on any entity; the first one in the scene applies:
+  - `VisibilityMeters`: how far one sees through the fog at its base height (the distance where a dark object fades to 2% contrast): about 50 for thick fog, 1,000 for mist, 20,000 for haze. 1 to 1,000,000.
+  - `BaseHeight`: where the fog is that thick, in metres; it thickens further below.
+  - `HalvingHeight`: metres of height over which it thins by half: small keeps it in valleys, large makes a deep haze. 0.1 to 100,000.
+  - `Albedo`: the share of light it scatters rather than absorbs, per channel, 0 to 1: near 1 for white mist, lower and tinted for smoke or dust.
+  - `SunScattering`: how much it brightens around the sun, 0 (even) to 0.95 (a bright halo).
+  - A value outside its range leaves the fog out with one log line; the rest of the lighting is unaffected.
+- **What fog covers:** lit and unlit meshes and the sky. Sprites are not fogged, since world sprites often mark what the player must see (selection rings, health bars). The sun lights the fog without shadows, so fog inside a closed room still glows from the sun; give interiors no fog or a low one.
+- **Shader authors:** `Raven/Material.hlsli`'s header lists the stable functions; `RavenShade` now includes ambient occlusion and fog. The shadow and local-light code moved to internal headers it includes (`Shadows.hlsli`, `LocalLights.hlsli`).
+
 ## The camera's look (2026-11-30)
 
 Since M8's V5 ([VisualQualityDesign.md](VisualQualityDesign.md#v5--exposure-tone-mapping-and-color-2026-11-30)), the camera turns light into display colors like a real one. `CameraComponent` settings:

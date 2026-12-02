@@ -73,6 +73,8 @@ namespace Raven
 			{ ShaderProgram::SkyFragment, "Sky.frag.hlsl", "ps_6_0", "PSMain", Group::FullScreen },
 			{ ShaderProgram::ExposureHistogram, "ExposureHistogram.comp.hlsl", "cs_6_0", "CSMain", Group::Measurement },
 			{ ShaderProgram::LightClusters, "LightClusters.comp.hlsl", "cs_6_0", "CSMain", Group::Measurement },
+			{ ShaderProgram::AmbientTrace, "AmbientTrace.comp.hlsl", "cs_6_0", "CSMain", Group::AmbientOcclusion },
+			{ ShaderProgram::AmbientBlur, "AmbientBlur.comp.hlsl", "cs_6_0", "CSMain", Group::AmbientOcclusion },
 		} };
 
 		consteval bool ProgramsInOrder()

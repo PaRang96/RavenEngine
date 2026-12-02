@@ -47,6 +47,7 @@ namespace Raven
 		jitter(1, 3) = jitterY;
 		const Mat4 viewProjection = jitter * unjittered;
 		queue.UnjitteredViewProjection = unjittered;
+		queue.Projection = projection;
 		queue.ResetHistory = !temporal.Previous.has_value();
 		queue.Frame = FrameUniformData{ viewProjection, view, CameraPosition(view),
 			{ direction.X, direction.Y, direction.Z, 0.0f },
@@ -80,6 +81,10 @@ namespace Raven
 		const Vec3 toward{ -direction.X, -direction.Y, -direction.Z };
 		queue.SunIlluminance = lighting.SunIlluminance;
 		queue.Look = lighting.Look;
+		// Height fog (docs/VisualQualityDesign.md, V7).
+		const auto& fog = lighting.Fog;
+		frame.Fog = { fog.Extinction, fog.HeightFalloff, fog.BaseHeight, fog.SunScattering };
+		frame.FogColor = { fog.Albedo.X, fog.Albedo.Y, fog.Albedo.Z, 0.0f };
 		queue.LocalLights = lighting.LocalLights;
 		// The local lights' grid (V6): depth slices spread geometrically from the camera's near plane to its far one,
 		// tiles of a sixteenth of the width and a ninth of the height.

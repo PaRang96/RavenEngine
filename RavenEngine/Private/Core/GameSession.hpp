@@ -151,6 +151,19 @@ namespace Raven
 		// Lights skipped for a bad value or transform, each logged once.
 		std::vector<ECS::Entity> m_SkippedLights;
 		void SkipLight(ECS::Entity entity, const char* reason);
+		// The fog problem last reported, so a bad fog logs once until it changes (V7).
+		std::string m_FogProblem;
+		// The steps of Render (docs/CodingRules.md, rule 7).
+		ECS::Entity SelectCamera(const SceneAccess& access) const;
+		void UpdateListener(const SceneAccess& access, ECS::Entity camera);
+		SceneLook LookFromCamera(const ECS::CameraComponent& lens);
+		void GatherLocalLights(const SceneAccess& access);
+		SceneFog GatherFog(const SceneAccess& access);
+		SceneLighting BuildLighting(const SceneAccess& access, ECS::Entity camera);
+		void ReportPresentedReloads(bool rendered);
+		// view is the camera the frame was drawn with, at width x height pixels.
+		void QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input, const CameraView& view, std::uint32_t width,
+			std::uint32_t height);
 		bool m_Playing = true;
 		double m_TracePhase = 0.0;
 		UserDataStore* m_UserData = nullptr;

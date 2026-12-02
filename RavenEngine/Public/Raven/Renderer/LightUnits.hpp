@@ -37,6 +37,13 @@ namespace Raven
 		inline constexpr float MinOuterHalfAngle = 0.001f;
 		inline constexpr float MinPanelSize = 0.001f;
 		inline constexpr float MaxPanelSize = 1000.0f;
+		// Fog: from a fog so thick one sees a metre to a haze that hides only distant mountains; a fog layer from a
+		// few centimetres to a whole sky deep; a halo no tighter than Henyey-Greenstein's stable range.
+		inline constexpr float MinFogVisibility = 1.0f;
+		inline constexpr float MaxFogVisibility = 1.0e6f;
+		inline constexpr float MinFogHalvingHeight = 0.1f;
+		inline constexpr float MaxFogHalvingHeight = 1.0e5f;
+		inline constexpr float MaxFogSunScattering = 0.95f;
 	}
 
 	// The linear sRGB color of a black body at kelvin (LightLimits::MinKelvin to MaxKelvin), scaled to luminance 1, so

@@ -7,6 +7,11 @@
 // reloads every watched lit shader. Declaring the same bindings and inputs directly is an
 // advanced path whose layout may change between engine versions. A shader may read any subset of
 // the inputs and resources.
+//
+// Stable for game shaders: RavenFragmentInput, RavenSurface, RavenSceneOutput, RavenGetSurface, RavenShade,
+// RavenOutput, RavenClipAlpha, the material texture and value functions, the vertex offset hook, and RavenSunShadow
+// for shaders that light their own way. Everything else, including the internal Shadows.hlsli and LocalLights.hlsli
+// it includes, is the engine's lighting and may change with any step.
 #ifndef RAVEN_MATERIAL_HLSLI
 #define RAVEN_MATERIAL_HLSLI
 
@@ -299,328 +304,59 @@ float3 RavenSampleSky(uint element, float3 direction, float lod)
 	return RavenTextures[NonUniformResourceIndex(element)].SampleLevel(RavenSamplers[1], uv, lod).rgb;
 }
 
-// A 3 x 3 bilinear percentage-closer filter of a reverse-Z depth image (docs/VisualQualityDesign.md, T8): the share
-// of the texels around texelPosition (in texels, less half a texel) whose stored depth is not nearer the light than
-// depth. It averages three bilinear lookups a texel apart along each axis, centred on the position: four gathers
-// cover the 4 x 4 texels from base - 1 to base + 2, weighted (1 - f, 1, 1, f), so the result moves smoothly as the
-// position crosses texels and reads at most RAVEN_SHADOW_FILTER_REACH texels away. texel is one over the image's
-// size.
-float RavenShadowFilter(uint element, float2 texelPosition, float2 texel, float depth)
+#include "Shadows.hlsli"
+#include "LocalLights.hlsli"
+#include "Fog.hlsli"
+
+// A shaded color seen through the scene's height fog (docs/VisualQualityDesign.md, V7), from the camera to this surface.
+float3 RavenFogSurface(RavenFragmentInput input, float3 color)
 {
-	const float2 base = floor(texelPosition);
-	const float2 f = texelPosition - base;
-	// Gather order: (0, 1), (1, 1), (1, 0), (0, 0) of the 2 x 2 texels around the coordinate.
-	const float4 g00 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
-		(base + float2(0.0, 0.0)) * texel), depth);
-	const float4 g10 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
-		(base + float2(2.0, 0.0)) * texel), depth);
-	const float4 g01 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
-		(base + float2(0.0, 2.0)) * texel), depth);
-	const float4 g11 = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
-		(base + float2(2.0, 2.0)) * texel), depth);
-	// Rows of the 4 x 4 block, weighted (1 - f, 1, 1, f) along each axis.
-	const float4 row0 = float4(g00.w, g00.z, g10.w, g10.z);
-	const float4 row1 = float4(g00.x, g00.y, g10.x, g10.y);
-	const float4 row2 = float4(g01.w, g01.z, g11.w, g11.z);
-	const float4 row3 = float4(g01.x, g01.y, g11.x, g11.y);
-	const float4 weights = float4(1.0 - f.x, 1.0, 1.0, f.x);
-	const float4 rows = float4(dot(row0, weights), dot(row1, weights), dot(row2, weights), dot(row3, weights));
-	return dot(rows, float4(1.0 - f.y, 1.0, 1.0, f.y)) / 9.0;
+	const float3 toSurface = input.WorldPosition - RavenFrameData.CameraPosition.xyz;
+	const float distance = length(toSurface);
+	return RavenApplyFog(RavenFrameData, color, RavenFrameData.CameraPosition.xyz, toSurface / max(distance, 1.0e-4),
+		distance);
 }
 
-// Shadow texels a receiver moves along its geometric normal: more at grazing light (0 facing the light, 1 edge-on).
-float RavenShadowNormalOffset(float grazing)
+// The ambient occlusion this pixel receives (docs/VisualQualityDesign.md, V7), 0 closed to 1 open: the half-resolution
+// image upsampled by depth, so a near surface's occlusion does not spill onto the far one beside it. 1 where there is
+// none (views without the depth prepass, transparent surfaces drawn after it).
+float RavenAmbientOcclusion(RavenFragmentInput input)
 {
-	return RAVEN_SHADOW_NORMAL_OFFSET + RAVEN_SHADOW_GRAZING_OFFSET * grazing;
-}
-
-// How much of the sun reaches a world position through one shadow cascade, 0 to 1, or -1 when the
-// position lies outside the cascade's square (docs/VisualQualityDesign.md, T8).
-float RavenShadowCascade(uint cascade, float3 position)
-{
-	const uint column = cascade * 4;
-	const float4 clip = RavenFrameData.ShadowViewProjection[column] * position.x +
-		RavenFrameData.ShadowViewProjection[column + 1] * position.y +
-		RavenFrameData.ShadowViewProjection[column + 2] * position.z + RavenFrameData.ShadowViewProjection[column + 3];
-	const float2 local = clip.xy * 0.5 + 0.5;
-	const float texel = RavenFrameData.Shadow.z;
-	const float share = RavenFrameData.Shadow.w;
-	// The filter's reach keeps it inside the cascade's own square of the atlas.
-	const float margin = RAVEN_SHADOW_FILTER_REACH * texel / share;
-	if (any(local < margin) || any(local > 1.0 - margin))
-		return -1.0;
-	const float2 atlas = (local + float2(cascade & 1u, cascade >> 1u)) * share;
-	// Reverse-Z: a larger stored depth is nearer the sun. Receivers nearer than the cascade's near plane
-	// compare as nearest.
-	const float depth = min(clip.z, 1.0);
-	return RavenShadowFilter(asuint(RavenFrameData.Shadow.x), atlas / texel - 0.5, texel, depth);
-}
-
-// Metres along the camera's forward axis to a world position.
-float RavenViewDepth(float3 position)
-{
-	const float4 row = float4(RavenFrameData.View[0].z, RavenFrameData.View[1].z, RavenFrameData.View[2].z,
-		RavenFrameData.View[3].z);
-	return -dot(row, float4(position, 1.0));
-}
-
-// The cascade that shades a view depth, or the cascade count beyond the last.
-uint RavenShadowCascadeAt(float viewDepth)
-{
-	const uint count = asuint(RavenFrameData.Shadow.y);
-	uint cascade = 0;
-	while (cascade < count && viewDepth >= RavenFrameData.ShadowEnds[cascade])
-		++cascade;
-	return cascade;
-}
-
-// How much of the sun reaches a surface, 0 to 1 (docs/VisualQualityDesign.md, T8). The position moves
-// along the geometric normal by a texel or two, more at grazing light, so a surface does not shadow
-// itself; near its end each cascade fades into the next, and the last into full light.
-float RavenSunShadow(float3 position, float3 geometricNormal)
-{
-	const uint count = asuint(RavenFrameData.Shadow.y);
-	if (count == 0)
+	const uint element = asuint(RavenFrameData.AmbientOcclusion.x);
+	if (element == 0u)
 		return 1.0;
-	const float viewDepth = RavenViewDepth(position);
-	const uint cascade = RavenShadowCascadeAt(viewDepth);
-	if (cascade >= count)
-		return 1.0;
-	const float grazing = 1.0 - saturate(dot(geometricNormal, -RavenFrameData.SunDirection.xyz));
-	const float offset = RavenShadowNormalOffset(grazing);
-	const float lit = RavenShadowCascade(cascade, position + geometricNormal * RavenFrameData.ShadowTexels[cascade] * offset);
-	const bool outside = lit < 0.0;
-	const float blendStart = RavenFrameData.ShadowBlendStarts[cascade];
-	if (!outside && viewDepth <= blendStart)
-		return lit;
-	// The next cascade takes over at the fade, or at once where this one's square ends.
-	float next = 1.0;
-	if (cascade + 1 < count)
-	{
-		next = RavenShadowCascade(cascade + 1,
-			position + geometricNormal * RavenFrameData.ShadowTexels[cascade + 1] * offset);
-		next = next < 0.0 ? 1.0 : next;
-	}
-	if (outside)
-		return next;
-	const float t = saturate((viewDepth - blendStart) / max(RavenFrameData.ShadowEnds[cascade] - blendStart, 1.0e-4));
-	return lerp(lit, next, t);
-}
-
-// The cascade debug view's tint (Debug.x 1): red, green, blue and yellow, white beyond the last cascade.
-float3 RavenShadowCascadeTint(float3 position)
-{
-	const uint cascade = RavenShadowCascadeAt(RavenViewDepth(position));
-	const float3 tints[5] = { float3(1.0, 0.35, 0.35), float3(0.35, 1.0, 0.35), float3(0.4, 0.55, 1.0),
-		float3(1.0, 0.9, 0.3), float3(1.0, 1.0, 1.0) };
-	return tints[min(cascade, 4u)];
-}
-
-// Light from local lights falls off with the square of distance and fades smoothly to nothing at its range
-// (the windowing of Karis 2013), so a light's reach can be cut without a visible edge.
-float RavenLightFalloff(float distanceSquared, float range)
-{
-	const float ratio = distanceSquared / (range * range);
-	const float window = saturate(1.0 - ratio * ratio);
-	return window * window / max(distanceSquared, 1.0e-4);
-}
-
-// GGX specular for light from direction l, at roughness alpha.
-float3 RavenSpecular(float3 n, float3 v, float3 l, float alpha, float3 f0, float3 energy)
-{
-	const float3 h = normalize(v + l);
-	const float nov = max(dot(n, v), 1.0e-4);
-	const float nol = saturate(dot(n, l));
-	return RavenDistribution(saturate(dot(n, h)), alpha) * RavenVisibility(nov, nol, alpha) *
-		RavenFresnel(f0, saturate(dot(v, h))) * energy;
-}
-
-// The irradiance over luminance a surface with normal n at position p receives from a rectangle's corners: the
-// polygon's form factor (Lambert), zero for a rectangle behind the surface.
-float RavenRectangleIrradiance(float3 p, float3 n, float3 corners[4])
-{
-	float3 toCorner[4];
-	[unroll]
-	for (uint i = 0; i < 4; ++i)
-		toCorner[i] = normalize(corners[i] - p);
+	const float depth = RavenViewDepth(input.WorldPosition);
+	const float2 size = RavenFrameData.AmbientOcclusion.zw;
+	// The half-resolution texels around this pixel, and how far between them it sits.
+	const float2 position = input.Position.xy * 0.5 - 0.5;
+	const float2 base = floor(position);
+	const float2 f = position - base;
 	float sum = 0.0;
-	float3 facing = 0.0;
+	float weights = 0.0;
 	[unroll]
-	for (uint i = 0; i < 4; ++i)
+	for (uint corner = 0; corner < 4; ++corner)
 	{
-		const float3 a = toCorner[i];
-		const float3 b = toCorner[(i + 1) % 4];
-		const float3 edge = cross(a, b);
-		const float lengthSquared = dot(edge, edge);
-		if (lengthSquared < 1.0e-12)
-			continue;
-		const float3 weighted = acos(clamp(dot(a, b), -1.0, 1.0)) * edge * rsqrt(lengthSquared);
-		sum += dot(weighted, n);
-		facing += weighted;
+		const float2 offset = float2(corner & 1u, corner >> 1u);
+		const int2 texel = int2(clamp(base + offset, 0.0, size - 1.0));
+		const float2 value = RavenTextures[NonUniformResourceIndex(element)].Load(int3(texel, 0)).xy;
+		const float2 bilinear = lerp(1.0 - f, f, offset);
+		const float weight = bilinear.x * bilinear.y * exp(-abs(value.y - depth) / (0.05 * depth)) + 1.0e-4;
+		sum += value.x * weight;
+		weights += weight;
 	}
-	// The corners' winding gives the sign: the vector sum points toward the rectangle as seen from p.
-	const float3 toward = toCorner[0] + toCorner[1] + toCorner[2] + toCorner[3];
-	if (dot(facing, toward) < 0.0)
-		sum = -sum;
-	return max(sum * 0.5, 0.0);
-}
-
-// How much of a local light reaches a surface past its shadow, 0 to 1 (docs/VisualQualityDesign.md, V6b); 1 for a
-// light without one. A point or sphere light's cube face is the major axis from the light; the position moves along
-// the geometric normal by a texel or two of the shadow at its distance, more at grazing light, as the sun's does.
-float RavenLocalShadow(RavenLightData light, float3 position, float3 geometricNormal, float3 l)
-{
-	const uint first = asuint(light.Cone.z);
-	if (first == 0u)
-		return 1.0;
-	const float distance = length(position - light.PositionRange.xyz);
-	const float grazing = 1.0 - saturate(dot(geometricNormal, l));
-	const float3 receiver = position + geometricNormal * (light.Cone.w * distance * RavenShadowNormalOffset(grazing));
-	const float3 fromLight = receiver - light.PositionRange.xyz;
-	uint tile = first - 1u;
-	const uint lightShape = asuint(light.Color.w);
-	if (lightShape == RAVEN_LIGHT_POINT || lightShape == RAVEN_LIGHT_SPHERE)
-	{
-		const float3 axis = abs(fromLight);
-		if (axis.x >= axis.y && axis.x >= axis.z)
-			tile += fromLight.x < 0.0 ? 1u : 0u;
-		else if (axis.y >= axis.z)
-			tile += fromLight.y < 0.0 ? 3u : 2u;
-		else
-			tile += fromLight.z < 0.0 ? 5u : 4u;
-	}
-	const RavenShadowMatrix matrix = RavenShadowMatrices[tile];
-	const float4 clip = matrix.Columns[0] * receiver.x + matrix.Columns[1] * receiver.y + matrix.Columns[2] * receiver.z +
-		matrix.Columns[3];
-	if (clip.w <= 1.0e-6)
-		return 1.0;
-	const float3 projected = clip.xyz / clip.w;
-	const float2 local = projected.xy * 0.5 + 0.5;
-	// Beyond a rect's shadow view its light is unshadowed.
-	if (any(local < 0.0) || any(local > 1.0))
-		return 1.0;
-	const uint perRow = asuint(RavenFrameData.LocalShadows.y);
-	const float2 corner = float2(tile % perRow, tile / perRow) * RAVEN_LOCAL_SHADOW_TILE;
-	// The filter's texels stay inside the tile.
-	const float2 inside = clamp(local * RAVEN_LOCAL_SHADOW_TILE, RAVEN_SHADOW_FILTER_REACH - 0.5,
-		RAVEN_LOCAL_SHADOW_TILE - RAVEN_SHADOW_FILTER_REACH);
-	return RavenShadowFilter(asuint(RavenFrameData.LocalShadows.x), corner + inside - 0.5, RavenFrameData.LocalShadows.zw,
-		min(projected.z, 1.0));
-}
-
-// The local lights of this pixel's cluster (docs/VisualQualityDesign.md, V6): point, sphere, spot and rect, in
-// real-world units, the nearest shadowed (V6b). Sphere and rect highlights come from the most representative point on
-// the light (Karis 2013; Drobot 2014), with the lobe widened to keep their energy.
-float3 RavenLocalLights(RavenFragmentInput input, RavenSurface surface, float3 v, float roughness, float3 f0,
-	float3 diffuseColor, float3 energy)
-{
-	const uint count = asuint(RavenFrameData.LocalLights.x);
-	if (count == 0u)
-		return 0.0;
-	const float viewDepth = RavenViewDepth(input.WorldPosition);
-	const uint slice = uint(clamp(log2(max(viewDepth, 1.0e-4)) * RavenFrameData.Clusters.x + RavenFrameData.Clusters.y, 0.0,
-		RAVEN_CLUSTER_SLICES - 1.0));
-	const uint2 tile = min(uint2(input.Position.xy / RavenFrameData.Clusters.zw),
-		uint2(RAVEN_CLUSTER_TILES_X - 1, RAVEN_CLUSTER_TILES_Y - 1));
-	const uint2 range = RavenClusterRanges[(slice * RAVEN_CLUSTER_TILES_Y + tile.y) * RAVEN_CLUSTER_TILES_X + tile.x];
-	const float3 n = surface.Normal;
-	const float3 p = input.WorldPosition;
-	const float alpha = roughness * roughness;
-	const float3 r = reflect(-v, n);
-	const float3 geometric = normalize(input.Normal);
-	float3 result = 0.0;
-	for (uint i = 0; i < range.y; ++i)
-	{
-		const RavenLightData light = RavenLights[RavenClusterIndices[range.x + i]];
-		const float3 toLight = light.PositionRange.xyz - p;
-		const float distanceSquared = dot(toLight, toLight);
-		const float falloff = RavenLightFalloff(distanceSquared, light.PositionRange.w);
-		if (falloff <= 0.0)
-			continue;
-		const float3 l = toLight * rsqrt(max(distanceSquared, 1.0e-8));
-		const uint shape = asuint(light.Color.w);
-		if (shape == RAVEN_LIGHT_RECT)
-		{
-			// Rect: shines from its front only.
-			const float3 forward = light.Forward.xyz;
-			if (dot(-toLight, forward) <= 0.0)
-				continue;
-			const float3 right = light.Right.xyz * light.Forward.w;
-			const float3 up = cross(light.Right.xyz, forward) * light.Right.w;
-			float3 corners[4] = { light.PositionRange.xyz - right - up, light.PositionRange.xyz + right - up,
-				light.PositionRange.xyz + right + up, light.PositionRange.xyz - right + up };
-			const float window = saturate(1.0 - pow(distanceSquared / (light.PositionRange.w * light.PositionRange.w), 2.0));
-			const float shadow = RavenLocalShadow(light, p, geometric, l);
-			if (shadow <= 0.0)
-				continue;
-			const float irradiance = RavenRectangleIrradiance(p, n, corners) * window * window * shadow;
-			float3 lit = diffuseColor / RavenPi * irradiance;
-			// The highlight: where the reflected ray meets the panel's plane, kept within the panel.
-			const float along = dot(forward, r);
-			float3 nearest = light.PositionRange.xyz;
-			if (along < -1.0e-4)
-			{
-				const float t = dot(light.PositionRange.xyz - p, forward) / along;
-				const float3 hit = p + r * max(t, 0.0) - light.PositionRange.xyz;
-				nearest += light.Right.xyz * clamp(dot(hit, light.Right.xyz), -light.Forward.w, light.Forward.w) +
-					cross(light.Right.xyz, forward) * clamp(dot(hit, cross(light.Right.xyz, forward)), -light.Right.w, light.Right.w);
-			}
-			const float3 toNearest = nearest - p;
-			const float nearestSquared = max(dot(toNearest, toNearest), 1.0e-6);
-			const float3 specularDirection = toNearest * rsqrt(nearestSquared);
-			const float area = 4.0 * light.Forward.w * light.Right.w;
-			const float equivalentRadius = sqrt(area / RavenPi);
-			const float widened = saturate(alpha + equivalentRadius / (2.0 * sqrt(nearestSquared)));
-			const float normalization = (alpha * alpha) / max(widened * widened, 1.0e-6);
-			const float solidAngle = area * saturate(dot(-specularDirection, forward)) / nearestSquared;
-			lit += RavenSpecular(n, v, specularDirection, widened, f0, energy) * saturate(dot(n, specularDirection)) *
-				solidAngle * normalization * window * window * shadow;
-			result += lit * light.Color.rgb;
-			continue;
-		}
-		const float nol = saturate(dot(n, l));
-		if (nol <= 0.0)
-			continue;
-		float intensity = falloff;
-		if (shape == RAVEN_LIGHT_SPOT)
-		{
-			// Spot: full inside the inner angle, nothing past the outer one, smooth between.
-			const float cone = saturate((dot(-l, light.Forward.xyz) - light.Cone.x) * light.Cone.y);
-			intensity *= cone * cone;
-			if (intensity <= 0.0)
-				continue;
-		}
-		intensity *= RavenLocalShadow(light, p, geometric, l);
-		if (intensity <= 0.0)
-			continue;
-		float3 specularDirection = l;
-		float normalization = 1.0;
-		float lobe = alpha;
-		if (shape == RAVEN_LIGHT_SPHERE && light.Forward.w > 0.0)
-		{
-			// Sphere: the highlight comes from the point of the ball nearest the reflected ray.
-			const float3 centerToRay = dot(toLight, r) * r - toLight;
-			const float3 closest = toLight + centerToRay * saturate(light.Forward.w * rsqrt(max(dot(centerToRay, centerToRay), 1.0e-8)));
-			specularDirection = normalize(closest);
-			lobe = saturate(alpha + light.Forward.w / (2.0 * sqrt(distanceSquared)));
-			normalization = (alpha * alpha) / max(lobe * lobe, 1.0e-6);
-		}
-		const float3 specular = RavenSpecular(n, v, specularDirection, lobe, f0, energy) * normalization;
-		result += (diffuseColor / RavenPi + specular) * light.Color.rgb * intensity * nol;
-	}
-	return result;
+	return sum / weights;
 }
 
 // The surface lit by the sun and the sky in real-world units and exposed by the camera
 // (docs/VisualQualityDesign.md, V-D), with the sun's cascaded shadow (T8), the sky's reflections and diffuse
-// light (V4) and the local lights (V6): GGX specular with height-correlated Smith visibility and Schlick
+// light (V4), the local lights (V6), ambient occlusion and height fog (V7): GGX specular with height-correlated Smith visibility and Schlick
 // Fresnel, Lambert diffuse, and multiple-scattering energy compensation, so rough metals do not darken.
 // Unlit materials return their base color as it should appear on screen, without exposure.
 float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 {
 	const MaterialData material = RavenMaterials[input.Material];
 	if ((material.Flags & RAVEN_MATERIAL_LIT) == 0)
-		return surface.BaseColor;
+		return RavenFogSurface(input, surface.BaseColor);
 	const float3 n = surface.Normal;
 	const float3 v = normalize(RavenFrameData.CameraPosition.xyz - input.WorldPosition);
 	const float3 l = -RavenFrameData.SunDirection.xyz;
@@ -645,6 +381,11 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	// The sun's shadow, sampled only where the sun reaches the surface.
 	const float shadow = nol > 0.0 ? RavenSunShadow(input.WorldPosition, normalize(input.Normal)) : 0.0;
 	const float3 sun = (diffuseColor / RavenPi + specular) * RavenFrameData.SunIlluminance.rgb * nol * shadow;
+	// Ambient light reaches less of a surface in creases and corners: the material's own occlusion or the screen's,
+	// whichever darkens more (V7), and for reflections the specular occlusion of Lagarde and de Rousiers 2014. Direct
+	// light from the sun and local lights has its shadows instead.
+	const float ambient = min(surface.Occlusion, RavenAmbientOcclusion(input));
+	const float specularOcclusion = saturate(pow(nov + ambient, exp2(-16.0 * roughness - 1.0)) - 1.0 + ambient);
 	float3 sky;
 	if (reflections != 0)
 	{
@@ -652,15 +393,20 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 		const float levels = float(asuint(RavenFrameData.Environment.w));
 		const float3 reflected = RavenSampleSky(reflections, reflect(-v, n), roughness * (levels - 1.0));
 		const float3 diffuse = RavenSampleSky(asuint(RavenFrameData.Environment.y), n, 0.0);
-		sky = (diffuseColor * diffuse + reflected * (f0 * environment.x + environment.y) * energy) * surface.Occlusion;
+		sky = diffuseColor * diffuse * ambient + reflected * (f0 * environment.x + environment.y) * energy * specularOcclusion;
 	}
 	else
-		sky = (diffuseColor + (f0 * environment.x + environment.y) * energy) * RavenFrameData.SkyLuminance.rgb *
-			surface.Occlusion;
+		sky = (diffuseColor * ambient + (f0 * environment.x + environment.y) * energy * specularOcclusion) *
+			RavenFrameData.SkyLuminance.rgb;
 	const float3 local = RavenLocalLights(input, surface, v, roughness, f0, diffuseColor, energy);
 	float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;
+	// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)
+	color = RavenFogSurface(input, color);
 	if (asuint(RavenFrameData.Debug.x) == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
+	// The ambient occlusion view shows the occlusion itself, unexposed (T14).
+	if (asuint(RavenFrameData.Debug.x) == 2u)
+		color = ambient;
 	return color;
 }
 

@@ -54,6 +54,14 @@ struct FrameData
 	// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element and Y its tiles per row
 	// (asuint), Z and W one over its width and height in texels.
 	float4 LocalShadows;
+	// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred half-resolution image's bindless element
+	// (asuint), 0 for none; Z, W its width and height in texels.
+	float4 AmbientOcclusion;
+	// Height fog (V7): X the extinction at the base height in 1/m, 0 for no fog; Y how fast it thins with height, in
+	// 1/m; Z the base height in metres; W the sun's forward scattering (Henyey-Greenstein g).
+	float4 Fog;
+	// RGB: the fog's albedo.
+	float4 FogColor;
 };
 
 // World to one shadow tile's clip space (V6b), as four columns.

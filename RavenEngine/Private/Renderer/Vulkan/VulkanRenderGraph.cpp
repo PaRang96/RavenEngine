@@ -66,8 +66,10 @@ namespace Raven
 			throw std::invalid_argument("Render graph image '" + desc.Name + "' needs a format");
 		if ((desc.Extent.width == 0) != (desc.Extent.height == 0))
 			throw std::invalid_argument("Render graph image '" + desc.Name + "' needs both sizes or neither");
+		if (desc.Divisor == 0)
+			throw std::invalid_argument("Render graph image '" + desc.Name + "' needs a divisor of at least 1");
 		if (desc.Extent.width == 0)
-			desc.Extent = m_Extent;
+			desc.Extent = { (m_Extent.width + desc.Divisor - 1) / desc.Divisor, (m_Extent.height + desc.Divisor - 1) / desc.Divisor };
 		Image image;
 		image.Depth = IsDepthFormat(desc.Format);
 		image.Desc = std::move(desc);
@@ -114,6 +116,14 @@ namespace Raven
 			if (image == Output)
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' cannot read the output image");
 			m_Images[image].Usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+		}
+		for (const auto image : pass.ComputeWrites)
+		{
+			check(image);
+			if (image == Output || m_Images[image].Depth || !pass.Colors.empty() || pass.Depth)
+				throw std::invalid_argument("Render graph pass '" + pass.Name +
+					"' writes a storage image, which needs a color image and a pass without attachments");
+			m_Images[image].Usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 		}
 		if (!pass.Record)
 			throw std::invalid_argument("Render graph pass '" + pass.Name + "' records nothing");
@@ -208,6 +218,13 @@ namespace Raven
 	std::uint32_t VulkanRenderGraph::GetBindlessElement(ImageId image, std::size_t slot) const
 	{
 		return m_Images.at(image).Slots.at(slot).Bindless;
+	}
+
+	VkImageView VulkanRenderGraph::GetView(ImageId image, std::size_t slot) const
+	{
+		if (!m_Compiled || image == Output)
+			throw std::logic_error("Render graph image views exist after Compile, and not for the output");
+		return m_Images.at(image).Slots.at(slot).View;
 	}
 
 	VkFormat VulkanRenderGraph::GetFormat(ImageId image) const
@@ -309,6 +326,10 @@ namespace Raven
 					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR, false }, false,
 					read == RenderImageRead::FragmentPrevious ? PreviousSlot(slot) : slot);
 			}
+			// A compute write covers the whole image, so its earlier contents are discarded.
+			for (const auto image : pass.ComputeWrites)
+				use(image, { VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+					VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR, true }, true, slot);
 			std::vector<VkRenderingAttachmentInfoKHR> colors;
 			colors.reserve(pass.Colors.size());
 			for (const auto& color : pass.Colors)

@@ -191,6 +191,8 @@ namespace Raven
 		std::optional<float> m_AdaptedEv100;
 		// The local lights and their clusters (V6).
 		VulkanLights m_Lights;
+		// Ambient occlusion's compute passes (V7).
+		VulkanAmbientOcclusion m_Ambient;
 		VulkanEnvironment::Programs GetEnvironmentPrograms(const std::vector<ShaderLibrary::Candidate>* candidates = nullptr);
 		// Bumped when managed mesh contents are swapped or released; the GPU scene's resident mesh
 		// table re-resolves on a change (B0 contract 3).
@@ -269,7 +271,9 @@ namespace Raven
 		  m_Environment(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
 		  m_Exposure(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
 			  m_Shaders.Get(ShaderProgram::ExposureHistogram)),
-		  m_Lights(m_Device, m_PhysicalDevice, m_Timeline, m_FrameLayout.Get(), m_Shaders.Get(ShaderProgram::LightClusters))
+		  m_Lights(m_Device, m_PhysicalDevice, m_Timeline, m_FrameLayout.Get(), m_Shaders.Get(ShaderProgram::LightClusters)),
+		  m_Ambient(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::AmbientTrace),
+			  m_Shaders.Get(ShaderProgram::AmbientBlur))
 	{
 		Log(LogLevel::Info,
 			std::string("Selected GPU: ") +
@@ -325,7 +329,7 @@ namespace Raven
 				m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
 				m_Shaders.Get(ShaderProgram::SkyFragment) };
 			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, m_PhysicalDevice.QueueFamilies.Graphics.value(),
-				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights,
+				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
 				shaders,
 				m_Timeline,
 				m_ShadowSettings.Resolution, GetAntiAliasingSetup(),
@@ -575,6 +579,8 @@ namespace Raven
 				auto sky = EnvironmentFragmentInterface({ offsetof(Constants, ClipToDirection), offsetof(Constants, Source),
 					offsetof(Constants, Rotation), offsetof(Constants, Sun), offsetof(Constants, SunColor) }, 4);
 				sky.Outputs.push_back({ 1, 2 });
+				// The frame uniform, for the fog toward the sky (V7).
+				sky.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
 				CheckShaderInterface(words, sky);
 				break;
 			}
@@ -593,6 +599,12 @@ namespace Raven
 				break;
 			case ShaderProgram::LightClusters:
 				CheckShaderInterface(words, VulkanLights::GetInterface());
+				break;
+			case ShaderProgram::AmbientTrace:
+				CheckShaderInterface(words, VulkanAmbientOcclusion::GetTraceInterface());
+				break;
+			case ShaderProgram::AmbientBlur:
+				CheckShaderInterface(words, VulkanAmbientOcclusion::GetBlurInterface());
 				break;
 			default:
 				// A new program needs its own check and group here and in ApplyShaderReloads. This runs on
@@ -633,6 +645,7 @@ namespace Raven
 		std::vector<ShaderLibrary::Candidate> overlay;
 		std::vector<ShaderLibrary::Candidate> toneMap;
 		std::vector<ShaderLibrary::Candidate> depthRange;
+		std::vector<ShaderLibrary::Candidate> ambient;
 		std::vector<ShaderLibrary::Candidate> lit;
 		for (auto& candidate : m_Shaders.TakeReady())
 		{
@@ -647,6 +660,7 @@ namespace Raven
 			// Every full-screen pipeline draws with ToneMapVertex's triangle, so they publish together.
 			case ShaderReloadGroup::FullScreen: toneMap.push_back(std::move(candidate)); break;
 			case ShaderReloadGroup::Measurement: depthRange.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::AmbientOcclusion: ambient.push_back(std::move(candidate)); break;
 			default: throw std::logic_error("A shader program has an unknown reload group");
 			}
 		}
@@ -719,6 +733,11 @@ namespace Raven
 			m_DepthRange.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::DepthRange));
 			m_Exposure.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::ExposureHistogram));
 			m_Lights.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::LightClusters));
+		});
+		publish("Ambient occlusion", ambient, [&]
+		{
+			m_Ambient.ReplacePipelines(WordsOf(m_Shaders, ambient, ShaderProgram::AmbientTrace),
+				WordsOf(m_Shaders, ambient, ShaderProgram::AmbientBlur));
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();

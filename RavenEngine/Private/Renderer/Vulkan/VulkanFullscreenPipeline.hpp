@@ -20,6 +20,8 @@ namespace Raven
 		{
 			VkFormat Motion = VK_FORMAT_UNDEFINED;
 			VkFormat Depth = VK_FORMAT_UNDEFINED;
+			// The frame uniform's set, bound at set 1, for a pass that reads the frame (the sky's fog, V7).
+			VkDescriptorSetLayout Frame = VK_NULL_HANDLE;
 		};
 
 		VulkanFullscreenPipeline(const VulkanDevice& device, VkFormat outputFormat, VkDescriptorSetLayout bindlessLayout,
@@ -27,8 +29,10 @@ namespace Raven
 			std::uint32_t constantBytes, const char* name, const SceneTargets& scene = {});
 		~VulkanFullscreenPipeline();
 
-		// constants holds exactly the pipeline's constant bytes.
-		void Record(VkCommandBuffer commands, VkDescriptorSet bindless, std::span<const std::byte> constants) const;
+		// constants holds exactly the pipeline's constant bytes; frame is the frame set exactly when the pipeline
+		// was made with a frame layout.
+		void Record(VkCommandBuffer commands, VkDescriptorSet bindless, std::span<const std::byte> constants,
+			VkDescriptorSet frame = VK_NULL_HANDLE) const;
 
 		VulkanFullscreenPipeline(const VulkanFullscreenPipeline&) = delete;
 		VulkanFullscreenPipeline& operator=(const VulkanFullscreenPipeline&) = delete;
@@ -38,6 +42,7 @@ namespace Raven
 
 		VkDevice m_Device = VK_NULL_HANDLE;
 		std::uint32_t m_ConstantBytes = 0;
+		bool m_ReadsFrame = false;
 		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
 		VkPipeline m_Pipeline = VK_NULL_HANDLE;
 	};

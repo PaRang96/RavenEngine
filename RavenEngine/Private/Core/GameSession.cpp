@@ -11,6 +11,7 @@
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
+#include "Raven/Components/FogComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Renderer/LightUnits.hpp"
 #include "Raven/Components/TransformComponent.hpp"
@@ -132,10 +133,10 @@ namespace Raven
 		// Cycles the lit-mesh debug views (docs/HotReloadDesign.md, H3).
 		if (requests.CycleRenderView)
 		{
-			constexpr std::array<std::pair<RenderView, const char*>, 5> views{ {
+			constexpr std::array<std::pair<RenderView, const char*>, 6> views{ {
 				{ RenderView::Shaded, "shaded" }, { RenderView::Unlit, "unlit" },
 				{ RenderView::Normals, "normals" }, { RenderView::Wireframe, "wireframe" },
-				{ RenderView::ShadowCascades, "shadow cascades" } } };
+				{ RenderView::ShadowCascades, "shadow cascades" }, { RenderView::AmbientOcclusion, "ambient occlusion" } } };
 			auto index = static_cast<std::size_t>(m_Renderer.GetRenderView());
 			do
 				index = (index + 1) % views.size();
@@ -540,12 +541,9 @@ namespace Raven
 		Log(LogLevel::Warning, reason);
 	}
 
-	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
-		std::span<const DebugLineVertex> debugLines)
+	// The engine tag names the camera; without one, the first camera of the scene is used.
+	ECS::Entity GameSession::SelectCamera(const SceneAccess& access) const
 	{
-		auto& scene = m_Session->GetActive();
-		const auto access = scene.GetAccess();
-		// The engine tag names the camera; without one, the first camera of the scene is used.
 		ECS::Entity camera;
 		access.View<const ECS::ActiveCameraComponent, const ECS::CameraComponent>().Each(
 			[&camera](ECS::Entity entity, const ECS::ActiveCameraComponent&, const ECS::CameraComponent&)
@@ -559,53 +557,44 @@ namespace Raven
 				camera = entity;
 				return false;
 			});
-		// Spatial sounds are heard from the camera that draws the frame.
+		return camera;
+	}
+
+	// Spatial sounds are heard from the camera that draws the frame.
+	void GameSession::UpdateListener(const SceneAccess& access, ECS::Entity camera)
+	{
 		if (const auto* view = camera.IsNull() ? nullptr : access.TryGet<const ECS::WorldTransformComponent>(camera))
 			m_Audio.SetListener({ view->World(0, 3), view->World(1, 3), view->World(2, 3) },
 				{ view->World(0, 0), view->World(1, 0), view->World(2, 0) });
 		else
 			m_Audio.ClearListener();
 		m_Audio.Update();
-		// The scene's first light, exposed by the camera that draws the frame (docs/VisualQualityDesign.md, V-D).
-		const auto* exposureLens = camera.IsNull() ? nullptr : access.TryGet<const ECS::CameraComponent>(camera);
-		const float exposure = exposureLens ? exposureLens->ExposureEv100 : SceneLighting{}.ExposureEv100;
-		SceneLighting lighting;
-		lighting.ExposureEv100 = exposure;
-		// The camera's look; its grading table is a texture the scene leases (docs/VisualQualityDesign.md, V5).
+	}
+
+	// The camera's look; its grading table is a texture the scene leases (docs/VisualQualityDesign.md, V5).
+	SceneLook GameSession::LookFromCamera(const ECS::CameraComponent& lens)
+	{
 		SceneLook look;
-		if (exposureLens)
-		{
-			const auto& lens = *exposureLens;
-			look.AutoExposure = lens.ExposureMode == ECS::CameraExposureMode::Automatic;
-			look.Compensation = lens.ExposureCompensation;
-			look.MinEv100 = lens.AutoExposureMinEv100;
-			look.MaxEv100 = lens.AutoExposureMaxEv100;
-			look.AdaptationSeconds = lens.AdaptationSeconds;
-			look.ToneMapper = lens.ToneMapper;
-			look.Contrast = lens.Contrast;
-			look.Saturation = lens.Saturation;
-			look.WhiteBalance = lens.WhiteBalance;
-			if (lens.GradingTable.IsValid())
-			{
-				auto& active = m_Session->GetActive();
-				const auto* table = active.FindAsset(lens.GradingTable.Id);
-				if (!table || table->GetKind() != AssetKind::Texture)
-					table = active.TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id, AssetKind::Texture);
-				if (table && table->IsReady())
-					look.GradingTable = table->GetTexture().GetBindlessIndex();
-			}
-		}
-		AssetId skyId;
-		access.View<const ECS::LightingComponent>().Each([&lighting, &skyId, exposure](ECS::Entity,
-			const ECS::LightingComponent& value)
-		{
-			lighting = value.GetLighting(exposure);
-			skyId = value.Sky.Id;
-			return false;
-		});
-		lighting.Look = look;
-		// Local lights where their entities are this frame (docs/VisualQualityDesign.md, V6); lights with values no
-		// light can have are left out.
+		look.AutoExposure = lens.ExposureMode == ECS::CameraExposureMode::Automatic;
+		look.Compensation = lens.ExposureCompensation;
+		look.MinEv100 = lens.AutoExposureMinEv100;
+		look.MaxEv100 = lens.AutoExposureMaxEv100;
+		look.AdaptationSeconds = lens.AdaptationSeconds;
+		look.ToneMapper = lens.ToneMapper;
+		look.Contrast = lens.Contrast;
+		look.Saturation = lens.Saturation;
+		look.WhiteBalance = lens.WhiteBalance;
+		if (lens.GradingTable.IsValid())
+			if (const auto* table = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id,
+				AssetKind::Texture); table && table->IsReady())
+				look.GradingTable = table->GetTexture().GetBindlessIndex();
+		return look;
+	}
+
+	// Local lights where their entities are this frame (docs/VisualQualityDesign.md, V6); a light with a value no light
+	// can have, or a transform it cannot use, is left out with one log line.
+	void GameSession::GatherLocalLights(const SceneAccess& access)
+	{
 		m_LocalLights.clear();
 		access.View<const ECS::LocalLightComponent, const ECS::WorldTransformComponent>().Each(
 			[this](ECS::Entity entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
@@ -652,17 +641,72 @@ namespace Raven
 				light.CastShadows = value.CastShadows;
 				m_LocalLights.push_back(light);
 			});
+	}
+
+	// The scene's height fog (docs/VisualQualityDesign.md, V7) in the renderer's terms; a fog with a value outside its
+	// range is left out, reported once until it changes, and the rest of the lighting stays (docs/CodingRules.md,
+	// rule 12).
+	SceneFog GameSession::GatherFog(const SceneAccess& access)
+	{
+		SceneFog fog;
+		access.View<const ECS::FogComponent>().Each([this, &fog](ECS::Entity, const ECS::FogComponent& value)
+		{
+			using namespace LightLimits;
+			const auto valid = [](float number, float low, float high) { return std::isfinite(number) && number >= low && number <= high; };
+			const bool albedo = valid(value.Albedo.X, 0.0f, 1.0f) && valid(value.Albedo.Y, 0.0f, 1.0f) &&
+				valid(value.Albedo.Z, 0.0f, 1.0f);
+			const char* problem = !valid(value.VisibilityMeters, MinFogVisibility, MaxFogVisibility) ?
+				"its visibility must be 1 to 1,000,000 m" : !std::isfinite(value.BaseHeight) ? "its base height must be finite" :
+				!valid(value.HalvingHeight, MinFogHalvingHeight, MaxFogHalvingHeight) ? "its halving height must be 0.1 to 100,000 m" :
+				!albedo ? "each albedo channel must be 0 to 1" :
+				!valid(value.SunScattering, 0.0f, MaxFogSunScattering) ? "its sun scattering must be 0 to 0.95" : nullptr;
+			if (problem)
+			{
+				if (m_FogProblem != problem)
+					Log(LogLevel::Warning, std::string("Scene fog ignored: ") + problem);
+				m_FogProblem = problem;
+				return false;
+			}
+			m_FogProblem.clear();
+			// Visibility is where transmittance falls to 2%: extinction = -ln(0.02) / visibility.
+			constexpr float ContrastThreshold = 3.912f;
+			fog.Extinction = ContrastThreshold / value.VisibilityMeters;
+			fog.HeightFalloff = 0.693147f / value.HalvingHeight;
+			fog.BaseHeight = value.BaseHeight;
+			fog.SunScattering = value.SunScattering;
+			fog.Albedo = value.Albedo;
+			return false;
+		});
+		return fog;
+	}
+
+	// The scene's first light, exposed and looked at by the camera that draws the frame (docs/VisualQualityDesign.md,
+	// V-D), with its sky, local lights and fog.
+	SceneLighting GameSession::BuildLighting(const SceneAccess& access, ECS::Entity camera)
+	{
+		const auto* lens = camera.IsNull() ? nullptr : access.TryGet<const ECS::CameraComponent>(camera);
+		const float exposure = lens ? lens->ExposureEv100 : SceneLighting{}.ExposureEv100;
+		SceneLighting lighting;
+		lighting.ExposureEv100 = exposure;
+		AssetId skyId;
+		access.View<const ECS::LightingComponent>().Each([&lighting, &skyId, exposure](ECS::Entity,
+			const ECS::LightingComponent& value)
+		{
+			lighting = value.GetLighting(exposure);
+			skyId = value.Sky.Id;
+			return false;
+		});
+		if (lens)
+			lighting.Look = LookFromCamera(*lens);
+		GatherLocalLights(access);
 		lighting.LocalLights = m_LocalLights;
 		// A sky photograph is leased with the scene like any asset; it lights the frame once it has loaded
 		// (docs/VisualQualityDesign.md, V4).
 		if (skyId.IsValid())
 		{
 			lighting.UsesSkyImage = true;
-			auto& active = m_Session->GetActive();
-			const auto* lease = active.FindAsset(skyId);
-			if (!lease || lease->GetKind() != AssetKind::Sky)
-				lease = active.TryUseAsset(m_Project.GetCatalog(), skyId, AssetKind::Sky);
-			if (lease && lease->IsReady())
+			if (const auto* lease = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), skyId, AssetKind::Sky);
+				lease && lease->IsReady())
 				lighting.Sky = lease->GetSky();
 		}
 		// Authored lighting can hold any finite value (dump/apply); invalid lighting draws with the
@@ -679,6 +723,18 @@ namespace Raven
 			m_LightingProblem = error.what();
 			lighting = SceneLighting{};
 		}
+		lighting.Fog = GatherFog(access);
+		return lighting;
+	}
+
+	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
+		std::span<const DebugLineVertex> debugLines)
+	{
+		auto& scene = m_Session->GetActive();
+		const auto access = scene.GetAccess();
+		const auto camera = SelectCamera(access);
+		UpdateListener(access, camera);
+		const auto lighting = BuildLighting(access, camera);
 		const auto rendered = renderer.DrawFrame([&](std::uint32_t width, std::uint32_t height) -> std::optional<CameraView>
 		{
 			if (camera.IsNull())
@@ -701,23 +757,34 @@ namespace Raven
 		if (m_Text)
 			m_Text->EndFrame(rendered.has_value());
 
-		if (m_MeshReloadAwaitingPresent || m_TextureReloadAwaitingPresent)
-		{
-			const auto present = std::chrono::steady_clock::now();
-			const std::chrono::duration<double, std::milli> frame = present - m_ReloadApplied;
-			const auto clock = std::chrono::duration_cast<std::chrono::nanoseconds>(present.time_since_epoch()).count();
-			if (rendered)
-			{
-				if (m_MeshReloadAwaitingPresent)
-					Log(LogLevel::Info, std::format("FBX reload presented: frame {:.3f} ms, clock {} ns", frame.count(), clock));
-				if (m_TextureReloadAwaitingPresent)
-					Log(LogLevel::Info, std::format("Texture reload presented: frame {:.3f} ms, clock {} ns", frame.count(), clock));
-				m_MeshReloadAwaitingPresent = m_TextureReloadAwaitingPresent = false;
-			}
-		}
+		ReportPresentedReloads(rendered.has_value());
 		if (!rendered)
 			return false;
+		QueuePicks(scene, camera, input, rendered->Camera, rendered->Width, rendered->Height);
+		return true;
+	}
 
+	// The log lines that close an FBX or texture reload's timing, once its first frame is presented.
+	void GameSession::ReportPresentedReloads(bool rendered)
+	{
+		if (!m_MeshReloadAwaitingPresent && !m_TextureReloadAwaitingPresent)
+			return;
+		const auto present = std::chrono::steady_clock::now();
+		const std::chrono::duration<double, std::milli> frame = present - m_ReloadApplied;
+		const auto clock = std::chrono::duration_cast<std::chrono::nanoseconds>(present.time_since_epoch()).count();
+		if (!rendered)
+			return;
+		if (m_MeshReloadAwaitingPresent)
+			Log(LogLevel::Info, std::format("FBX reload presented: frame {:.3f} ms, clock {} ns", frame.count(), clock));
+		if (m_TextureReloadAwaitingPresent)
+			Log(LogLevel::Info, std::format("Texture reload presented: frame {:.3f} ms, clock {} ns", frame.count(), clock));
+		m_MeshReloadAwaitingPresent = m_TextureReloadAwaitingPresent = false;
+	}
+
+	// Left presses in the drawn frame pick through the camera that drew it, for the next frame's systems.
+	void GameSession::QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input, const CameraView& view,
+		std::uint32_t width, std::uint32_t height)
+	{
 		const auto* lens = scene.FindComponent<ECS::CameraComponent>(camera);
 		for (const InputEvent& press : input.Events)
 		{
@@ -726,12 +793,12 @@ namespace Raven
 				static_cast<std::uint32_t>(press.X) >= press.FramebufferWidth ||
 				static_cast<std::uint32_t>(press.Y) >= press.FramebufferHeight)
 				continue;
-			const double pixelX = (press.X + 0.5) * rendered->Width / press.FramebufferWidth;
-			const double pixelY = (press.Y + 0.5) * rendered->Height / press.FramebufferHeight;
-			const auto ray = ScreenPointToRay(rendered->Camera, rendered->Width, rendered->Height, pixelX, pixelY);
+			const double pixelX = (press.X + 0.5) * width / press.FramebufferWidth;
+			const double pixelY = (press.Y + 0.5) * height / press.FramebufferHeight;
+			const auto ray = ScreenPointToRay(view, width, height, pixelX, pixelY);
 			if (!ray)
 				continue;
-			const auto distance = RayDistanceToFarPlane(rendered->Camera, *ray, lens->FarPlane);
+			const auto distance = RayDistanceToFarPlane(view, *ray, lens->FarPlane);
 			if (!distance)
 				continue;
 			if (const auto picked = Pick(*ray, *distance))
@@ -743,6 +810,5 @@ namespace Raven
 					static_cast<double>(stats.QueryNanoseconds) / 1e6, stats.Bodies));
 			}
 		}
-		return true;
 	}
 }

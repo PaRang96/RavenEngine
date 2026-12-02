@@ -314,9 +314,9 @@ def live(executable, source, directory, capture=True):
             measurements["shader-superseded-save"] = (start, int(lines[-1]), "presentation clock")
             warm_image = change_shader("shader-restored-warm", warm, original_image)
 
-            header_base = b"float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;"
-            header_green = originals[header].replace(header_base,
-                b"float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x * float3(0.6, 1.0, 0.6);")
+            # A comment marker after RavenShade's color sum, so edits to the sum itself never move the fixture.
+            header_marker = b"// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)"
+            header_green = originals[header].replace(header_marker, header_marker + b"\n\tcolor *= float3(0.6, 1.0, 0.6);", 1)
             check(header_green != originals[header], "Material header fixture moved")
             count = app.count(shader_marker) + 1
             start = save(header, header_green)
@@ -368,7 +368,7 @@ def live(executable, source, directory, capture=True):
                          b"Color.vert.hlsl: Incompatible shader: set 2 binding 0 element stride 144",
                          b"Cull.comp.hlsl: Incompatible shader: set 0 binding 0 element stride 144")
             previous = warm_image
-            for view in ("unlit", "normals", "wireframe", "shadow cascades"):
+            for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion"):
                 count = app.count(b"Render view: ") + 1
                 app.tap(0x76, 0x41)
                 app.marker(f"Render view: {view}".encode(), 1)

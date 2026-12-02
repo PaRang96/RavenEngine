@@ -77,8 +77,10 @@ namespace Raven
 			const VkPushConstantRange constants{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, constantBytes };
 			VkPipelineLayoutCreateInfo layoutInfo{};
 			layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-			layoutInfo.setLayoutCount = 1;
-			layoutInfo.pSetLayouts = &bindlessLayout;
+			const std::array<VkDescriptorSetLayout, 2> setLayouts{ bindlessLayout, scene.Frame };
+			m_ReadsFrame = scene.Frame != VK_NULL_HANDLE;
+			layoutInfo.setLayoutCount = m_ReadsFrame ? 2u : 1u;
+			layoutInfo.pSetLayouts = setLayouts.data();
 			layoutInfo.pushConstantRangeCount = 1;
 			layoutInfo.pPushConstantRanges = &constants;
 			VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -124,12 +126,16 @@ namespace Raven
 	}
 
 	void VulkanFullscreenPipeline::Record(VkCommandBuffer commands, VkDescriptorSet bindless,
-		std::span<const std::byte> constants) const
+		std::span<const std::byte> constants, VkDescriptorSet frame) const
 	{
 		if (constants.size() != m_ConstantBytes)
 			throw std::invalid_argument("Full-screen pass constants do not match the pipeline");
+		if ((frame != VK_NULL_HANDLE) != m_ReadsFrame)
+			throw std::invalid_argument("A full-screen pass binds the frame set exactly when its pipeline reads it");
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Pipeline);
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout, 0, 1, &bindless, 0, nullptr);
+		const std::array<VkDescriptorSet, 2> sets{ bindless, frame };
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout, 0, m_ReadsFrame ? 2u : 1u, sets.data(),
+			0, nullptr);
 		vkCmdPushConstants(commands, m_Layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, m_ConstantBytes, constants.data());
 		vkCmdDraw(commands, 3, 1, 0, 0);
 	}

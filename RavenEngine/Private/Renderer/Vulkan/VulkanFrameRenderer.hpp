@@ -18,6 +18,7 @@
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
+#include "Renderer/Vulkan/VulkanAmbientOcclusion.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
 
@@ -46,6 +47,9 @@ namespace Raven
 		// Each pixel's motion since the previous frame, for temporal anti-aliasing (docs/VisualQualityDesign.md,
 		// V-C); 65504 in both channels leaves it to the camera.
 		static constexpr VkFormat SceneMotionFormat = VK_FORMAT_R16G16_SFLOAT;
+		// Ambient occlusion's images (docs/VisualQualityDesign.md, V7): visibility and view depth. rgba16f is the
+		// smallest float format every device can write as a storage image without an extra feature.
+		static constexpr VkFormat AmbientFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
 
@@ -223,7 +227,8 @@ namespace Raven
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
-			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, const Shaders& shaders,
+			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
+			const Shaders& shaders,
 			VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -304,14 +309,28 @@ namespace Raven
 
 		RingOffsets Upload(Frame& frame, const VulkanDrawQueue& queue, RenderView view);
 		void BuildGraph(const VulkanSwapchain& swapchain);
+		void DeclareImages();
+		void AddPreparePasses();
+		void AddShadowPasses();
+		void AddScenePasses();
+		void AddOutputPasses();
+		void RecordAmbientTrace(const VulkanRenderGraph::PassContext& context) const;
+		void RecordAmbientBlur(const VulkanRenderGraph::PassContext& context) const;
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordDepth(const VulkanRenderGraph::PassContext& context) const;
 		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines).
-		static bool UsesDepthPrepass(RenderView view) noexcept
+		// Whether the view shows the scene's light, which automatic exposure measures; the others (unlit, normals,
+		// ambient occlusion) hold the exposure where it was, so switching back needs no readaptation.
+		static bool MeasuresExposure(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe;
+		}
+		static bool UsesDepthPrepass(RenderView view) noexcept
+		{
+			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
+				view == RenderView::AmbientOcclusion;
 		}
 		void RecordSky(const VulkanRenderGraph::PassContext& context) const;
 		void RecordScene(const VulkanRenderGraph::PassContext& context) const;
@@ -346,6 +365,7 @@ namespace Raven
 		VulkanEnvironment& m_Environment;
 		VulkanExposure& m_Exposure;
 		VulkanLights& m_Lights;
+		VulkanAmbientOcclusion& m_Ambient;
 		// The local lights each slot's frame lists.
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;
@@ -377,6 +397,11 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_ShadowAtlas = 0;
 		// The local lights' shadow tiles (V6b).
 		VulkanRenderGraph::ImageId m_LocalShadowAtlas = 0;
+		// Ambient occlusion, traced and blurred (V7).
+		VulkanRenderGraph::ImageId m_AmbientTraced = 0;
+		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
+		// Counts recorded frames, so ambient occlusion's noise turns from frame to frame under temporal anti-aliasing.
+		mutable std::uint32_t m_AmbientFrame = 0;
 		std::uint32_t m_ShadowResolution = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
