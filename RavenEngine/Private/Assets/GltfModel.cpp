@@ -25,8 +25,8 @@ namespace Raven
 {
 	namespace
 	{
-		constexpr std::size_t MaxFileBytes = 1024ull * 1024 * 1024;
-		constexpr std::size_t MaxTriangles = 16 * 1024 * 1024;
+		// Each external .bin buffer of a .gltf; the model file itself has MaxModelFileBytes.
+		constexpr std::size_t MaxBufferBytes = 1024ull * 1024 * 1024;
 
 		[[noreturn]] void GltfError(const std::filesystem::path& path, const std::string& reason)
 		{
@@ -38,7 +38,7 @@ namespace Raven
 		{
 			try
 			{
-				const auto bytes = Files::ReadBinary(PathFromUtf8(path), MaxFileBytes);
+				const auto bytes = Files::ReadBinary(PathFromUtf8(path), MaxBufferBytes);
 				void* copy = std::malloc(std::max<std::size_t>(bytes.size(), 1));
 				if (!copy)
 					return cgltf_result_out_of_memory;
@@ -328,7 +328,7 @@ namespace Raven
 			if (count % 3 != 0)
 				GltfError(path, "a triangle list's index count is not a multiple of 3");
 			triangles += count / 3;
-			if (triangles > MaxTriangles)
+			if (triangles > MaxModelTriangles)
 				GltfError(path, "the mesh exceeds the triangle limit");
 
 			// Normals take the inverse transpose of the linear part; a mirroring transform flips tangents' W.

@@ -3,6 +3,7 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/FbxMesh.hpp"
 #include "Assets/GltfModel.hpp"
+#include "Raven/Core/Files.hpp"
 #include "Raven/Core/PathText.hpp"
 
 #include <stdexcept>
@@ -20,8 +21,7 @@ namespace Raven
 
 	std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path)
 	{
-		// The same limit for every format.
-		return ReadFbxBytes(path);
+		return Files::ReadBinary(path, MaxModelFileBytes);
 	}
 
 	ModelMesh DecodeModelMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part)

@@ -12,7 +12,6 @@
 
 namespace Raven
 {
-	std::vector<std::byte> ReadFbxBytes(const std::filesystem::path& path);
 	// With an empty part: every mesh of the file merged in model space, which is what the file's own ID
 	// draws (one mesh, as before B7). With a part's name path: that node's mesh in its own space, which an
 	// entity with the node's transform places. Throws when the part is not in the file.

@@ -37,6 +37,15 @@ namespace Raven
 	};
 
 
+	// The limits every model format shares (owner decision Q1, 2026-12-02; docs/AssetSystem.md lists them for
+	// designers). Shipped games decode models at load too (no content cook), so these bound players' memory.
+	// Triangles per model file: the same 300k-triangle building loads as glTF and as FBX. A model at the limit
+	// takes about 2.9 GB of corners (16M x 3 x 60 bytes) while it is welded.
+	inline constexpr std::size_t MaxModelTriangles = 16 * 1024 * 1024;
+	// The model file itself (.fbx, .gltf, .glb with its embedded buffers); a .gltf's external .bin buffers have
+	// their own, larger limit (GltfModel.cpp).
+	inline constexpr std::size_t MaxModelFileBytes = 64 * 1024 * 1024;
+
 	// Every model format by extension (.fbx, .gltf, .glb): the same calls FbxMesh.hpp and GltfModel.hpp make
 	// for one format.
 	std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path);

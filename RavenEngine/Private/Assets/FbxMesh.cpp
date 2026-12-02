@@ -19,9 +19,8 @@ namespace Raven
 {
 	namespace
 	{
-		constexpr std::size_t MaxFileBytes = 64 * 1024 * 1024;
-		constexpr std::size_t MaxParserBytes = 128 * 1024 * 1024;
-		constexpr std::size_t MaxTriangles = 262144;
+		// ufbx's working and result memory: room to weld MaxModelTriangles corners (about 2.9 GB), with headroom.
+		constexpr std::size_t MaxParserBytes = 4ull * 1024 * 1024 * 1024;
 
 		using SceneHandle = std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)>;
 
@@ -39,7 +38,7 @@ namespace Raven
 		{
 			if (bytes.empty())
 				FbxError(path, "file is empty");
-			if (bytes.size() > MaxFileBytes)
+			if (bytes.size() > MaxModelFileBytes)
 				FbxError(path, "file exceeds the import size limit");
 			ufbx_load_opts options{};
 			options.file_format = UFBX_FILE_FORMAT_FBX;
@@ -154,7 +153,7 @@ namespace Raven
 			if (mesh.all_deformers.count != 0)
 				FbxError(path, "expected a static mesh");
 			triangles += mesh.num_triangles;
-			if (!mesh.vertex_position.exists || mesh.num_triangles == 0 || triangles > MaxTriangles)
+			if (!mesh.vertex_position.exists || mesh.num_triangles == 0 || triangles > MaxModelTriangles)
 				FbxError(path, "mesh is empty or exceeds the triangle limit");
 			const auto determinant = ufbx_matrix_determinant(&geometry);
 			if (!std::isfinite(determinant) || determinant == 0)
@@ -178,11 +177,6 @@ namespace Raven
 				}
 			}
 		}
-	}
-
-	std::vector<std::byte> ReadFbxBytes(const std::filesystem::path& path)
-	{
-		return Files::ReadBinary(path, MaxFileBytes);
 	}
 
 	ModelMesh DecodeFbxMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part)
