@@ -16,15 +16,17 @@
 namespace Raven
 {
 	// The engine's shared compute workers (docs/JobSystemDesign.md). One pool per host, owned by the
-	// Application and passed to the subsystems that use it: Jolt (through JoltJobs), text shaping,
-	// layout and glyph generation. Work that blocks (file watching, waiting on the game build, the
-	// audio device) keeps its own threads, so it never holds a compute worker.
+	// Application and passed to the subsystems that use it. Every frame: the world-transform pass's large
+	// depth buckets (Scene), the render-world sync (RenderWorld), Jolt (through JoltJobs), and text shaping
+	// and layout. In the background: glyph generation and asset loads (AssetStore), whose file reads may
+	// block a worker; the background limit below keeps a worker free for frame jobs all the same. Work that
+	// waits indefinitely (file watching, the game build, the audio device) keeps its own threads.
 	//
 	// Two priorities:
-	// - Frame jobs: work the current frame waits for (physics, layout, shaping). Workers take them first,
-	//   and the waiting thread runs queued jobs itself instead of idling.
-	// - Background jobs: work nothing waits for this frame (glyph generation, imports). They never
-	//   occupy every worker, so a frame job always finds one free.
+	// - Frame jobs: work the current frame waits for. Workers take them first, and the waiting thread runs
+	//   queued jobs itself instead of idling.
+	// - Background jobs: work nothing waits for this frame. They never occupy every worker, so a frame job
+	//   always finds one free.
 	class JobSystem
 	{
 	public:
@@ -61,22 +63,41 @@ namespace Raven
 					body(index);
 				return;
 			}
+			// The batch lives on this stack frame. The last finisher wakes the waiter and then sets Done, its
+			// last touch of the batch, so the frame does not end while the wake-up is still running.
 			struct Batch
 			{
 				const Body* Run;
 				std::atomic<std::uint32_t> Remaining;
+				std::atomic<bool> Done{ false };
 			} batch{ &body, count };
 			const Function run = [](void* context, std::uint32_t index) noexcept
 			{
 				auto& work = *static_cast<Batch*>(context);
 				(*work.Run)(index);
 				if (work.Remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
+				{
 					work.Remaining.notify_all();
+					work.Done.store(true, std::memory_order_release);
+				}
 			};
-			// The calling thread takes index 0 itself; the rest go to the queue.
-			SubmitRange(run, &batch, 1, count);
+			// The calling thread takes index 0 itself; the rest go to the queue. A queue that cannot grow
+			// (out of memory) takes none of them back, and this thread runs them all.
+			try
+			{
+				SubmitRange(run, &batch, 1, count);
+			}
+			catch (...)
+			{
+				for (std::uint32_t index = 0; index < count; ++index)
+					body(index);
+				return;
+			}
 			run(&batch, 0);
 			Wait(batch.Remaining);
+			// The finisher is between its wake-up and Done for a few instructions at most.
+			while (!batch.Done.load(std::memory_order_acquire))
+				std::this_thread::yield();
 		}
 
 		// Returns once counter reaches zero, running queued frame jobs meanwhile.
@@ -90,6 +111,7 @@ namespace Raven
 			std::uint32_t Index = 0;
 		};
 
+		// Queues every index in [first, last) as a frame job, or none of them when it throws.
 		RAVEN_API void SubmitRange(Function function, void* context, std::uint32_t first, std::uint32_t last);
 		void Work(std::stop_token stop);
 		bool TakeLocked(Item& item, bool background) noexcept;

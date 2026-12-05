@@ -1,5 +1,6 @@
 #include "Platform/PlatformDiagnostics.hpp"
 #include "Raven/Core/PathText.hpp"
+#include "Platform/Windows/Win32Error.hpp"
 
 #include <Windows.h>
 #include <DbgHelp.h>
@@ -16,17 +17,25 @@
 #include <system_error>
 #include <vector>
 
-// The Windows diagnostics area: the crash handler (docs/ReleaseDesign.md, R2) and the debugger break (R3). A crashed thread may have almost no stack
-// left (a stack overflow) or a corrupt heap, so it only wakes a writer thread started at install
-// and waits; the writer saves the minidump and the log, and shows the player's message.
+// The Windows diagnostics area: the crash handler (docs/ReleaseDesign.md, R2) and the debugger break (R3). A crashed
+// thread may have almost no stack left (a stack overflow), so it only wakes a writer thread started at install and
+// waits; the writer saves the minidump and the log, and shows the player's message. The writer runs in this process
+// and allocates (paths, the report folder, MiniDumpWriteDump itself), so a crash inside the allocator with the heap
+// lock held stalls it until ReportTimeoutMs ends the process without a report; heap corruption that fails fast
+// skips every in-process handler anyway. Only a writer in another process would remove that limit.
 namespace Raven::Platform
 {
 	namespace
 	{
 		// Crash reports kept in the folder, the new one included.
 		constexpr std::size_t KeptReports = 10;
-		// How long a crashed thread waits for the report before the process ends anyway.
+		// How long a crashed thread waits for the report before the process ends anyway. Shortening it waits for a
+		// forced crash measured in a full game (job workers, a larger dump, a scanned disk), not only the small R2 probe.
 		constexpr DWORD ReportTimeoutMs = 60'000;
+		// Report folders tried for one second's time stamp before giving up.
+		constexpr int MaxReportNameAttempts = 100;
+		// The writer thread's stack: it runs the report on its own stack, never the crashed thread's.
+		constexpr SIZE_T WriterStackBytes = 256 * 1024;
 		// Exception codes the handler raises itself, so the fatal runtime checks reach the same filter
 		// with the stack that called them. Bit 29 marks them as application codes.
 		constexpr DWORD AbortCode = 0xE0524101;
@@ -125,7 +134,7 @@ namespace Raven::Platform
 			std::filesystem::create_directories(folder);
 			PruneReports(folder);
 			const auto stamp = std::format("{:%Y%m%d-%H%M%S}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
-			for (int attempt = 1; attempt <= 100; ++attempt)
+			for (int attempt = 1; attempt <= MaxReportNameAttempts; ++attempt)
 			{
 				auto report = folder / PathFromUtf8(attempt == 1 ? stamp : std::format("{}-{}", stamp, attempt));
 				if (std::filesystem::create_directory(report))
@@ -222,8 +231,15 @@ namespace Raven::Platform
 				WriteStandardError("[ERROR] Crash: the crash report could not be written\n");
 			}
 			SetEvent(state.Written);
-			if (state.Description.ShowMessage && !report.empty())
-				ShowMessage(report);
+			try
+			{
+				if (state.Description.ShowMessage && !report.empty())
+					ShowMessage(report);
+			}
+			catch (...)
+			{
+				// The report is written; only the message is lost.
+			}
 			SetEvent(state.Finished);
 			return 0;
 		}
@@ -273,7 +289,7 @@ namespace Raven::Platform
 		}
 	}
 
-	bool InstallCrashHandler(const CrashHandlerDesc& description)
+	void InstallCrashHandler(const CrashHandlerDesc& description)
 	{
 		auto& state = State();
 		if (state.Installed)
@@ -284,13 +300,12 @@ namespace Raven::Platform
 		state.Request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		state.Written = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 		state.Finished = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-		// A small fixed stack is enough: the writer runs on its own stack, never the crashed thread's.
 		if (state.Request && state.Written && state.Finished)
-			state.Writer = CreateThread(nullptr, 256 * 1024, RunWriter, nullptr, 0, nullptr);
+			state.Writer = CreateThread(nullptr, WriterStackBytes, RunWriter, nullptr, 0, nullptr);
 		if (!state.Writer)
 		{
 			CloseEvents(state);
-			throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Crash handler thread");
+			ThrowLastError("Crash handler thread");
 		}
 		state.PreviousFilter = SetUnhandledExceptionFilter(Filter);
 		// std::terminate ends in std::abort on every thread; SIGABRT handlers are process-wide.
@@ -299,7 +314,6 @@ namespace Raven::Platform
 		state.PreviousPureCall = _set_purecall_handler(OnPureCall);
 		state.PreviousInvalidParameter = _set_invalid_parameter_handler(OnInvalidParameter);
 		state.Installed = true;
-		return true;
 	}
 
 	bool BreakIntoDebugger() noexcept

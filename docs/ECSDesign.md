@@ -250,6 +250,8 @@ The [exit record](#m1-exit-record-2026-11-21) rechecked every row together on ma
 
 Rerun with `out\build\x64-release\RavenEngine\EcsBenchmark.exe` after each M1 step and compare against this table.
 
+The world-update rows time the single-threaded pass: `EcsBenchmark` runs no job system, while the app's world pass splits large depth buckets across the job system (FD-27 follow-up), which the full-app benchmark measures. The `Query<Rotator, Transform>` row is the pre-M1 copy pattern, kept as a baseline; no game runs it (relabelled 2026-12-05, CQ2-GAME-02 step 1).
+
 ### M0 3D baseline record (2026-11-21)
 
 - **Command:** `python scripts/Benchmark-Windows3D.py scale m0-baseline --case nvidia-mailbox`, run from the VS developer shell.

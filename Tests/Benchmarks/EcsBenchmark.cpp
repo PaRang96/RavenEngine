@@ -155,7 +155,8 @@ namespace
 			});
 		}));
 
-		// The interaction game's rotator loop: scene query, then copies.
+		// The pre-M1 pattern of a game loop over rotators: scene query, then copies. No game runs it any more; it stays as
+		// the baseline the view cases are compared with (docs/ECSDesign.md).
 		const auto access = scene.GetAccess();
 		std::size_t rotors = 0;
 		const double rotorTime = MedianMilliseconds([&]
@@ -173,9 +174,10 @@ namespace
 				++rotors;
 			}
 		});
-		Report("Query<Rotator, Transform> + read/write", entities, rotors, rotorTime);
+		Report("Query<Rotator, Transform> + read/write (pre-M1 pattern)", entities, rotors, rotorTime);
 
-		// The ported rotator loop: a scene-scoped view with borrowed references.
+		// The same loop as a scene-scoped view with borrowed references. The game's rotator system (Games/Samples/Source/
+		// Rotators.cpp) also wraps angles and writes only moving rotors, which this simplified case does not model.
 		Report("Scene View<Rotator, Transform> mutable", entities, rotors, MedianMilliseconds([&]
 		{
 			access.View<RotatorComponent, TransformComponent>().Each(
@@ -206,14 +208,16 @@ namespace
 				});
 		}));
 
-		// Cached world transforms (M1 step 6). The first update builds every world.
+		// Cached world transforms (M1 step 6). The first update builds every world. This benchmark has no job system,
+		// so these rows time the single-threaded world pass; the app's parallel pass is measured by the full-app
+		// benchmark's frame trace (scripts/Benchmark-Windows3D.py).
 		scene.UpdateWorldTransforms();
-		Report("World update, nothing changed", entities, entities, MedianMilliseconds([&]
+		Report("World update, nothing changed (single-threaded)", entities, entities, MedianMilliseconds([&]
 		{
 			scene.UpdateWorldTransforms();
 		}));
 		// One pivot in five turns, as in the 3D benchmark; its mesh child follows.
-		Report("World update, rotating pivots changed", entities, entities, MedianMillisecondsAfter([&]
+		Report("World update, rotating pivots changed (single-threaded)", entities, entities, MedianMillisecondsAfter([&]
 		{
 			access.View<RotatorComponent, TransformComponent>().Each(
 				[](Entity, RotatorComponent& rotor, TransformComponent& transform)

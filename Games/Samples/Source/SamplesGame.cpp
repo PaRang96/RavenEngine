@@ -52,6 +52,8 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Add({ "OrbitCamera", SystemPhase::Update, 0, &OrbitCameraSystem });
 	systems.Add({ "MeshRotation", SystemPhase::Update, 10, &MeshRotationSystem });
 	systems.Add({ "Interaction", SystemPhase::Update, 20, &InteractionSystem });
+	systems.Add({ "Rotators", SystemPhase::Update, 21, &RotatorSystem });
+	systems.Add({ "Doors", SystemPhase::Update, 22, &DoorSystem });
 	systems.Add({ "Demo", SystemPhase::Update, 30, &DemoSystem });
 	systems.Add({ "FogOfWar", SystemPhase::Update, 40, &FogOfWarSystem });
 	systems.Add({ "Trace", SystemPhase::Update, 100, &TraceSystem });

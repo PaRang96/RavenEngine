@@ -221,7 +221,7 @@ Budgets follow V-B; with the recommended (a):
 | Showcase scenes, medium quality | GPU ≤ 8.3 ms on slow frames (p95), 120 FPS |
 | 50k benchmark, every effect on, high quality | GPU ≤ 16.6 ms on slow frames (p95), 60 FPS |
 | 256 point and spot lights in view, 8 of them shadowed | Within the scene budgets above |
-| 50k benchmark, CPU | No regression against M7 |
+| 50k benchmark, every object moving, CPU preparation | ≤ 3.5 ms on slow frames (p95), and no regression against M7 (2.59–2.65 ms); the one CPU budget every record below points to (CQ2-RFRAME-04 step 1) |
 | Shadows (four cascades) | ≤ 2.0 ms at 50k |
 | AO, bloom, tone mapping and AA together | ≤ 2.0 ms |
 | A lighting, camera or sky edit | Visible within 1 s while running |
@@ -340,7 +340,7 @@ Built in three increments, each built in Debug and Release and checked against t
     | Overlook | 0.86 ms | 0.55–0.60 ms (p95) | 0.67 ms |
     | Hall | 0.81 ms | 0.16–0.18 ms (p95) | 0.34 ms |
     - **GPU:** physically based shading costs about 0.4 ms on 50k objects filling the screen. Hall rose most because its walls, floor and rugs now sample three textures each with normal maps.
-    - **CPU:** 0.1–0.2 ms above V1, spread over the ECS and world-transform stages, which V2 did not touch; this is run-to-run variation on the laptop, not V2 work. Everything stays inside the 3.5 ms budget.
+    - **CPU:** 0.1–0.2 ms above V1, spread over the ECS and world-transform stages, which V2 did not touch; this is run-to-run variation on the laptop, not V2 work. Everything stays inside the CPU budget (section 9).
   - **Open for the joint review:** whether Metal-Rough Spheres matches Khronos's reference render needs the reference screenshots, which were not among the approved downloads.
 
 ### V3 — Sun shadows (2026-11-30)
@@ -505,7 +505,7 @@ The owner asked to trim the light cost after the V6 commit. Measured first with 
   | Overlook, no lights | 2.75–2.77 -> 2.35–2.41 ms | 1.86–1.87 -> 1.12–1.23 ms | 0.28–0.32 ms | 165 (display limit) |
 
   - The lights' share of the field's scene pass is now about 0.65 ms (2.6 before). The field's GPU total is unchanged, since the prepass's vertex work equals what the scene pass saved; vertex cost there waits for mesh detail levels, after M8.
-  - CPU preparation on the field read 3.0–3.7 ms p95 (2.7–2.8 before), inside its 5 ms budget; the trim adds only a per-light depth to the upload and one recorded pass, so this is to be watched in the exit check (V10).
+  - CPU preparation on the field read 3.0–3.7 ms p95 (2.7–2.8 before), whose top is above the 3.5 ms CPU budget (section 9; this line first said a 5 ms budget, corrected under CQ2-RFRAME-04 step 1); the trim adds only a per-light depth to the upload and one recorded pass, so this is to be watched in the exit check (V10).
 
 ### Code-quality fixes before V7 (2026-12-02)
 
@@ -623,3 +623,31 @@ Owner decisions for V10 (TODO.md, V10 Q1–Q3): the quality tiers set the sun's 
 7. **Measurements.** The second-queue trial for the compute passes (kept only if it measures), the CPU preparation time split by stage (CQ2-RFRAME-04), and the Nsight trace of the depth pass (CQ2-RLOOK-03 step 2).
 8. **Exit check (section 9).** Every budget and the 50k benchmark; the live reload of every new shader; Debug validation clean, the informational location-6 message removed; the glTF samples against their reference renders; the captures rebaselined for the owner's review.
 9. **Joint review** (V-G).
+
+### V10 — Code quality batch D (2026-12-05)
+
+Step 1 of the plan, before the features, as in V7 and V8 (TODO's tracking table, the V10 row). Delegated choices are marked; the one players can see is named for the joint review.
+
+- **Fatal errors in player builds (CQ2-CORE-03, CQ2-CORE-04 step 1).** In a player build, an error that ends the game (FD-06's fatal tier) now goes through the crash handler: the player gets the C3 message naming the report folder, and the report holds a dump and the log, with the last 32 warnings and errors listed before the crash line. Development runs still log the error and return 1. *Delegated, player-visible, for the joint review.* The dump shows the catch rather than the throw site, because the user-data saving (FD-33) has to unwind first; the logged message names the cause. Checked with a throwaway player folder that has no shaders: the report folder, a 233 KB dump, the log with the problem list and the message box all appeared.
+- **Crash handler (CQ2-BLD-07).** The comments now say what it does: the writer allocates, so a crash that holds the heap lock waits for the timeout; only a writer in another process would fix that, and none is planned. The report-name attempts and the writer's stack size are named, and the message box cannot throw out of the handler. ReleaseDesign.md R2 is corrected to match.
+- **Windows backend (CQ2-BLD-08, -09).** `WIN32_LEAN_AND_MEAN` and `NOMINMAX` are set once in CMake for the Windows folder instead of in eight files. One `ThrowWindowsError`/`ThrowLastError` (`Win32Error.hpp`) replaces five ways of writing that throw. `InstallCrashHandler` returns nothing; the platform capability decides the log line. The platform check matches header names in any letter case, covers many more OS headers and the `VK_USE_PLATFORM_*` macros, and was shown to catch all 11 bad lines planted in a scratch copy (rule 13).
+- **One CPU budget and the memory types (CQ2-RFRAME-04 step 1, CQ2-RRES-10 step 1).** Section 9 now states the one CPU budget, and the two records that quoted others point to it. Start-up logs the memory type each kind of allocation lands in: device memory is type 1 (heap 0, on the GPU); the upload ring and the readbacks are type 3 (heap 1, system memory, coherent and not cached). So the per-frame records cross PCIe, as CQ2-RFRAME-04 assumed; its per-stage CPU split is measured in step 7.
+- **Static frames (CQ2-RFRAME-03 steps 1-2).** A view's descriptor sets are written again only when one of its buffers was replaced since they were last written for that frame slot, and the readback is recorded only on frames whose metrics are read. The slot's upload ring counts as replaced whenever the ring's `Begin` says so: the first version guessed that from a change in its size, which missed the swapchain rebuild that empties every ring and brings it back at the same size, so after a resize the culling passes read a destroyed buffer. The repaired live check caught it (Debug validation, about 20 errors after the first resize).
+- **Shared shadow atlases (CQ2-RRES-12).** The render graph can keep one image across frame slots (`ImageDesc::Shared`): its first use each frame waits for the previous frame's last use, and it cannot be read as the previous frame's image. Both shadow atlases use it, about 117 MB less video memory by their sizes; the A/B measurement is in step 7.
+- **`DrawFrameWithView` (CQ2-RFRAME-06 item 1).** Exposure adaptation, the temporal jitter and the shader-reload report are functions of their own.
+- **Lighting falls back by part (CQ2-RLOOK-18 steps 2-3, CQ2-CORE-01 step 2; rule 12).** The private `SceneLightingBuild` holds `MakeLocalLight` and `LookFromCamera`. A bad sun or sky (a zero direction included) replaces only the sun and sky; a bad exposure or look replaces only those; a bad local light is left out alone. Each problem is logged once until it changes, nothing throws per frame, and no authored value is clamped. Checked on a copy of Hall with a zero sun direction, contrast 9 and a light at −5 lm: three warnings, one each, no errors, and a clean exit.
+- **Job system (CQ2-CORE-05 steps 1-3, CQ2-GP-03 step 1, done here because these files were edited).** A `ParallelFor` batch outlives its last wake-up, and a failed queue push runs the work on the caller; see [JobSystemDesign.md](JobSystemDesign.md#what-is-built). *Delegated:* Jolt's job callbacks are `noexcept` without a rollback, because Jolt has no way to refuse a job; running out of memory there ends in the crash report.
+- **Sample tools and benchmark (CQ2-GAME-04, -03, -01 steps 1-2, -09, -02 step 1; CQ2-BLD-06 step 4).** SamplesTool reads the benchmark sizes, the options and the scene commands from tables, and the benchmark and Hall generators are split into named parts; every regenerated scene matches the old output once entity IDs are replaced by names. Rotators and doors are systems of their own that write only what moved, so objects at rest stamp no change ticks, and the angle wrap gives the same bits as before. *Delegated:* doors run after rotators, so the goal check sees a door's progress one frame later, which no one can see. The benchmark's reload edit now changes `Rotators.cpp`. EcsBenchmark's rows say "single-threaded" and "pre-M1 pattern" (ECSDesign.md). The live check's `live()` is split by case group and the benchmark's `main()` by mode, with no change in what they do. The system time at 50k (CQ2-GAME-01 step 3) is measured in step 7.
+- **Comment (CQ2-DATA-08 step 3).** `LocalLightComponent.hpp` points to this note for how many shadowed lights draw, instead of a number.
+
+Moved within V10: CQ2-RFRAME-04 step 2's per-stage split, CQ2-RRES-12's A/B, CQ2-CORE-05 step 4 (the spin A/B) and CQ2-GAME-01 steps 3-4 to step 7; CQ2-RLOOK-09 step 4 to step 3 (its margins follow the filter each tier selects); CQ2-RLOOK-18 step 4 and CQ2-ASSET-14 step 2 to step 6 (the lighting guide); CQ2-RLOOK-03 steps 2-4 wait for the owner to install Nsight; CQ2-RFRAME-04 step 3 only if step 7 shows the copy matters.
+
+Checks (Windows, laptop):
+
+- Debug and Release build with no warnings; all nine tests pass, the determinism check included.
+- The forced fatal error in a player folder and the lighting fallback on a Hall copy, as above.
+- Every regenerated sample and benchmark scene matches its old output (entity IDs replaced by names).
+- The benchmark's reload check (500 meshes, Release): the edit to `Rotators.cpp` doubles the speed from 0.65 to 1.30 rad/s on the first new frame, with the pose kept and the scene not replaced.
+- Two broken checks repaired on the owner's yes (2026-12-05). The live check's scene-stride case looked for `uint Padding;`, which V8 renamed; it now anchors on the object record's name. The Raven3DSmoke program had not compiled since 2026-11-27: it now calls the render world's `Sync` as the engine does, its UI stand-in has `Localize`, it opens the game module as a development host does (a copy per load, since without automatic builds a module loads in place and stays locked, AA2-HR-05), and its source list gains `SceneLightingBuild.cpp`.
+- The smoke (Debug, validation on) passes: the Puzzle's two switches activate, `Doors.cpp` logs "Gate opened", the goal completes, and the Collection and game-module reload cases pass.
+- The live check (Debug) runs every case to the end: shader, header, vertex and compute reloads and rejections, the F7 views, game, scene, PNG, FBX and material reloads. It found the ring defect above. It still fails its end-of-run log scan on one line only, the informational location-6 notice already open in TODO, which step 8 removes; until then its validated TAA and SMAA runs do not start.

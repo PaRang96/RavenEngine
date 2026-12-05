@@ -1,6 +1,7 @@
 #pragma once
 
-// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, Interaction, FogOfWar),
+// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, Interaction, Rotators, Doors,
+// FogOfWar),
 // and the helpers they share. SamplesGame.cpp only registers.
 
 #include "SampleComponents.hpp"
@@ -44,6 +45,14 @@ namespace Samples
 	{
 		return !context.Services.HasOption("orbit");
 	}
+	// Whether the puzzle mechanisms move this frame: free flight, a scene with an attempt, not paused (Rotators.cpp).
+	bool PuzzleRunning(const SystemContext& context);
+	// A switch-driven rotor's or a door's progress, moved toward 1 while active and toward 0 otherwise.
+	inline float Approach(float progress, bool active, float delta, float duration)
+	{
+		constexpr float InteractionSpeed = 1.0f;
+		return std::clamp(progress + (active ? 1.0f : -1.0f) * delta * InteractionSpeed / duration, 0.0f, 1.0f);
+	}
 
 	inline ECS::Entity ActiveCamera(const SceneAccess& scene)
 	{
@@ -86,6 +95,8 @@ namespace Samples
 	void OrbitCameraSystem(SystemContext& context);
 	void MeshRotationSystem(SystemContext& context);
 	void InteractionSystem(SystemContext& context);
+	void RotatorSystem(SystemContext& context);
+	void DoorSystem(SystemContext& context);
 	void DemoSystem(SystemContext& context);
 	void TraceSystem(SystemContext& context);
 	void FogOfWarSystem(SystemContext& context);

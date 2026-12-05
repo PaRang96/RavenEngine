@@ -320,7 +320,7 @@ def sprite_budget(report, seconds, repeats):
 
 def hot_reload(report, count):
     source = build_snapshot(report, stress=count)
-    path = source / "Games/Samples/Source/Interaction.cpp"
+    path = source / "Games/Samples/Source/Rotators.cpp"
     original = path.read_bytes()
     rule = b"ContinuousRotationSpeed = 1.0f;"
     check(original.count(rule) == 1, "The benchmark's compatible speed edit moved")
@@ -361,7 +361,7 @@ def hot_reload(report, count):
             "longest_frame_ms": longest / 1e6}
 
 
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("generate")
@@ -404,84 +404,111 @@ def main():
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
     sprites.add_argument("--repeats", type=int, default=3)
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def check_duration(args):
+    check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
+
+
+def run_measure(args, report):
+    check_duration(args)
+    return {"label": args.label, "resolution": EXTENT, "seconds": args.seconds, "repeats": args.repeats,
+            "samples": measure(report, args.seconds, args.repeats)}
+
+
+def run_sprites(args, report):
+    check_duration(args)
+    return {"label": args.label, "resolution": EXTENT, **sprite_budget(report, args.seconds, args.repeats)}
+
+
+def run_showcase(args, report):
+    from Windows3DHighRefresh import cases, fastest_display
+
+    check_duration(args)
+    display = fastest_display(SMOKE["USER"])
+    source = build_snapshot(report)
+    samples = []
+    for trial in range(1, args.repeats + 1):
+        for name in (args.scene or list(SHOWCASE)):
+            for case, options, place in cases(display, ["auto-fifo"], trial, SMOKE["USER"]):
+                row = showcase_profile(runtime(source) / "RavenEngine.exe", report / f"{name}-{case}", name,
+                                       args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing])
+                log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
+                check(f"Swapchain created: {display.width} x {display.height}," in log,
+                      "The renderer did not use the selected display resolution")
+                samples.append({"run": f"{name}-{case}", **row})
+                print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
+                      f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
+                      flush=True)
+    return {"label": args.label, "display": display.name, "hz": display.hz,
+            "resolution": [display.width, display.height], "samples": samples}
+
+
+def run_reload(args, report):
+    result = hot_reload(report, args.meshes)
+    print(json.dumps(result, indent=2), flush=True)
+    return result
+
+
+def run_scale(args, report):
+    from Windows3DHighRefresh import cases, fastest_display
+
+    check_duration(args)
+    display = fastest_display(SMOKE["USER"])
+    source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout, lights=args.lights,
+                            shadowed=args.shadowed)
+    selected = args.case or ["auto-fifo"]
+    samples = []
+    for trial in range(1, args.repeats + 1):
+        for name, options, place in cases(display, selected, trial, SMOKE["USER"]):
+            if args.max_fps:
+                options += ["--max-fps", str(args.max_fps)]
+            options += ["--anti-aliasing", args.anti_aliasing]
+            row = profile(runtime(source) / "RavenEngine.exe", report / name, args.meshes, not args.static, True,
+                          args.seconds, place=place, view=args.view, options=options,
+                          all_visible=args.layout == "wall")
+            log = (report / name / "run.log").read_text(encoding="utf-8", errors="replace")
+            _, adapter, mode = name.split("-", 2)
+            selected_adapter = next(line.split("Selected GPU: ", 1)[1] for line in log.splitlines()
+                                    if "Selected GPU: " in line)
+            check(adapter == "auto" or selected_adapter.lower().startswith(adapter), "Wrong GPU selected")
+            check(f"present={mode}" in log, "Wrong presentation mode selected")
+            check(f"Swapchain created: {display.width} x {display.height}," in log,
+                  "The renderer did not use the selected display resolution")
+            # One indirect command per lit mesh (cube, sphere), one for the opaque demo sprites and one
+            # draw for the blended ones (G5, B0 contract 4); the wireframe view draws the lit commands a
+            # second time as lines (H3).
+            check(row["draw_calls"] == (6 if args.view == "wireframe" else 4), "Unexpected benchmark draw count")
+            samples.append({"run": name, "adapter": selected_adapter, "present": mode, **row})
+            print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
+    return {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
+            "max_fps": args.max_fps, "display": display.name, "hz": display.hz,
+            "resolution": [display.width, display.height], "samples": samples}
+
+
+def run_validate(args, report):
+    debug = runtime(preset="x64-debug")
+    if args.meshes in STRESS:
+        debug = runtime(build_snapshot(report, preset="x64-debug", stress=args.meshes), "x64-debug")
+    result = profile(debug / "RavenEngine.exe", report / "vulkan",
+                     args.meshes, True, False, 4 if args.meshes == 4000 else 2, capture=True)
+    print(f"The {args.meshes:,}-mesh Debug render passed Vulkan validation.", flush=True)
+    return result
+
+
+MODES = {"measure": run_measure, "sprites": run_sprites, "showcase": run_showcase, "reload": run_reload,
+         "scale": run_scale, "validate": run_validate}
+
+
+def main():
+    args = parse_arguments()
     if args.mode == "generate":
         generate()
         return
     report = Path(tempfile.mkdtemp(prefix=f"benchmark-{args.mode}-", dir=ROOT / "out"))
     print(f"Benchmark evidence: {report}", flush=True)
-    if args.mode == "measure":
-        check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
-        result = {"label": args.label, "resolution": EXTENT, "seconds": args.seconds, "repeats": args.repeats,
-                  "samples": measure(report, args.seconds, args.repeats)}
-    elif args.mode == "sprites":
-        check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
-        result = {"label": args.label, "resolution": EXTENT, **sprite_budget(report, args.seconds, args.repeats)}
-    elif args.mode == "showcase":
-        from Windows3DHighRefresh import cases, fastest_display
-
-        check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
-        display = fastest_display(SMOKE["USER"])
-        source = build_snapshot(report)
-        samples = []
-        for trial in range(1, args.repeats + 1):
-            for name in (args.scene or list(SHOWCASE)):
-                for case, options, place in cases(display, ["auto-fifo"], trial, SMOKE["USER"]):
-                    row = showcase_profile(runtime(source) / "RavenEngine.exe", report / f"{name}-{case}", name,
-                                           args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing])
-                    log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
-                    check(f"Swapchain created: {display.width} x {display.height}," in log,
-                          "The renderer did not use the selected display resolution")
-                    samples.append({"run": f"{name}-{case}", **row})
-                    print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
-                          f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
-                          flush=True)
-        result = {"label": args.label, "display": display.name, "hz": display.hz,
-                  "resolution": [display.width, display.height], "samples": samples}
-    elif args.mode == "reload":
-        result = hot_reload(report, args.meshes)
-        print(json.dumps(result, indent=2), flush=True)
-    elif args.mode == "scale":
-        from Windows3DHighRefresh import cases, fastest_display
-
-        check(args.seconds >= 1 and args.repeats >= 1, "Measure at least one run of one second or longer")
-        display = fastest_display(SMOKE["USER"])
-        source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout, lights=args.lights,
-                                shadowed=args.shadowed)
-        selected = args.case or ["auto-fifo"]
-        samples = []
-        for trial in range(1, args.repeats + 1):
-            for name, options, place in cases(display, selected, trial, SMOKE["USER"]):
-                if args.max_fps:
-                    options += ["--max-fps", str(args.max_fps)]
-                options += ["--anti-aliasing", args.anti_aliasing]
-                row = profile(runtime(source) / "RavenEngine.exe", report / name, args.meshes, not args.static, True,
-                              args.seconds, place=place, view=args.view, options=options,
-                              all_visible=args.layout == "wall")
-                log = (report / name / "run.log").read_text(encoding="utf-8", errors="replace")
-                _, adapter, mode = name.split("-", 2)
-                selected_adapter = next(line.split("Selected GPU: ", 1)[1] for line in log.splitlines()
-                                        if "Selected GPU: " in line)
-                check(adapter == "auto" or selected_adapter.lower().startswith(adapter), "Wrong GPU selected")
-                check(f"present={mode}" in log, "Wrong presentation mode selected")
-                check(f"Swapchain created: {display.width} x {display.height}," in log,
-                      "The renderer did not use the selected display resolution")
-                # One indirect command per lit mesh (cube, sphere), one for the opaque demo sprites and one
-                # draw for the blended ones (G5, B0 contract 4); the wireframe view draws the lit commands a
-                # second time as lines (H3).
-                check(row["draw_calls"] == (6 if args.view == "wireframe" else 4), "Unexpected benchmark draw count")
-                samples.append({"run": name, "adapter": selected_adapter, "present": mode, **row})
-                print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
-        result = {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
-                  "max_fps": args.max_fps, "display": display.name, "hz": display.hz,
-                  "resolution": [display.width, display.height], "samples": samples}
-    else:
-        debug = runtime(preset="x64-debug")
-        if args.meshes in STRESS:
-            debug = runtime(build_snapshot(report, preset="x64-debug", stress=args.meshes), "x64-debug")
-        result = profile(debug / "RavenEngine.exe", report / "vulkan",
-                         args.meshes, True, False, 4 if args.meshes == 4000 else 2, capture=True)
-        print(f"The {args.meshes:,}-mesh Debug render passed Vulkan validation.", flush=True)
+    result = MODES[args.mode](args, report)
     (report / "results.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 

@@ -11,7 +11,13 @@
 #define VMA_IMPLEMENTATION
 #include <vk_mem_alloc.h>
 
+#include "Raven/Core/Log.hpp"
+
+#include <cstdint>
+#include <format>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace Raven
 {
@@ -36,6 +42,41 @@ namespace Raven
 			}
 			return info;
 		}
+
+		// Which memory type and heap each kind of allocation lands in on this device, logged once at start-up: it
+		// decides whether the upload ring and readbacks sit in device memory or system memory (CQ2-RRES-10).
+		void LogMemoryTypes(VmaAllocator allocator)
+		{
+			const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+			vmaGetMemoryProperties(allocator, &properties);
+			std::string text = "Vulkan memory types:";
+			const std::pair<VulkanMemory::Access, const char*> kinds[]
+			{
+				{ VulkanMemory::Access::Device, "device" },
+				{ VulkanMemory::Access::Host, "host" },
+				{ VulkanMemory::Access::HostMapped, "host mapped (rings, readbacks)" },
+			};
+			for (const auto& [access, name] : kinds)
+			{
+				const auto create = Describe(access);
+				std::uint32_t index = 0;
+				if (vmaFindMemoryTypeIndex(allocator, ~0u, &create, &index) != VK_SUCCESS)
+				{
+					text += std::format(" {} none;", name);
+					continue;
+				}
+				const auto& type = properties->memoryTypes[index];
+				const auto flags = type.propertyFlags;
+				text += std::format(" {} type {} heap {} ({} MiB{}{}{}{});", name, index, type.heapIndex,
+					properties->memoryHeaps[type.heapIndex].size >> 20,
+					(flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? ", device-local" : "",
+					(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ? ", host-visible" : "",
+					(flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? ", coherent" : "",
+					(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? ", cached" : "");
+			}
+			text.pop_back();
+			Log(LogLevel::Info, text);
+		}
 	}
 
 	VulkanMemory::VulkanMemory(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device)
@@ -48,6 +89,7 @@ namespace Raven
 		VmaAllocator allocator = VK_NULL_HANDLE;
 		CheckVulkanResult(vmaCreateAllocator(&info, &allocator), "vmaCreateAllocator");
 		m_Allocator = allocator;
+		LogMemoryTypes(allocator);
 	}
 
 	VulkanMemory::~VulkanMemory()

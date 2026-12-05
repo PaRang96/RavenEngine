@@ -9,9 +9,17 @@ cmake_minimum_required(VERSION 3.28)
 get_filename_component(repository "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 set(allowed "RavenEngine/Public/Raven/Core/Api.hpp")
-set(macros "_WIN32|_WIN64|__APPLE__|__linux__|__unix__|__ANDROID__|_MSC_VER|__clang__|__GNUC__|__MINGW32__")
-set(os_headers "Windows|windows|winsock2|shlobj|shellapi|dwmapi|unistd|dlfcn|pthread|xcb/[^>]*|X11/[^>]*|Cocoa/[^>]*|AppKit/[^>]*|objc/[^>]*|mach/[^>]*|sys/[^>]*")
+# Macros are case-sensitive, so they are matched as written. VK_USE_PLATFORM_* selects an OS's Vulkan
+# surface API.
+set(macros "_WIN32|_WIN64|__APPLE__|__linux__|__unix__|__ANDROID__|_MSC_VER|__clang__|__GNUC__|__MINGW32__|VK_USE_PLATFORM_[A-Z0-9_]+")
+# Header names are matched in lower case, because Windows finds <ShlObj.h> and <shlobj.h> alike. Windows:
+# the SDK's umbrella and API headers the engine could reach for. POSIX, X11/XCB, Wayland and Apple
+# frameworks by folder. Vulkan's per-OS surface headers.
+set(os_headers "windows|windowsx|winuser|winbase|winsock2?|ws2tcpip|objbase|combaseapi|shlobj|shellapi|shlwapi|dwmapi|dbghelp|bcrypt|mmsystem|xinput|\
+unistd|dlfcn|pthread|xcb/[^>\"]*|x11/[^>\"]*|wayland-[^>\"]*|cocoa/[^>\"]*|appkit/[^>\"]*|foundation/[^>\"]*|quartzcore/[^>\"]*|metal/[^>\"]*|\
+objc/[^>\"]*|mach/[^>\"]*|mach-o/[^>\"]*|sys/[^>\"]*|vulkan/vulkan_(win32|xcb|xlib|xlib_xrandr|wayland|metal|macos|ios|android)")
 set(macro_pattern "(^|[^A-Za-z0-9_])(${macros})([^A-Za-z0-9_]|$)")
+set(directive_pattern "^[ \t]*#[ \t]*(include|import)")
 set(header_pattern "^[ \t]*#[ \t]*(include|import)[ \t]*[<\"](${os_headers})\\.h[>\"]")
 
 # Tracked files only: build trees and local probes are not the engine's code.
@@ -32,7 +40,14 @@ foreach(file IN LISTS candidates)
         continue()
     endif()
     math(EXPR checked "${checked} + 1")
-    file(STRINGS "${repository}/${file}" lines REGEX "${macro_pattern}|${header_pattern}")
+    file(STRINGS "${repository}/${file}" lines REGEX "${macro_pattern}")
+    file(STRINGS "${repository}/${file}" directives REGEX "${directive_pattern}")
+    foreach(directive IN LISTS directives)
+        string(TOLOWER "${directive}" lowered)
+        if(lowered MATCHES "${header_pattern}")
+            list(APPEND lines "${directive}")
+        endif()
+    endforeach()
     foreach(line IN LISTS lines)
         string(STRIP "${line}" line)
         list(APPEND problems "${file}: ${line}")

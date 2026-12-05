@@ -1,7 +1,6 @@
 #include "Platform/PlatformPaths.hpp"
+#include "Platform/Windows/Win32Error.hpp"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <Windows.h>
 #include <ShlObj.h>
 
@@ -19,8 +18,7 @@ namespace Raven::Platform
 			const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
 				static_cast<DWORD>(buffer.size()));
 			if (length == 0)
-				throw std::system_error(static_cast<int>(GetLastError()),
-					std::system_category(), "Cannot locate the executable");
+				ThrowLastError("Cannot locate the executable");
 			if (length < buffer.size())
 				return std::filesystem::path(buffer.begin(), buffer.begin() + length);
 			if (buffer.size() >= 32768)
@@ -36,7 +34,7 @@ namespace Raven::Platform
 		if (FAILED(result))
 		{
 			CoTaskMemFree(folder);
-			throw std::system_error(static_cast<int>(result), std::system_category(), "Cannot locate LocalAppData");
+			ThrowWindowsError(static_cast<DWORD>(result), "Cannot locate LocalAppData");
 		}
 		std::filesystem::path path(folder);
 		CoTaskMemFree(folder);

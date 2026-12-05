@@ -153,13 +153,17 @@ namespace Raven
 	namespace
 	{
 		// The crash handler's log copy, on its own thread while the crashed one waits: this run's file
-		// as written so far, then the lines still queued, then the crash itself.
+		// as written so far, then the lines still queued, then the recent problems, then the crash itself.
+		// The logger thread may hold a batch it has taken from the queue but not written yet; the recent
+		// problems repeat the last warnings and errors so those reach the report even then, at the cost of
+		// showing some lines twice.
 		void WriteCrashLog(const std::filesystem::path& report, std::string_view crashLine) noexcept
 		{
 			try
 			{
 				auto& state = State();
 				std::vector<QueuedLine> queued;
+				std::vector<LoggedProblem> problems;
 				std::filesystem::path source;
 				// The crashed thread may hold the mutex (it crashed inside Log), so the wait is short.
 				std::unique_lock lock(state.Mutex, std::defer_lock);
@@ -168,6 +172,7 @@ namespace Raven
 				if (lock.owns_lock())
 				{
 					queued = state.Queue;
+					problems.assign(state.History.begin(), state.History.end());
 					source = state.FilePath;
 					lock.unlock();
 				}
@@ -178,6 +183,14 @@ namespace Raven
 				std::ofstream file(target, std::ios::binary | std::ios::app);
 				for (const auto& line : queued)
 					file << FormatTime(line.Time) << ' ' << line.Text << '\n';
+				if (!problems.empty())
+				{
+					file << "--- Recent problems (warnings and errors, newest last; some repeat lines above): " << problems.size()
+						<< '\n';
+					for (const auto& problem : problems)
+						file << '[' << Label(problem.Level) << "] " << problem.Message << '\n';
+					file << "---\n";
+				}
 				file << FormatTime(std::chrono::system_clock::now()) << ' ' << crashLine << '\n';
 			}
 			catch (...)
@@ -286,7 +299,8 @@ namespace Raven
 		{
 			try
 			{
-				if (Platform::InstallCrashHandler({ description.CrashFolder, description.ShowCrashMessage, WriteCrashLog }))
+				Platform::InstallCrashHandler({ description.CrashFolder, description.ShowCrashMessage, WriteCrashLog });
+				if (Platform::Capabilities.CrashDumps)
 					Log(LogLevel::Info, "Crash reports go to " + PathToUtf8(description.CrashFolder));
 				else
 					Log(LogLevel::Info, std::string("No crash dumps on ") + Platform::Capabilities.Name +

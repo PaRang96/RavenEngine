@@ -33,6 +33,7 @@
 #include "Raven/Core/Paths.hpp"
 #include "Raven/Platform/Window.hpp"
 #include "Raven/Renderer/CameraView.hpp"
+#include "Raven/Renderer/LightUnits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -94,6 +95,22 @@ namespace Raven
 		}
 	}
 
+	namespace
+	{
+		// The radical inverse of index in base: the Halton sequence's value at index, in [0, 1).
+		float Halton(std::uint32_t index, std::uint32_t base) noexcept
+		{
+			float fraction = 1.0f;
+			float result = 0.0f;
+			for (; index > 0; index /= base)
+			{
+				fraction /= static_cast<float>(base);
+				result += fraction * static_cast<float>(index % base);
+			}
+			return result;
+		}
+	}
+
 	struct VulkanContext::Impl
 	{
 		Impl(const Window& window, const RendererConfig& config);
@@ -113,6 +130,10 @@ namespace Raven
 		std::optional<RenderedCameraView> DrawFrameWithView(const CameraViewBuilder& buildView,
 			RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh, const SceneLighting& lighting = {},
 			std::span<const DebugLineVertex> debugLines = {}, const OverlayFrame& overlay = {});
+		// The steps of DrawFrameWithView (docs/CodingRules.md, rule 7).
+		float AdaptExposure(const SceneLook& look, float exposure, float delta);
+		VulkanTemporalView NextTemporalView(VkExtent2D extent);
+		void ReportShaderReloads(std::chrono::steady_clock::time_point frameStart);
 
 		const std::uint64_t m_MeshContextId = AllocateMeshContextId();
 		const Window& m_Window;
@@ -770,6 +791,59 @@ namespace Raven
 			}
 	}
 
+	// Automatic exposure (V5): the camera eases toward what the latest measured frame calls for, most of the way in its
+	// adaptation time, within its limits and offset by its compensation. Manual exposure passes through.
+	float VulkanContext::Impl::AdaptExposure(const SceneLook& look, float exposure, float delta)
+	{
+		if (!look.AutoExposure)
+		{
+			m_AdaptedEv100.reset();
+			return exposure;
+		}
+		const auto measured = m_Renderer->TakeMeasuredEv100();
+		if (!m_AdaptedEv100)
+			m_AdaptedEv100 = std::clamp(measured.value_or(exposure), look.MinEv100, look.MaxEv100);
+		else if (measured)
+		{
+			const float target = std::clamp(*measured, look.MinEv100, look.MaxEv100);
+			const float blend = look.AdaptationSeconds > 0.0f ? 1.0f - std::exp(-delta / look.AdaptationSeconds) : 1.0f;
+			*m_AdaptedEv100 += (target - *m_AdaptedEv100) * blend;
+		}
+		return std::clamp(*m_AdaptedEv100 - look.Compensation, LightLimits::MinEv100, LightLimits::MaxEv100);
+	}
+
+	// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the pixel, and
+	// the camera as the previous frame drew it. Without temporal anti-aliasing there is no jitter and every frame
+	// starts without history.
+	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D extent)
+	{
+		VulkanTemporalView temporal;
+		temporal.Width = extent.width;
+		temporal.Height = extent.height;
+		if (m_Config.Smoothing == AntiAliasing::Temporal)
+		{
+			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
+			temporal.JitterX = Halton(step, 2) - 0.5f;
+			temporal.JitterY = Halton(step, 3) - 0.5f;
+			temporal.Previous = m_PreviousViewProjection;
+		}
+		return temporal;
+	}
+
+	// One line per published shader group once its first frame is presented: the H7 summary, with the presentation
+	// clock for timing.
+	void VulkanContext::Impl::ReportShaderReloads(std::chrono::steady_clock::time_point frameStart)
+	{
+		const auto present = std::chrono::steady_clock::now();
+		const std::chrono::duration<double, std::milli> frameWork = present - frameStart;
+		for (const auto& report : m_ShaderReports)
+			Log(LogLevel::Info, std::format(
+				"{} shader reload presented: {}; trigger {}; compile {:.3f} ms, pipelines {:.3f} ms, frame {:.3f} ms, clock {} ns",
+				report.Group, report.Programs, report.Trigger, report.CompileMs, report.PipelineMs, frameWork.count(),
+				std::chrono::duration_cast<std::chrono::nanoseconds>(present.time_since_epoch()).count()));
+		m_ShaderReports.clear();
+	}
+
 	std::optional<VulkanContext::RenderedCameraView> VulkanContext::Impl::DrawFrameWithView(
 		const CameraViewBuilder& buildView, RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh,
 		const SceneLighting& lighting, std::span<const DebugLineVertex> debugLines, const OverlayFrame& overlay)
@@ -795,51 +869,11 @@ namespace Raven
 		const float seconds = std::chrono::duration<float>(now - m_ClockStart).count();
 		const float delta = m_LastFrame ? std::chrono::duration<float>(now - *m_LastFrame).count() : 0.0f;
 		m_LastFrame = now;
-		// Automatic exposure (V5): the camera eases toward what the latest measured frame calls for, most of the way
-		// in its adaptation time, within its limits and offset by its compensation.
 		auto exposed = lighting;
-		if (exposed.Look.AutoExposure)
-		{
-			const auto& look = exposed.Look;
-			const auto measured = m_Renderer->TakeMeasuredEv100();
-			if (!m_AdaptedEv100)
-				m_AdaptedEv100 = std::clamp(measured.value_or(lighting.ExposureEv100), look.MinEv100, look.MaxEv100);
-			else if (measured)
-			{
-				const float target = std::clamp(*measured, look.MinEv100, look.MaxEv100);
-				const float blend = look.AdaptationSeconds > 0.0f ? 1.0f - std::exp(-delta / look.AdaptationSeconds) : 1.0f;
-				*m_AdaptedEv100 += (target - *m_AdaptedEv100) * blend;
-			}
-			exposed.ExposureEv100 = std::clamp(*m_AdaptedEv100 - look.Compensation, -16.0f, 32.0f);
-		}
-		else
-			m_AdaptedEv100.reset();
+		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
 		// The cascades fit the depth range of the last frame whose reduction was read (T8).
 		const auto drawn = m_Renderer->GetDrawnDepthRange();
-		// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the
-		// pixel, and the camera as the previous frame drew it.
-		VulkanTemporalView temporal;
-		const auto halton = [](std::uint32_t index, std::uint32_t base)
-		{
-			float fraction = 1.0f;
-			float result = 0.0f;
-			for (; index > 0; index /= base)
-			{
-				fraction /= static_cast<float>(base);
-				result += fraction * static_cast<float>(index % base);
-			}
-			return result;
-		};
-		temporal.Width = extent.width;
-		temporal.Height = extent.height;
-		// Without anti-aliasing there is no jitter and every frame starts without history.
-		if (m_Config.Smoothing == AntiAliasing::Temporal)
-		{
-			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
-			temporal.JitterX = halton(step, 2) - 0.5f;
-			temporal.JitterY = halton(step, 3) - 0.5f;
-			temporal.Previous = m_PreviousViewProjection;
-		}
+		const auto temporal = NextTemporalView(extent);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_ShadowSettings,
 			m_PhysicalDevice.DepthClamp, drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) :
 			std::nullopt, temporal, seconds, delta);
@@ -884,15 +918,7 @@ namespace Raven
 			Log(LogLevel::Info, "First Vulkan frame presented");
 			m_HasPresentedFrame = true;
 		}
-		// One line per published group: the H7 summary, with the presentation clock for timing.
-		const auto present = std::chrono::steady_clock::now();
-		const std::chrono::duration<double, std::milli> frameWork = present - frameStart;
-		for (const auto& report : m_ShaderReports)
-			Log(LogLevel::Info, std::format(
-				"{} shader reload presented: {}; trigger {}; compile {:.3f} ms, pipelines {:.3f} ms, frame {:.3f} ms, clock {} ns",
-				report.Group, report.Programs, report.Trigger, report.CompileMs, report.PipelineMs, frameWork.count(),
-				std::chrono::duration_cast<std::chrono::nanoseconds>(present.time_since_epoch()).count()));
-		m_ShaderReports.clear();
+		ReportShaderReloads(frameStart);
 		return RenderedCameraView{ *cameraView, extent.width, extent.height };
 	}
 

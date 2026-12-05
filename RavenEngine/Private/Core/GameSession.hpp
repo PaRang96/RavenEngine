@@ -148,8 +148,11 @@ namespace Raven
 		std::vector<PickHit> m_Picks;
 		std::vector<PickHit> m_PendingPicks;
 		std::string m_CameraProblem;
-		// The last reported lighting problem.
-		std::string m_LightingProblem;
+		// The last reported problem with the sun and sky, and with the camera's exposure and look: each part of
+		// the lighting falls back alone and logs once until its problem changes (CQ2-RLOOK-18).
+		std::string m_SunProblem;
+		std::string m_LookProblem;
+		void ReportLightingProblem(std::string& last, const char* problem, const char* fallback);
 		// This frame's local lights, gathered from the scene (docs/VisualQualityDesign.md, V6).
 		std::vector<LocalLight> m_LocalLights;
 		// This frame's decals (V8).
@@ -162,7 +165,7 @@ namespace Raven
 		// The steps of Render (docs/CodingRules.md, rule 7).
 		ECS::Entity SelectCamera(const SceneAccess& access) const;
 		void UpdateListener(const SceneAccess& access, ECS::Entity camera);
-		SceneLook LookFromCamera(const ECS::CameraComponent& lens);
+		SceneLook LookFor(const ECS::CameraComponent& lens);
 		void GatherLocalLights(const SceneAccess& access);
 		void GatherDecals(const SceneAccess& access);
 		SceneFog GatherFog(const SceneAccess& access);

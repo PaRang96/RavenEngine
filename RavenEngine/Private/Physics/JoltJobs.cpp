@@ -12,14 +12,14 @@ namespace Raven::Physics
 		m_Pool.Init(maxJobs, maxJobs);
 	}
 
-	int JoltJobs::GetMaxConcurrency() const
+	int JoltJobs::GetMaxConcurrency() const noexcept
 	{
 		// The workers plus the thread that waits on a barrier, which runs jobs too.
 		return static_cast<int>(m_Jobs.GetWorkerCount()) + 1;
 	}
 
 	JoltJobs::JobHandle JoltJobs::CreateJob(const char* name, JPH::ColorArg color, const JobFunction& function,
-		JPH::uint32 dependencies)
+		JPH::uint32 dependencies) noexcept
 	{
 		// Jolt sizes the pool (cMaxPhysicsJobs). If it is ever full, wait for running jobs to free a slot,
 		// as Jolt's own thread pool does.
@@ -39,13 +39,13 @@ namespace Raven::Physics
 	}
 
 	void JoltJobs::CreateJobs(const char* name, JPH::ColorArg color, const JobFunction& function, JobHandle* jobs,
-		JPH::uint32 count, JPH::uint32 dependencies)
+		JPH::uint32 count, JPH::uint32 dependencies) noexcept
 	{
 		for (JPH::uint32 index = 0; index < count; ++index)
 			jobs[index] = CreateJob(name, color, function, dependencies);
 	}
 
-	void JoltJobs::QueueJob(Job* job)
+	void JoltJobs::QueueJob(Job* job) noexcept
 	{
 		job->AddRef();
 		m_Jobs.Submit([](void* context, std::uint32_t) noexcept
@@ -57,13 +57,13 @@ namespace Raven::Physics
 		}, job);
 	}
 
-	void JoltJobs::QueueJobs(Job** jobs, JPH::uint count)
+	void JoltJobs::QueueJobs(Job** jobs, JPH::uint count) noexcept
 	{
 		for (JPH::uint index = 0; index < count; ++index)
 			QueueJob(jobs[index]);
 	}
 
-	void JoltJobs::FreeJob(Job* job)
+	void JoltJobs::FreeJob(Job* job) noexcept
 	{
 		m_Pool.DestructObject(job);
 	}

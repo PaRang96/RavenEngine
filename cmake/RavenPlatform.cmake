@@ -53,6 +53,14 @@ foreach(folder IN LISTS raven_platform_folders)
     list(FILTER raven_folder_sources INCLUDE REGEX "/Private/Platform/${folder}/.*\\.(cpp|hpp|mm)$")
     target_sources(RavenCore PRIVATE ${raven_folder_sources})
 endforeach()
+# Windows.h's settings for the Windows backend, the only code that includes it: no min/max macros and no
+# rarely used APIs (sockets, RPC, DDE). Set here once instead of before each include.
+if(WIN32)
+    set(raven_windows_sources "${raven_private_files}")
+    list(FILTER raven_windows_sources INCLUDE REGEX "/Private/Platform/Windows/.*\\.cpp$")
+    set_property(SOURCE ${raven_windows_sources} TARGET_DIRECTORY RavenCore APPEND PROPERTY COMPILE_DEFINITIONS
+        WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 foreach(fallback IN LISTS raven_platform_fallbacks)
     target_sources(RavenCore PRIVATE "Private/Platform/Fallback/${fallback}.cpp")
 endforeach()

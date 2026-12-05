@@ -357,6 +357,8 @@ namespace Raven
 			VkDescriptorSet Bindless = VK_NULL_HANDLE;
 			const RingOffsets* Offsets = nullptr;
 			RenderView View = RenderView::Shaded;
+			// Whether the frame is measured: only then are the visible counts read back (CQ2-RFRAME-03).
+			bool Timed = false;
 		};
 
 		RingOffsets Upload(Frame& frame, const VulkanDrawQueue& queue, RenderView view);

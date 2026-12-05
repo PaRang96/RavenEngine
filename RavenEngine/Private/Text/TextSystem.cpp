@@ -236,8 +236,12 @@ namespace Raven::Text
 
 		~Impl()
 		{
-			// Background glyph jobs read the fonts; wait for every one before they go.
+			// Background glyph jobs read the fonts; wait for every one before they go, then for the last one to
+			// leave the lock it signalled under.
 			Workers.Wait(Outstanding);
+			{
+				std::lock_guard lock(FinishedMutex);
+			}
 			Fonts.clear();
 			if (Freetype)
 				msdfgen::deinitializeFreetype(Freetype);
@@ -556,10 +560,10 @@ namespace Raven::Text
 				result.Failed = true;
 			}
 			Impl& owner = *job->Owner;
-			{
-				std::lock_guard lock(owner.FinishedMutex);
-				owner.Finished.push_back(std::move(result));
-			}
+			// The count drops and wakes the owner under the lock, which the owner's destructor takes after its
+			// wait, so the owner cannot be destroyed between the drop and the wake-up.
+			std::lock_guard lock(owner.FinishedMutex);
+			owner.Finished.push_back(std::move(result));
 			if (owner.Outstanding.fetch_sub(1, std::memory_order_acq_rel) == 1)
 				owner.Outstanding.notify_all();
 		}
@@ -570,9 +574,19 @@ namespace Raven::Text
 			auto [entry, added] = Glyphs.try_emplace(key);
 			if (added)
 			{
+				auto job = std::make_unique<GlyphJob>(this, key, Fonts[font].get(), glyph);
 				Outstanding.fetch_add(1, std::memory_order_relaxed);
-				Workers.Submit(&Generate, new GlyphJob{ this, key, Fonts[font].get(), glyph }, 0,
-					JobSystem::Priority::Background);
+				try
+				{
+					Workers.Submit(&Generate, job.get(), 0, JobSystem::Priority::Background);
+				}
+				catch (...)
+				{
+					Outstanding.fetch_sub(1, std::memory_order_relaxed);
+					Glyphs.erase(entry);
+					throw;
+				}
+				job.release();
 			}
 			return entry->second;
 		}

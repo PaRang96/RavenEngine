@@ -289,8 +289,8 @@ namespace Samples
 			return CaptureScene(m_Scene);
 
 		// The transparency demo: two opaque and two overlapping transparent quads.
-		const AssetRef<TextureAsset> grid{ AssetId::Parse("7a590cee-ec82-4a27-927f-860e64619c19") };
-		const AssetRef<TextureAsset> alternate{ AssetId::Parse("a1552d51-3e07-483c-aabd-366e71785a34") };
+		const AssetRef<TextureAsset> grid{ GridTexture };
+		const AssetRef<TextureAsset> alternate{ AlternateTexture };
 		const auto quad = [&](const char* name, AssetRef<TextureAsset> texture, Vec3 position, Vec3 scale, Vec4 tint,
 			ECS::SpriteBlendMode blend)
 		{

@@ -24,6 +24,10 @@
 
 namespace Samples
 {
+	// The sample textures in Content/Textures: the UV grid and its alternate. Asset IDs are file format: never change one.
+	inline const Raven::AssetId GridTexture = Raven::AssetId::Parse("7a590cee-ec82-4a27-927f-860e64619c19");
+	inline const Raven::AssetId AlternateTexture = Raven::AssetId::Parse("a1552d51-3e07-483c-aabd-366e71785a34");
+
 	// Authors a 3D sample scene as components (docs/DataModelDesign.md, FD-10). Names are entity
 	// labels; references between entities become EntityRef values in Finish.
 	class SampleSceneBuilder

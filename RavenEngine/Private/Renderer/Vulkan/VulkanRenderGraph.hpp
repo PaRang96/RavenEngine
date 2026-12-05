@@ -51,6 +51,11 @@ namespace Raven
 			// such as half-resolution ambient occlusion (docs/VisualQualityDesign.md, V7).
 			VkExtent2D Extent{};
 			std::uint32_t Divisor = 1;
+			// One image for every frame slot instead of one per slot, for an image no frame reads after the next
+			// has started writing it, such as a shadow atlas written and read within its frame (CQ2-RRES-12). Its
+			// layout and last use carry from one frame to the next, so the first use's barrier waits on the previous
+			// frame's last one on the queue. It cannot be read as the previous frame's.
+			bool Shared = false;
 		};
 
 		struct Attachment
@@ -150,6 +155,8 @@ namespace Raven
 			std::array<SlotImage, FrameSlots> Slots;
 		};
 
+		// The slot whose image serves slot: slot 0 for a shared image.
+		static std::size_t SlotOf(const Image& image, std::size_t slot) noexcept { return image.Desc.Shared ? 0 : slot; }
 		void Transition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, ImageState& state,
 			const ImageState& next, bool discard) const;
 		void Destroy() noexcept;

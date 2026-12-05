@@ -32,6 +32,24 @@ namespace Raven
 		std::uint32_t GradingTable = 0;
 		// The share of light the lens spreads into a glow (V8, CameraComponent::BloomStrength).
 		float BloomStrength = 0.04f;
+
+		// What is wrong with these values, or null when they are all within the engine's ranges (LightLimits).
+		const char* FindProblem() const noexcept
+		{
+			using namespace LightLimits;
+			const auto within = [](float value, float low, float high) { return std::isfinite(value) && value >= low && value <= high; };
+			if (!within(Compensation, -MaxCompensation, MaxCompensation) || !within(MinEv100, LightLimits::MinEv100, LightLimits::MaxEv100) ||
+				!within(MaxEv100, LightLimits::MinEv100, LightLimits::MaxEv100) || MinEv100 > MaxEv100 ||
+				!within(AdaptationSeconds, 0.0f, MaxAdaptationSeconds))
+				return "Automatic exposure needs compensation within 16 EV, limits between EV100 -16 and 32 in order, and an "
+					"adaptation of 0 to 60 seconds";
+			if (ToneMapper > ECS::CameraToneMapper::Aces || !within(Contrast, MinContrast, MaxContrast) ||
+				!within(Saturation, 0.0f, MaxSaturation) || !within(WhiteBalance, MinKelvin, MaxKelvin) ||
+				!within(BloomStrength, 0.0f, 1.0f))
+				return "The camera's look needs a known tone mapper, contrast 0.1 to 4, saturation 0 to 4, white balance 1,000 "
+					"to 40,000 K and bloom strength 0 to 1";
+			return nullptr;
+		}
 	};
 
 	// A local light as the renderer draws it (docs/VisualQualityDesign.md, V6): LocalLightComponent's values in
@@ -128,29 +146,37 @@ namespace Raven
 		// The game's screen mask (V8); checked when the game sets it.
 		SceneMask Mask;
 
-		void Validate() const
+		// What is wrong with the sun and the sky, or null when they are within the engine's ranges (LightLimits) and
+		// the sun has a direction.
+		const char* FindSunAndSkyProblem() const noexcept
 		{
 			using namespace LightLimits;
 			const auto within = [](float value, float low, float high) { return std::isfinite(value) && value >= low && value <= high; };
-			for (const float value : { SunIlluminance, SkyLuminance })
-				if (!within(value, 0.0f, MaxIlluminance))
-					throw std::invalid_argument("Sun illuminance and sky luminance must be between 0 and 10,000,000");
-			for (const float value : { SunTemperature, SkyTemperature })
-				if (!within(value, MinKelvin, MaxKelvin))
-					throw std::invalid_argument("Light color temperatures must be between 1,000 and 40,000 K");
-			if (!within(ExposureEv100, MinEv100, MaxEv100))
-				throw std::invalid_argument("Exposure must be between EV100 -16 and 32");
-			if (!within(Look.Compensation, -MaxCompensation, MaxCompensation) || !within(Look.MinEv100, MinEv100, MaxEv100) ||
-				!within(Look.MaxEv100, MinEv100, MaxEv100) || Look.MinEv100 > Look.MaxEv100 ||
-				!within(Look.AdaptationSeconds, 0.0f, MaxAdaptationSeconds))
-				throw std::invalid_argument("Automatic exposure needs compensation within 16 EV, limits between EV100 -16 and 32 "
-					"in order, and an adaptation of 0 to 60 seconds");
-			if (Look.ToneMapper > ECS::CameraToneMapper::Aces || !within(Look.Contrast, MinContrast, MaxContrast) ||
-				!within(Look.Saturation, 0.0f, MaxSaturation) || !within(Look.WhiteBalance, MinKelvin, MaxKelvin) ||
-				!within(Look.BloomStrength, 0.0f, 1.0f))
-				throw std::invalid_argument("The camera's look needs a known tone mapper, contrast 0.1 to 4, saturation 0 to 4, "
-					"white balance 1,000 to 40,000 K and bloom strength 0 to 1");
-			Normalize(Direction);
+			if (!within(SunIlluminance, 0.0f, MaxIlluminance) || !within(SkyLuminance, 0.0f, MaxIlluminance))
+				return "Sun illuminance and sky luminance must be between 0 and 10,000,000";
+			if (!within(SunTemperature, MinKelvin, MaxKelvin) || !within(SkyTemperature, MinKelvin, MaxKelvin))
+				return "Light color temperatures must be between 1,000 and 40,000 K";
+			if (!TryNormalize(Direction))
+				return "The sun needs a direction: a finite vector that is not zero";
+			return nullptr;
+		}
+
+		// What is wrong with the camera's exposure, or null when it is within the engine's range.
+		const char* FindExposureProblem() const noexcept
+		{
+			using namespace LightLimits;
+			return std::isfinite(ExposureEv100) && ExposureEv100 >= MinEv100 && ExposureEv100 <= MaxEv100 ? nullptr :
+				"Exposure must be between EV100 -16 and 32";
+		}
+
+		// Throws std::invalid_argument for the first problem found. The engine builds a frame's lighting with each
+		// part checked on its own and falls back only the part that is wrong (a bad look keeps the sun), so this
+		// only guards the renderer's input.
+		void Validate() const
+		{
+			for (const char* problem : { FindSunAndSkyProblem(), FindExposureProblem(), Look.FindProblem() })
+				if (problem)
+					throw std::invalid_argument(problem);
 		}
 	};
 }

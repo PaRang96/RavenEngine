@@ -37,8 +37,8 @@ namespace Raven::ECS
 		// Rect: the panel's size in metres.
 		float Width = 1.0f;
 		float Height = 1.0f;
-		// Whether it casts shadows (docs/VisualQualityDesign.md, V6b). The eight nearest such lights in view do; a rect
-		// casts as a wide spot along its forward axis.
+		// Whether it may cast shadows; how many shadowed lights draw them each frame, and which, is the renderer's
+		// budget (docs/VisualQualityDesign.md, V6b). A rect casts as a wide spot along its forward axis.
 		bool CastShadows = false;
 
 		RAVEN_COMPONENT(Raven::ECS::LocalLightComponent, Shape, Lumens, Temperature, Range, Radius, InnerAngleRadians,

@@ -170,7 +170,7 @@ namespace Raven
 	float Win32Window::GetContentScale() const
 	{
 		const UINT dpi = m_Handle ? GetDpiForWindow(m_Handle) : 0;
-		return dpi > 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
+		return dpi > 0 ? static_cast<float>(dpi) / USER_DEFAULT_SCREEN_DPI : 1.0f;
 	}
 
 	const InputState& Win32Window::GetInputState() const

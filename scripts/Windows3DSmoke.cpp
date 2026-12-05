@@ -4,6 +4,7 @@
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
 #include "Physics/PickWorld.hpp"
+#include "Renderer/MaterialFile.hpp"
 #include "SampleComponents.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
@@ -190,15 +191,28 @@ namespace
 			registry.IsAlive(replacement), "Cascade failed to remove owned descendants");
 	}
 
-	// The engine's Extract stage, then one presented frame through the session.
+	// The engine's Extract stage (Application.cpp, the render world's Sync), then one presented frame through the
+	// session.
 	void Render(Window& window, VulkanContext& renderer, GameSession& session, RenderWorld& world)
 	{
 		auto& scene = session.GetScene();
+		const auto& catalog = session.GetCatalog();
 		scene.UpdateWorldTransforms();
-		world.Sync(scene, [&](ECS::Entity, const ECS::MaterialComponent& material) -> const VulkanTexture*
+		world.Sync(scene, [&](AssetId id, AssetKind kind) -> const AssetLease*
 		{
-			return material.BaseColorTexture.IsValid() ? &scene.GetAsset(material.BaseColorTexture.Id).GetTexture() : nullptr;
-		}, [&](ECS::Entity, AssetRef<MeshAsset> mesh) { return scene.GetAsset(mesh.Id).GetMesh(); });
+			return id.IsValid() ? scene.TryUseAsset(catalog, id, kind) : nullptr;
+		}, [&](ECS::Entity, AssetRef<MeshAsset> mesh) -> MeshHandle
+		{
+			if (!mesh.IsValid())
+				return {};
+			const auto* lease = scene.TryUseAsset(catalog, mesh.Id, AssetKind::Mesh);
+			return lease ? lease->GetMesh() : MeshHandle{};
+		}, [&](const AssetLease& lease) -> std::uint32_t
+		{
+			const auto* shader = lease.GetMaterialShader();
+			return shader ? renderer.UseMaterialShader(lease.GetId(), shader->Words, lease.GetRevision(),
+				shader->VertexWords) : 0u;
+		}, renderer.GetSpriteMesh());
 		Check(world.GetObjectCount() > 0, "Expected live scene meshes");
 		const InputState idle;
 		WaitFor(window, [&] { return session.Render(renderer, world, idle); }, "No 3D frame presented");
@@ -242,7 +256,10 @@ namespace
 			CheckHierarchy(registry, project.GetAssets());
 		}
 		RenderWorld world;
-		GameModule game(instance, activeDll);
+		// As a development host opens it: each load uses a copy, so the smoke can replace the DLL below. Without
+		// automatic builds a module loads in place and stays locked (AA2-HR-05). The build watch this starts
+		// follows the repository's Samples sources, which the smoke never edits.
+		GameModule game(instance, activeDll, true);
 		ApplicationConfig config;
 		config.ContentRoot = content;
 		config.WatchContent = true;
@@ -265,6 +282,7 @@ namespace
 			UI::Interaction Button(std::string_view, std::string_view, const UI::Style&) override { return {}; }
 			UI::Interaction Toggle(std::string_view, std::string_view, bool&, const UI::Style&) override { return {}; }
 			void Image(std::string_view, AssetRef<TextureAsset>, const UI::Style&) override {}
+			std::string Localize(const UI::UiText&) const override { return {}; }
 			void Focus(std::string_view) override {}
 			bool IsCapturingInput() const noexcept override { return false; }
 			bool IsRightToLeft() const noexcept override { return false; }

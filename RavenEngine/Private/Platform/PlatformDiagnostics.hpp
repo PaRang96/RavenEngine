@@ -20,9 +20,9 @@ namespace Raven::Platform
 	};
 
 	// Installs the process's crash handler: unhandled exceptions, std::abort and std::terminate on
-	// any thread, and the runtime's fatal checks. Returns false where the platform has none
-	// (Capabilities.CrashDumps). One handler at a time; RemoveCrashHandler restores the previous one.
-	bool InstallCrashHandler(const CrashHandlerDesc& description);
+	// any thread, and the runtime's fatal checks. Does nothing where the platform has none
+	// (Capabilities.CrashDumps is false). One handler at a time; RemoveCrashHandler restores the previous one.
+	void InstallCrashHandler(const CrashHandlerDesc& description);
 	void RemoveCrashHandler() noexcept;
 
 	// Stops in an attached debugger, as a breakpoint would, and returns true; returns false at once

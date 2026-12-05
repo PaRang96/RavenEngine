@@ -471,9 +471,12 @@ namespace Raven
 			m_SmaaWeights = graph.AddImage({ "SMAA weights", VK_FORMAT_R8G8B8A8_UNORM });
 		}
 		m_SceneDepth = graph.AddImage({ "Scene depth", m_DepthFormat });
-		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_ShadowResolution * 2, m_ShadowResolution * 2 } });
+		// The shadow atlases are written and read within their frame, so every frame slot shares one of each
+		// (CQ2-RRES-12): about 117 MB less at the default sun shadow, more at higher shadow quality.
+		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_ShadowResolution * 2, m_ShadowResolution * 2 }, 1,
+			true });
 		m_LocalShadowAtlas = graph.AddImage({ "Local shadow atlas", m_DepthFormat,
-			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * LocalShadowTileRows } });
+			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * LocalShadowTileRows }, 1, true });
 		// Ambient occlusion at half resolution, traced then blurred (docs/VisualQualityDesign.md, V7).
 		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, 2 });
 		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, 2 });
@@ -811,6 +814,8 @@ namespace Raven
 		required += MaxShadowedLights * VulkanUploadRing::Align(sizeof(VulkanLights::ShadowLight::Planes));
 		if (frame.Ring.Begin(m_DeviceOwner, m_Timeline, required))
 		{
+			// The GPU scene's sets for this slot name the ring too.
+			m_Scene.RingReplaced(m_FrameIndex);
 			// The slot's previous submission has completed, so its set is not in use.
 			const VkDescriptorBufferInfo buffer{ frame.Ring.Get(), 0, sizeof(FrameUniformData) };
 			VkWriteDescriptorSet write{};
@@ -874,7 +879,8 @@ namespace Raven
 		if (UsesOutlines())
 			views[viewCount++] = { OutlineCullView, planes[0], 6, Kind::Outline };
 		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), viewCount));
-		m_Scene.RecordReadback(commands, context.Slot);
+		if (m_Recording.Timed)
+			m_Scene.RecordReadback(commands, context.Slot);
 
 		// Texture regions for this frame, such as new glyphs, copied from the ring. Earlier frames that
 		// sampled these images were submitted to the same queue, so the barrier orders after them.
@@ -1264,7 +1270,7 @@ namespace Raven
 
 		FrameSection submitting(metrics ? &metrics->RecordSubmit : nullptr);
 		const bool timed = metrics != nullptr;
-		m_Recording = { &frame, &queue, &meshes, bindlessTextures, &offsets, view };
+		m_Recording = { &frame, &queue, &meshes, bindlessTextures, &offsets, view, timed };
 		Record(frame, imageIndex, timed);
 		m_Recording = {};
 		++m_ResolvedFrames;
@@ -1299,7 +1305,7 @@ namespace Raven
 			"vkQueueSubmit2KHR");
 		m_Timeline.MarkSubmitted();
 		frame.Submitted = value;
-		m_Scene.Commit(m_FrameIndex);
+		m_Scene.Commit(m_FrameIndex, timed);
 		frame.TimestampFrame = timed ? metrics->Start : 0;
 
 		const VkSwapchainKHR handle = swapchain.Get();

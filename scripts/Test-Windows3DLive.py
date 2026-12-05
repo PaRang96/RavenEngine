@@ -224,32 +224,346 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
                 process.wait()
 
 
+LIT_SHADER_PRESENTED = b"Lit shader reload presented:"
+# A comment marker after RavenShade's color sum, so edits to the sum itself never move the fixture.
+HEADER_MARKER = b"// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)"
+
+
+class LiveFiles:
+    """The source files the live check edits, in a disposable snapshot."""
+
+    def __init__(self, source):
+        self.shader = source / "RavenEngine/Private/Renderer/Shaders/Color.frag.hlsl"
+        # The Samples game root (docs/DataModelDesign.md, FD-17).
+        self.game = source / "Games/Samples/Source/Interaction.cpp"
+        content = source / "Games/Samples/Content"
+        self.scene = content / "Levels/Collection.ravenscene"
+        self.metadata = content / "Project.ravenproject"
+        self.mesh = content / "Meshes/Cube.fbx"
+        self.png = content / "Textures/UVGridAlternate.png"
+        # Material files and material shaders reload too (docs/RenderingContentDesign.md, B0 contracts 6 and 7).
+        self.paint = content / "Materials/Paint.ravenmaterial"
+        self.stripes = content / "Shaders/Stripes.hlsl"
+        # Lit shaders reload when the engine material header changes (docs/GpuDrivenDesign.md, G4).
+        self.header = self.shader.parent / "Raven/Material.hlsli"
+        # Every stage and include reloads since M5 (docs/HotReloadDesign.md, H2).
+        self.vertex = self.shader.parent / "Color.vert.hlsl"
+        self.cull = self.shader.parent / "Cull.comp.hlsl"
+        self.scene_header = self.shader.parent / "GpuScene.hlsli"
+
+    def all(self):
+        return (self.shader, self.header, self.vertex, self.cull, self.scene_header, self.game, self.scene,
+                self.metadata, self.mesh, self.png, self.paint, self.stripes)
+
+
+class LiveRun:
+    """One running sample under the live check, and what each edit measured: save to visible change or publication,
+    and save to rejection."""
+
+    def __init__(self, app, files, originals, capture):
+        self.app = app
+        self.files = files
+        self.originals = originals
+        self.capture = capture
+        self.screenshot = app.screenshot if capture else lambda *args: None
+        self.measurements = {}
+        self.rejections = {}
+
+    def presented(self, name, start, marker=LIT_SHADER_PRESENTED):
+        # The engine logs the presentation clock of the first frame that shows a reload.
+        lines = re.findall(re.escape(marker) + rb".*?clock (\d+) ns", self.app.log.read_bytes())
+        self.measurements[name] = (start, int(lines[-1]), "presentation clock")
+
+    def observed(self, name, start, unseen="observed publication", seen="observed changed screenshot"):
+        self.measurements[name] = (start, time.perf_counter_ns(), seen if self.capture else unseen)
+
+    def rejected(self, name, start):
+        self.rejections[name] = (start, time.perf_counter_ns())
+
+
+def tinted_header(original):
+    tinted = original.replace(HEADER_MARKER, HEADER_MARKER + b"\n\tcolor *= float3(0.6, 1.0, 0.6);", 1)
+    check(tinted != original, "Material header fixture moved")
+    return tinted
+
+
+def lit_shader_reloads(run, original_image):
+    """Lit fragment edits: reloads, a syntax error and an interface mismatch kept out, a resize, an equal-size save
+    with the old timestamp, and a superseded save. Returns the warm image the later cases compare against."""
+    app, shader = run.app, run.files.shader
+    original = run.originals[shader]
+
+    def change(name, data, previous, preserve_timestamp=False):
+        count = app.count(LIT_SHADER_PRESENTED) + 1
+        stamp = shader.stat()
+        start = save(shader, data)
+        if preserve_timestamp:
+            check(len(data) == stamp.st_size, "The equal-size shader fixture changed")
+            os.utime(shader, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        app.marker(LIT_SHADER_PRESENTED, count)
+        run.presented(name, start)
+        return run.screenshot(name, previous, True)
+
+    baseline = b"RavenShade(input, surface), 1.0"
+    warm = original.replace(baseline, b"RavenShade(input, surface) * float3(1.0, 0.54, 0.36), 1.0")
+    cool = original.replace(baseline, b"RavenShade(input, surface) * float3(0.45, 0.74, 1.0), 1.0")
+    check(warm != original and cool != original, "Shader fixture moved")
+    warm_image = change("shader-warm", warm, original_image)
+    generation = app.count(LIT_SHADER_PRESENTED)
+    bad = b"Cannot reload shader"
+    count = app.count(bad) + 1
+    start = save(shader, warm + b"\nfloat4 BrokenShader( {\n")
+    app.marker(bad, count)
+    run.rejected("shader-syntax", start)
+    run.screenshot("syntax-retained", warm_image, False)
+    check(app.count(LIT_SHADER_PRESENTED) == generation, "Failed shader was activated")
+    # An extra stage input (location 10) is outside the lit interface the vertex shader provides.
+    incompatible = cool.replace(b"RavenSceneOutput PSMain(RavenFragmentInput input)",
+        b"RavenSceneOutput PSMain(RavenFragmentInput input, [[vk::location(10)]] float4 extra : TEXCOORD9)").replace(
+        b"float3(0.45, 0.74, 1.0), 1.0", b"float3(0.45, 0.74, 1.0) + extra.rgb, 1.0")
+    check(incompatible.count(b"extra") == 2, "Incompatible shader fixture moved")
+    start = save(shader, incompatible)
+    app.marker(b"Incompatible shader: unexpected input at location 10")
+    run.rejected("shader-interface", start)
+    run.screenshot("interface-retained", warm_image, False)
+    check(app.count(LIT_SHADER_PRESENTED) == generation, "Incompatible shader was activated")
+    cool_image = change("shader-recovered", cool, warm_image)
+    app.resize(720, 480)
+    run.screenshot("shader-resized")
+    app.resize(600, 400)
+    run.screenshot("shader-after-resize", cool_image, False)
+    warm_image = change("shader-repeat", warm, cool_image, preserve_timestamp=True)
+    count = app.count(LIT_SHADER_PRESENTED) + 1
+    save(shader, cool)
+    start = save(shader, original)
+    app.resize(680, 460)
+    app.marker(LIT_SHADER_PRESENTED, count)
+    app.resize(600, 400)
+    run.screenshot("shader-latest-snapshot", original_image, False)
+    check(app.count(LIT_SHADER_PRESENTED) == count, "An intermediate shader save was published")
+    run.presented("shader-superseded-save", start)
+    return change("shader-restored-warm", warm, original_image)
+
+
+def shader_header_reloads(run, warm_image):
+    """An edit to the engine material header reloads every lit shader that includes it."""
+    app, header = run.app, run.files.header
+    count = app.count(LIT_SHADER_PRESENTED) + 1
+    start = save(header, tinted_header(run.originals[header]))
+    app.marker(LIT_SHADER_PRESENTED, count)
+    run.presented("shader-header", start)
+    run.screenshot("shader-header", warm_image, True)
+    count = app.count(LIT_SHADER_PRESENTED) + 1
+    save(header, run.originals[header])
+    app.marker(LIT_SHADER_PRESENTED, count)
+    run.screenshot("shader-header-restored", warm_image, False)
+
+
+def stage_reloads(run, warm_image):
+    """Vertex and compute reloads and their interface checks (M5, H2/H3)."""
+    app, files, originals = run.app, run.files, run.originals
+
+    def reload_stage(name, path, data, marker, previous, changed):
+        count = app.count(marker) + 1
+        start = save(path, data)
+        app.marker(marker, count)
+        run.presented(name, start, marker)
+        return run.screenshot(name, previous, changed)
+
+    def reject_stage(name, path, data, message, *more):
+        start = save(path, data)
+        for text in (message, *more):
+            app.marker(text)
+        run.rejected(name, start)
+        run.screenshot(f"{name}-retained", warm_image, False)
+        save(path, originals[path])
+        # The restored source compiles to the published words, so nothing is published.
+        time.sleep(1)
+
+    vertex, cull, scene_header = files.vertex, files.cull, files.scene_header
+    vertex_marker = b"Lit shader reload presented: Color.vert.hlsl"
+    swizzled = originals[vertex].replace(b"output.Color = input.Color *", b"output.Color = float3(1.0, 0.45, 0.45) * input.Color *")
+    check(swizzled != originals[vertex], "Vertex shader fixture moved")
+    reload_stage("vertex", vertex, swizzled, vertex_marker, warm_image, True)
+    reload_stage("vertex-restored", vertex, originals[vertex], vertex_marker, warm_image, False)
+    cull_marker = b"GPU scene shader reload presented: Cull.comp.hlsl"
+    halved = originals[cull].replace(b"if (slot >= Cull.ObjectCount)", b"if (slot >= Cull.ObjectCount / 2u)")
+    check(halved != originals[cull], "Culling shader fixture moved")
+    reload_stage("compute", cull, halved, cull_marker, warm_image, True)
+    reload_stage("compute-restored", cull, originals[cull], cull_marker, warm_image, False)
+    reject_stage("vertex-interface", vertex, originals[vertex].replace(b"nointerpolation uint Texture",
+                 b"nointerpolation float Texture"), b"output at location 6 has 1 float components")
+    reject_stage("compute-numthreads", cull, originals[cull].replace(b"[numthreads(64, 1, 1)]",
+                 b"[numthreads(32, 1, 1)]"), b"numthreads is (32, 1, 1); the engine dispatches (64, 1, 1)")
+    # One extra word at the start of the object record, anchored on the record's name rather than a field, so field
+    # renames never move the fixture (rule 13).
+    widened = re.sub(rb"(struct RavenObjectData(\r?\n)\{\r?\n)", rb"\1\tuint Extra;\2", originals[scene_header], count=1)
+    check(widened != originals[scene_header], "Scene header fixture moved")
+    reject_stage("scene-stride", scene_header, widened,
+                 b"Color.vert.hlsl: Incompatible shader: set 2 binding 0 element stride 144",
+                 b"Cull.comp.hlsl: Incompatible shader: set 0 binding 0 element stride 144")
+
+
+def render_views(run, warm_image):
+    """F7 cycles every debug view once and returns to the shaded view."""
+    app = run.app
+    previous = warm_image
+    for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion"):
+        count = app.count(b"Render view: ") + 1
+        app.tap(0x76, 0x41)
+        app.marker(f"Render view: {view}".encode(), 1)
+        check(app.count(b"Render view: ") == count, "F7 did not select one view")
+        previous = run.screenshot(f"view-{view}", previous, True)
+    app.tap(0x76, 0x41)
+    app.marker(b"Render view: shaded")
+    run.screenshot("view-shaded", warm_image, False)
+
+
+def game_and_scene_reloads(run, warm_image):
+    """A malformed scene is kept out; a game-rule edit reloads with the world kept, a failed game build keeps the
+    active code, and the restored scene publishes again."""
+    app, files, originals = run.app, run.files, run.originals
+    scene, game = files.scene, files.game
+    rejected = b"Cannot replace scene/project; keeping the active world"
+    count = app.count(rejected) + 1
+    start = save(scene, b"malformed smoke scene")
+    app.marker(rejected, count)
+    run.rejected("malformed-scene", start)
+    run.screenshot("scene-retained", warm_image, False)
+
+    original_rule = b"return collected == total;"
+    edited_rule = b"""scene.View<const PickupComponent, ECS::StaticMeshComponent>().Each(
+                    [](ECS::Entity, const PickupComponent& state, ECS::StaticMeshComponent& mesh)
+                    {
+                        if (state.Collected)
+                            mesh.Tint = {.9f, .15f, .8f, 1};
+                    });
+                return collected + 1 >= total;"""
+    changed_game = originals[game].replace(original_rule, edited_rule)
+    check(changed_game != originals[game], "DLL fixture moved")
+    activation = b"Game module activated, generation "
+    count = app.count(activation) + 1
+    start = save(game, changed_game)
+    app.marker(activation, count, 60)
+    edited_image = run.screenshot("dll-retains-pickup", warm_image, True)
+    run.observed("game-rule", start, unseen="observed activation")
+    failure = b"Game build failed; keeping active code"
+    count = app.count(failure) + 1
+    start = save(game, b"#error intentional game compile failure\n" + changed_game)
+    app.marker(failure, count, 60)
+    run.rejected("failed-game-build", start)
+    run.screenshot("failed-dll-retained", edited_image, False)
+    app.pickup("center", 0, .85, 2)
+    app.key(0x57, 0x11, True)
+    try:
+        app.marker(b"Goal completed.", timeout=6)
+    finally:
+        app.key(0x57, 0x11, False)
+    check(app.count(b"Collected 3/3") == 0, "Revised two-pickup rule did not remain active")
+
+    count = app.count(activation) + 1
+    save(game, originals[game])
+    app.marker(activation, count, 60)
+    count = app.count(b"Loaded level 'Collection.ravenscene'") + 1
+    start = save(scene, originals[scene])
+    app.marker(b"Loaded level 'Collection.ravenscene'", count)
+    run.screenshot("scene-recovered")
+    run.observed("scene-recovery", start)
+    app.pickup("left", -1.6, 1.6, 1)
+    app.marker(b"Collected 1/3", 2)
+
+
+def asset_reloads(run):
+    """Project metadata, a PNG and an FBX model reload in place."""
+    app, files, originals = run.app, run.files, run.originals
+    count = app.count(b"Published project metadata") + 1
+    save(files.metadata, originals[files.metadata] + b"\n# live smoke metadata\n")
+    app.marker(b"Published project metadata", count)
+    app.level("Perspective")
+    perspective = run.screenshot("perspective")
+    count = app.count(b"Replaced image ") + 1
+    start = save(files.png, files.png.with_name("UVGrid.png").read_bytes())
+    app.marker(b"Replaced image ", count)
+    png_image = run.screenshot("png-replaced", perspective, True)
+    run.observed("png", start)
+    count = app.count(b"FBX reload presented:") + 1
+    start = save(files.mesh, files.mesh.with_name("Sphere.fbx").read_bytes())
+    app.marker(b"FBX reload presented:", count)
+    run.presented("fbx", start, b"FBX reload presented:")
+    run.screenshot("fbx-replaced", png_image, True)
+
+
+def material_reloads(run):
+    """Material files and material shaders reload, a broken material shader is kept out, and material shaders follow
+    the engine headers they include (CQ2-RRES-06)."""
+    app, files, originals = run.app, run.files, run.originals
+    paint, stripes, header = files.paint, files.stripes, files.header
+    app.level("Puzzle")
+    puzzle = run.screenshot("puzzle")
+    count = app.count(b"Replaced material ") + 1
+    start = save(paint, originals[paint].replace(b"\nlit\n", b"\nlit\nbase-color 1 0.54 0.36 1\n"))
+    app.marker(b"Replaced material ", count)
+    material_image = run.screenshot("material-replaced", puzzle, True)
+    run.observed("material", start)
+    striped = originals[stripes].replace(
+        b"surface.BaseColor = lerp(surface.BaseColor, parameters.StripeColor.rgb, parameters.StripeColor.a);",
+        b"surface.BaseColor = lerp(surface.BaseColor, float3(0.1, 0.2, 0.9), 0.8);")
+    check(striped != originals[stripes], "Material shader fixture moved")
+    count = app.count(b"Replaced shader ") + 1
+    start = save(stripes, striped)
+    app.marker(b"Replaced shader ", count)
+    shader_image = run.screenshot("material-shader-replaced", material_image, True)
+    run.observed("material-shader", start)
+    bad = b"Stripes.hlsl: Cannot compile material shader"
+    count = app.count(bad) + 1
+    start = save(stripes, striped + b"\nfloat4 BrokenShader( {\n")
+    app.marker(bad, count, 30)
+    run.rejected("material-shader-syntax", start)
+    run.screenshot("material-shader-retained", shader_image, False)
+    count = app.count(b"Replaced shader ") + 1
+    save(stripes, originals[stripes])
+    app.marker(b"Replaced shader ", count)
+    # The header tint reaches Stripes, and the lit shaders reload with it.
+    count = app.count(b"Replaced shader ") + 1
+    lit_count = app.count(LIT_SHADER_PRESENTED) + 1
+    start = save(header, tinted_header(originals[header]))
+    app.marker(b"Replaced shader ", count)
+    run.observed("material-shader-header", start, seen="observed publication")
+    app.marker(LIT_SHADER_PRESENTED, lit_count)
+    run.screenshot("material-shader-header", puzzle, True)
+    count = app.count(b"Replaced shader ") + 1
+    lit_count = app.count(LIT_SHADER_PRESENTED) + 1
+    save(header, originals[header])
+    app.marker(b"Replaced shader ", count)
+    app.marker(LIT_SHADER_PRESENTED, lit_count)
+    count = app.count(b"Replaced material ") + 1
+    save(paint, originals[paint])
+    app.marker(b"Replaced material ", count)
+    run.screenshot("material-restored", puzzle, False)
+
+
+def reload_report(run, trace):
+    frames = read_trace(trace)
+    reported = {
+        name: {("save_to_publication_ms" if clock in ("observed activation", "observed publication")
+                else "save_to_visible_ms"): milliseconds(end - start), "clock": clock,
+               "max_frame_ms": max(intervals(frames, start, end)),
+               "max_frame_work_ms": max(milliseconds(work) for time_ns, work in frames if start <= time_ns <= end)}
+        for name, (start, end, clock) in run.measurements.items()
+    }
+    for name, (start, end) in run.rejections.items():
+        reported[name] = {"save_to_rejection_ms": milliseconds(end - start),
+                          "max_frame_ms": max(intervals(frames, start, end))}
+    return reported
+
+
 def live(executable, source, directory, capture=True):
-    shader = source / "RavenEngine/Private/Renderer/Shaders/Color.frag.hlsl"
-    # The Samples game root (docs/DataModelDesign.md, FD-17).
-    game = source / "Games/Samples/Source/Interaction.cpp"
-    content = source / "Games/Samples/Content"
-    scene = content / "Levels/Collection.ravenscene"
-    metadata = content / "Project.ravenproject"
-    mesh = content / "Meshes/Cube.fbx"
-    png = content / "Textures/UVGridAlternate.png"
-    # Material files and material shaders reload too (docs/RenderingContentDesign.md, B0 contracts 6 and 7).
-    paint = content / "Materials/Paint.ravenmaterial"
-    stripes = content / "Shaders/Stripes.hlsl"
-    # Lit shaders reload when the engine material header changes (docs/GpuDrivenDesign.md, G4).
-    header = shader.parent / "Raven/Material.hlsli"
-    # Every stage and include reloads since M5 (docs/HotReloadDesign.md, H2).
-    vertex = shader.parent / "Color.vert.hlsl"
-    cull = shader.parent / "Cull.comp.hlsl"
-    scene_header = shader.parent / "GpuScene.hlsli"
-    originals = {path: path.read_bytes() for path in (shader, header, vertex, cull, scene_header, game, scene,
-                                                       metadata, mesh, png, paint, stripes)}
-    measurements = {}
-    rejections = {}
+    files = LiveFiles(source)
+    originals = {path: path.read_bytes() for path in files.all()}
     try:
         # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter never allows.
         with run_sample(executable, directory, ["--anti-aliasing", "none"], capture=capture) as app:
-            screenshot = app.screenshot if capture else lambda *args: None
+            run = LiveRun(app, files, originals, capture)
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")
             app.marker(b"Watching project")
@@ -257,256 +571,19 @@ def live(executable, source, directory, capture=True):
             for name in ("Gallery", "Assemblies", "Puzzle", "Collection"):
                 app.level(name)
             app.pickup("left", -1.6, 1.6, 1)
-            original_image = screenshot("original")
-
-            shader_marker = b"Lit shader reload presented:"
-
-            def change_shader(name, data, previous, preserve_timestamp=False):
-                count = app.count(shader_marker) + 1
-                stamp = shader.stat()
-                start = save(shader, data)
-                if preserve_timestamp:
-                    check(len(data) == stamp.st_size, "The equal-size shader fixture changed")
-                    os.utime(shader, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-                app.marker(shader_marker, count)
-                lines = re.findall(rb"Lit shader reload presented:.*?clock (\d+) ns", app.log.read_bytes())
-                measurements[name] = (start, int(lines[-1]), "presentation clock")
-                return screenshot(name, previous, True)
-
-            baseline = b"RavenShade(input, surface), 1.0"
-            warm = originals[shader].replace(baseline, b"RavenShade(input, surface) * float3(1.0, 0.54, 0.36), 1.0")
-            cool = originals[shader].replace(baseline, b"RavenShade(input, surface) * float3(0.45, 0.74, 1.0), 1.0")
-            check(warm != originals[shader] and cool != originals[shader], "Shader fixture moved")
-            warm_image = change_shader("shader-warm", warm, original_image)
-            generation = app.count(shader_marker)
-            bad = b"Cannot reload shader"
-            count = app.count(bad) + 1
-            start = save(shader, warm + b"\nfloat4 BrokenShader( {\n")
-            app.marker(bad, count)
-            rejections["shader-syntax"] = (start, time.perf_counter_ns())
-            screenshot("syntax-retained", warm_image, False)
-            check(app.count(shader_marker) == generation, "Failed shader was activated")
-            # An extra stage input (location 10) is outside the lit interface the vertex shader provides.
-            incompatible = cool.replace(b"RavenSceneOutput PSMain(RavenFragmentInput input)",
-                b"RavenSceneOutput PSMain(RavenFragmentInput input, [[vk::location(10)]] float4 extra : TEXCOORD9)").replace(
-                b"float3(0.45, 0.74, 1.0), 1.0", b"float3(0.45, 0.74, 1.0) + extra.rgb, 1.0")
-            check(incompatible.count(b"extra") == 2, "Incompatible shader fixture moved")
-            start = save(shader, incompatible)
-            app.marker(b"Incompatible shader: unexpected input at location 10")
-            rejections["shader-interface"] = (start, time.perf_counter_ns())
-            screenshot("interface-retained", warm_image, False)
-            check(app.count(shader_marker) == generation, "Incompatible shader was activated")
-            cool_image = change_shader("shader-recovered", cool, warm_image)
-            app.resize(720, 480)
-            screenshot("shader-resized")
-            app.resize(600, 400)
-            screenshot("shader-after-resize", cool_image, False)
-            warm_image = change_shader("shader-repeat", warm, cool_image, preserve_timestamp=True)
-            count = app.count(shader_marker) + 1
-            save(shader, cool)
-            start = save(shader, originals[shader])
-            app.resize(680, 460)
-            app.marker(shader_marker, count)
-            app.resize(600, 400)
-            screenshot("shader-latest-snapshot", original_image, False)
-            check(app.count(shader_marker) == count, "An intermediate shader save was published")
-            lines = re.findall(rb"Lit shader reload presented:.*?clock (\d+) ns", app.log.read_bytes())
-            measurements["shader-superseded-save"] = (start, int(lines[-1]), "presentation clock")
-            warm_image = change_shader("shader-restored-warm", warm, original_image)
-
-            # A comment marker after RavenShade's color sum, so edits to the sum itself never move the fixture.
-            header_marker = b"// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)"
-            header_green = originals[header].replace(header_marker, header_marker + b"\n\tcolor *= float3(0.6, 1.0, 0.6);", 1)
-            check(header_green != originals[header], "Material header fixture moved")
-            count = app.count(shader_marker) + 1
-            start = save(header, header_green)
-            app.marker(shader_marker, count)
-            lines = re.findall(rb"Lit shader reload presented:.*?clock (\d+) ns", app.log.read_bytes())
-            measurements["shader-header"] = (start, int(lines[-1]), "presentation clock")
-            screenshot("shader-header", warm_image, True)
-            count = app.count(shader_marker) + 1
-            save(header, originals[header])
-            app.marker(shader_marker, count)
-            screenshot("shader-header-restored", warm_image, False)
-
-            # Vertex and compute reloads, their interface checks and the debug views (M5, H2/H3).
-            def reload_stage(name, path, data, marker, previous, changed):
-                count = app.count(marker) + 1
-                start = save(path, data)
-                app.marker(marker, count)
-                lines = re.findall(re.escape(marker) + rb".*?clock (\d+) ns", app.log.read_bytes())
-                measurements[name] = (start, int(lines[-1]), "presentation clock")
-                return screenshot(name, previous, changed)
-
-            def reject_stage(name, path, data, message, *more):
-                start = save(path, data)
-                for text in (message, *more):
-                    app.marker(text)
-                rejections[name] = (start, time.perf_counter_ns())
-                screenshot(f"{name}-retained", warm_image, False)
-                save(path, originals[path])
-                # The restored source compiles to the published words, so nothing is published.
-                time.sleep(1)
-
-            vertex_marker = b"Lit shader reload presented: Color.vert.hlsl"
-            swizzled = originals[vertex].replace(b"output.Color = input.Color *", b"output.Color = float3(1.0, 0.45, 0.45) * input.Color *")
-            check(swizzled != originals[vertex], "Vertex shader fixture moved")
-            reload_stage("vertex", vertex, swizzled, vertex_marker, warm_image, True)
-            reload_stage("vertex-restored", vertex, originals[vertex], vertex_marker, warm_image, False)
-            cull_marker = b"GPU scene shader reload presented: Cull.comp.hlsl"
-            halved = originals[cull].replace(b"if (slot >= Cull.ObjectCount)", b"if (slot >= Cull.ObjectCount / 2u)")
-            check(halved != originals[cull], "Culling shader fixture moved")
-            reload_stage("compute", cull, halved, cull_marker, warm_image, True)
-            reload_stage("compute-restored", cull, originals[cull], cull_marker, warm_image, False)
-            reject_stage("vertex-interface", vertex, originals[vertex].replace(b"nointerpolation uint Texture",
-                         b"nointerpolation float Texture"), b"output at location 6 has 1 float components")
-            reject_stage("compute-numthreads", cull, originals[cull].replace(b"[numthreads(64, 1, 1)]",
-                         b"[numthreads(32, 1, 1)]"), b"numthreads is (32, 1, 1); the engine dispatches (64, 1, 1)")
-            widened = originals[scene_header].replace(b"uint Padding;", b"uint Padding;\n\tuint Extra;", 1)
-            check(widened != originals[scene_header], "Scene header fixture moved")
-            reject_stage("scene-stride", scene_header, widened,
-                         b"Color.vert.hlsl: Incompatible shader: set 2 binding 0 element stride 144",
-                         b"Cull.comp.hlsl: Incompatible shader: set 0 binding 0 element stride 144")
-            previous = warm_image
-            for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion"):
-                count = app.count(b"Render view: ") + 1
-                app.tap(0x76, 0x41)
-                app.marker(f"Render view: {view}".encode(), 1)
-                check(app.count(b"Render view: ") == count, "F7 did not select one view")
-                previous = screenshot(f"view-{view}", previous, True)
-            app.tap(0x76, 0x41)
-            app.marker(b"Render view: shaded")
-            screenshot("view-shaded", warm_image, False)
-
-            rejected = b"Cannot replace scene/project; keeping the active world"
-            count = app.count(rejected) + 1
-            start = save(scene, b"malformed smoke scene")
-            app.marker(rejected, count)
-            rejections["malformed-scene"] = (start, time.perf_counter_ns())
-            screenshot("scene-retained", warm_image, False)
-
-            original_rule = b"return collected == total;"
-            edited_rule = b"""scene.View<const PickupComponent, ECS::StaticMeshComponent>().Each(
-                    [](ECS::Entity, const PickupComponent& state, ECS::StaticMeshComponent& mesh)
-                    {
-                        if (state.Collected)
-                            mesh.Tint = {.9f, .15f, .8f, 1};
-                    });
-                return collected + 1 >= total;"""
-            changed_game = originals[game].replace(original_rule, edited_rule)
-            check(changed_game != originals[game], "DLL fixture moved")
-            activation = b"Game module activated, generation "
-            count = app.count(activation) + 1
-            start = save(game, changed_game)
-            app.marker(activation, count, 60)
-            edited_image = screenshot("dll-retains-pickup", warm_image, True)
-            measurements["game-rule"] = (start, time.perf_counter_ns(),
-                                         "observed changed screenshot" if capture else "observed activation")
-            failure = b"Game build failed; keeping active code"
-            count = app.count(failure) + 1
-            start = save(game, b"#error intentional game compile failure\n" + changed_game)
-            app.marker(failure, count, 60)
-            rejections["failed-game-build"] = (start, time.perf_counter_ns())
-            screenshot("failed-dll-retained", edited_image, False)
-            app.pickup("center", 0, .85, 2)
-            app.key(0x57, 0x11, True)
-            try:
-                app.marker(b"Goal completed.", timeout=6)
-            finally:
-                app.key(0x57, 0x11, False)
-            check(app.count(b"Collected 3/3") == 0, "Revised two-pickup rule did not remain active")
-
-            count = app.count(activation) + 1
-            save(game, originals[game])
-            app.marker(activation, count, 60)
-            count = app.count(b"Loaded level 'Collection.ravenscene'") + 1
-            start = save(scene, originals[scene])
-            app.marker(b"Loaded level 'Collection.ravenscene'", count)
-            screenshot("scene-recovered")
-            measurements["scene-recovery"] = (start, time.perf_counter_ns(),
-                                               "observed changed screenshot" if capture else "observed publication")
-            app.pickup("left", -1.6, 1.6, 1)
-            app.marker(b"Collected 1/3", 2)
-
-            count = app.count(b"Published project metadata") + 1
-            save(metadata, originals[metadata] + b"\n# live smoke metadata\n")
-            app.marker(b"Published project metadata", count)
-            app.level("Perspective")
-            perspective = screenshot("perspective")
-            count = app.count(b"Replaced image ") + 1
-            start = save(png, png.with_name("UVGrid.png").read_bytes())
-            app.marker(b"Replaced image ", count)
-            png_image = screenshot("png-replaced", perspective, True)
-            measurements["png"] = (start, time.perf_counter_ns(),
-                                   "observed changed screenshot" if capture else "observed publication")
-            count = app.count(b"FBX reload presented:") + 1
-            start = save(mesh, mesh.with_name("Sphere.fbx").read_bytes())
-            app.marker(b"FBX reload presented:", count)
-            lines = re.findall(rb"FBX reload presented:.*?clock (\d+) ns", app.log.read_bytes())
-            measurements["fbx"] = (start, int(lines[-1]), "presentation clock")
-            screenshot("fbx-replaced", png_image, True)
-
-            app.level("Puzzle")
-            puzzle = screenshot("puzzle")
-            count = app.count(b"Replaced material ") + 1
-            start = save(paint, originals[paint].replace(b"\nlit\n", b"\nlit\nbase-color 1 0.54 0.36 1\n"))
-            app.marker(b"Replaced material ", count)
-            material_image = screenshot("material-replaced", puzzle, True)
-            measurements["material"] = (start, time.perf_counter_ns(),
-                                        "observed changed screenshot" if capture else "observed publication")
-            striped = originals[stripes].replace(
-                b"surface.BaseColor = lerp(surface.BaseColor, parameters.StripeColor.rgb, parameters.StripeColor.a);",
-                b"surface.BaseColor = lerp(surface.BaseColor, float3(0.1, 0.2, 0.9), 0.8);")
-            check(striped != originals[stripes], "Material shader fixture moved")
-            count = app.count(b"Replaced shader ") + 1
-            start = save(stripes, striped)
-            app.marker(b"Replaced shader ", count)
-            shader_image = screenshot("material-shader-replaced", material_image, True)
-            measurements["material-shader"] = (start, time.perf_counter_ns(),
-                                               "observed changed screenshot" if capture else "observed publication")
-            bad = b"Stripes.hlsl: Cannot compile material shader"
-            count = app.count(bad) + 1
-            start = save(stripes, striped + b"\nfloat4 BrokenShader( {\n")
-            app.marker(bad, count, 30)
-            rejections["material-shader-syntax"] = (start, time.perf_counter_ns())
-            screenshot("material-shader-retained", shader_image, False)
-            count = app.count(b"Replaced shader ") + 1
-            save(stripes, originals[stripes])
-            app.marker(b"Replaced shader ", count)
-            # Material shaders follow the engine headers they include (CQ2-RRES-06): the header tint reaches Stripes.
-            count = app.count(b"Replaced shader ") + 1
-            lit_count = app.count(shader_marker) + 1
-            start = save(header, header_green)
-            app.marker(b"Replaced shader ", count)
-            measurements["material-shader-header"] = (start, time.perf_counter_ns(), "observed publication")
-            app.marker(shader_marker, lit_count)
-            screenshot("material-shader-header", puzzle, True)
-            count = app.count(b"Replaced shader ") + 1
-            lit_count = app.count(shader_marker) + 1
-            save(header, originals[header])
-            app.marker(b"Replaced shader ", count)
-            app.marker(shader_marker, lit_count)
-            count = app.count(b"Replaced material ") + 1
-            save(paint, originals[paint])
-            app.marker(b"Replaced material ", count)
-            screenshot("material-restored", puzzle, False)
+            original_image = run.screenshot("original")
+            warm_image = lit_shader_reloads(run, original_image)
+            shader_header_reloads(run, warm_image)
+            stage_reloads(run, warm_image)
+            render_views(run, warm_image)
+            game_and_scene_reloads(run, warm_image)
+            asset_reloads(run)
+            material_reloads(run)
     finally:
         for path, data in originals.items():
             if path.read_bytes() != data:
                 save(path, data)
-
-    frames = read_trace(directory / "frames.csv")
-    reported = {
-        name: {("save_to_publication_ms" if clock in ("observed activation", "observed publication")
-                else "save_to_visible_ms"): milliseconds(end - start), "clock": clock,
-               "max_frame_ms": max(intervals(frames, start, end)),
-               "max_frame_work_ms": max(milliseconds(work) for time_ns, work in frames if start <= time_ns <= end)}
-        for name, (start, end, clock) in measurements.items()
-    }
-    for name, (start, end) in rejections.items():
-        reported[name] = {"save_to_rejection_ms": milliseconds(end - start),
-                          "max_frame_ms": max(intervals(frames, start, end))}
-    return reported
+    return reload_report(run, directory / "frames.csv")
 
 
 def read_trace(path):

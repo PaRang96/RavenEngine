@@ -67,8 +67,19 @@ namespace Raven
 		std::uint32_t sleeping = 0;
 		{
 			std::lock_guard lock(m_Mutex);
-			for (std::uint32_t index = first; index < last; ++index)
-				m_Frame.push_back({ function, context, index });
+			std::uint32_t index = first;
+			try
+			{
+				for (; index < last; ++index)
+					m_Frame.push_back({ function, context, index });
+			}
+			catch (...)
+			{
+				// No worker can have taken these while the lock is held.
+				for (; index > first; --index)
+					m_Frame.pop_back();
+				throw;
+			}
 			m_FrameQueued.fetch_add(last - first, std::memory_order_release);
 			sleeping = m_Sleeping;
 		}

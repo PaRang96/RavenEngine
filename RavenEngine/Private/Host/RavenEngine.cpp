@@ -172,6 +172,19 @@ namespace
 		return result;
 	}
 
+	// FD-06's fatal tier (docs/DataModelDesign.md): the error is logged, then a player's game ends through the
+	// crash handler, which writes a report with the log and tells the player where it is (docs/ReleaseDesign.md,
+	// C3), instead of the window closing with no message. Development runs just return the error. The dump then
+	// shows this catch, not the throw site; leaving the exception uncaught would keep the throw site but skip the
+	// unwinding that saves user data (FD-33), which has run by the time this catch does. The logged message names
+	// the cause.
+	int EndOnFatalError(bool report)
+	{
+		if (report)
+			std::abort();
+		return 1;
+	}
+
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--borderless <x> <y> <width> <height>] [--<game option>...]";
@@ -181,6 +194,8 @@ int main(int argc, char* argv[])
 {
 	// Started once the user-data folder is known; it outlives the handlers below so their lines reach the file.
 	std::optional<LogSession> logs;
+	// Set once a player's log session runs: from then on a fatal error ends in the crash report below.
+	bool reportFatalErrors = false;
 	try
 	{
 		const auto executableDirectory = Paths::GetExecutableDirectory();
@@ -298,6 +313,7 @@ int main(int argc, char* argv[])
 		}
 		session.ShowCrashMessage = playerBuild;
 		logs.emplace(session);
+		reportFatalErrors = playerBuild;
 		Log(LogLevel::Info, "Game " + game + (develop ? ": edit Games/" + game + "/Source, the module rebuilds on save" :
 			(noWatch ? ": watching disabled, using staged content" : "")));
 		if (config.DeveloperInput)
@@ -310,11 +326,11 @@ int main(int argc, char* argv[])
 	catch (const std::exception& error)
 	{
 		Log(LogLevel::Error, error.what());
-		return 1;
+		return EndOnFatalError(reportFatalErrors);
 	}
 	catch (...)
 	{
 		Log(LogLevel::Error, "The engine stopped on an exception that is not a std::exception");
-		return 1;
+		return EndOnFatalError(reportFatalErrors);
 	}
 }

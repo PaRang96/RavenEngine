@@ -96,6 +96,9 @@ namespace Raven
 		// Writes the planned records into the slot's ring after its Begin, and names the ring and
 		// buffers in the slot's set. The slot's previous frame has completed.
 		void Upload(std::size_t slot, VulkanUploadRing& ring);
+		// Called as soon as the slot's ring Begin reports a new buffer, so the slot's sets are rewritten at its next
+		// Upload even if this frame ends before it. Slots are those of the frame renderer (FrameSlots).
+		void RingReplaced(std::size_t slot) noexcept { m_Slots[slot].RingStale = true; }
 		// Outside rendering: apply uploads, then cull every given view into its indirect commands.
 		void RecordPrepare(VkCommandBuffer commands, std::size_t slot, std::span<const CullView> views) const;
 		// Inside rendering, with the lit pipeline's bindless and frame sets: every pipeline range of view
@@ -112,7 +115,8 @@ namespace Raven
 		// After culling: copy the camera's commands for the visible-count readback.
 		void RecordReadback(VkCommandBuffer commands, std::size_t slot) const;
 		// The frame was submitted: its upload is now part of the GPU state.
-		void Commit(std::size_t slot) noexcept;
+		// readBack says whether the frame recorded RecordReadback, so ReadVisible has counts for it.
+		void Commit(std::size_t slot, bool readBack) noexcept;
 		// Visible meshes of the slot's previous submitted frame (sprites are not counted); read after the
 		// slot's wait.
 		std::uint32_t ReadVisible(std::size_t slot) const noexcept;
@@ -162,10 +166,15 @@ namespace Raven
 			Storage Commands;
 			VkDescriptorPool Pool = VK_NULL_HANDLE;
 			std::array<VkDescriptorSet, FrameSlots> Sets{};
+			// The buffer revision each slot's set was last written with; 0 for never.
+			std::array<std::uint64_t, FrameSlots> WrittenRevision{};
 		};
 
 		struct Slot
 		{
+			// Set when the slot's ring buffer was replaced (its Begin said so; a swapchain rebuild empties every
+			// ring, which then comes back at the same size), until every view's set names the new one.
+			bool RingStale = true;
 			std::shared_ptr<const VulkanBuffer> Readback;
 			std::uint32_t ReadbackGroups = 0;
 			// Which of the read-back commands draw sprites.
@@ -219,6 +228,8 @@ namespace Raven
 		// The command templates; copied over each view's commands every frame, since Cull accumulates.
 		Storage m_Templates;
 		std::vector<ViewBuffers> m_Views;
+		// Counts buffer replacements (Reserve), so a view's sets are rewritten only after one (CQ2-RFRAME-03).
+		std::uint64_t m_BufferRevision = 1;
 		std::array<Slot, FrameSlots> m_Slots{};
 
 		// The current frame's plan. The mesh table, command order, ranges and templates persist

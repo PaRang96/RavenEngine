@@ -116,6 +116,9 @@ namespace Raven
 			check(image);
 			if (image == Output)
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' cannot read the output image");
+			if (read == RenderImageRead::FragmentPrevious && m_Images[image].Desc.Shared)
+				throw std::invalid_argument("Render graph pass '" + pass.Name + "' reads the previous frame's copy of '" +
+					m_Images[image].Desc.Name + "', which is shared by every frame");
 			m_Images[image].Usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
 		}
 		for (const auto image : pass.ComputeWrites)
@@ -145,7 +148,7 @@ namespace Raven
 				if (image.Usage == 0)
 					throw std::invalid_argument("Render graph image '" + image.Desc.Name + "' is used by no pass");
 				const VkImageAspectFlags aspect = image.Depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-				for (auto& slot : image.Slots)
+				for (auto& slot : std::span(image.Slots).first(image.Desc.Shared ? 1 : FrameSlots))
 				{
 					VkImageCreateInfo info{};
 					info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -220,19 +223,22 @@ namespace Raven
 
 	std::uint32_t VulkanRenderGraph::GetBindlessElement(ImageId image, std::size_t slot) const
 	{
-		return m_Images.at(image).Slots.at(slot).Bindless;
+		const auto& entry = m_Images.at(image);
+		return entry.Slots.at(SlotOf(entry, slot)).Bindless;
 	}
 
 	std::uint32_t VulkanRenderGraph::GetGeneralBindlessElement(ImageId image, std::size_t slot) const
 	{
-		return m_Images.at(image).Slots.at(slot).GeneralBindless;
+		const auto& entry = m_Images.at(image);
+		return entry.Slots.at(SlotOf(entry, slot)).GeneralBindless;
 	}
 
 	VkImageView VulkanRenderGraph::GetView(ImageId image, std::size_t slot) const
 	{
 		if (!m_Compiled || image == Output)
 			throw std::logic_error("Render graph image views exist after Compile, and not for the output");
-		return m_Images.at(image).Slots.at(slot).View;
+		const auto& entry = m_Images.at(image);
+		return entry.Slots.at(SlotOf(entry, slot)).View;
 	}
 
 	VkFormat VulkanRenderGraph::GetFormat(ImageId image) const
@@ -315,11 +321,14 @@ namespace Raven
 				return;
 			}
 			auto& image = m_Images[id];
-			auto& slotImage = image.Slots[imageSlot];
+			auto& slotImage = image.Slots[SlotOf(image, imageSlot)];
 			Transition(commands, slotImage.Image, image.Depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
 				slotImage.State, next, discard);
 		};
-		const auto view = [&](ImageId id) { return id == Output ? m_OutputViews[outputImage] : m_Images[id].Slots[slot].View; };
+		const auto view = [&](ImageId id)
+		{
+			return id == Output ? m_OutputViews[outputImage] : m_Images[id].Slots[SlotOf(m_Images[id], slot)].View;
+		};
 
 		for (std::size_t index = 0; index < m_Passes.size(); ++index)
 		{

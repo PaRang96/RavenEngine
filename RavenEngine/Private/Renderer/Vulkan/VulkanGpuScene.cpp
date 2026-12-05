@@ -257,6 +257,7 @@ namespace Raven
 			m_Timeline.Retire(std::move(storage.Buffer));
 		storage.Buffer = std::move(replacement);
 		storage.Capacity = capacity;
+		++m_BufferRevision;
 		return true;
 	}
 
@@ -538,9 +539,14 @@ namespace Raven
 		slot.Ring = ring.Get();
 
 		// The slot's previous frame has completed, so its sets are not in use. Every view's set names the
-		// world's buffers and its own visible list and commands.
-		for (const auto& view : m_Views)
+		// world's buffers and its own visible list and commands; it is rewritten only when one of them (Reserve
+		// bumps the revision), or the slot's ring, was replaced since the slot last wrote it.
+		const bool ringStale = slot.RingStale;
+		for (auto& view : m_Views)
 		{
+			if (!ringStale && view.WrittenRevision[slotIndex] == m_BufferRevision)
+				continue;
+			view.WrittenRevision[slotIndex] = m_BufferRevision;
 			const std::array<VkDescriptorBufferInfo, Count> buffers
 			{
 				VkDescriptorBufferInfo{ m_Objects.Buffer->Get(), 0, VK_WHOLE_SIZE },
@@ -565,6 +571,7 @@ namespace Raven
 			}
 			vkUpdateDescriptorSets(m_Device, Count, writes.data(), 0, nullptr);
 		}
+		slot.RingStale = false;
 	}
 
 	void VulkanGpuScene::RecordPrepare(VkCommandBuffer commands, std::size_t slotIndex, std::span<const CullView> views) const
@@ -751,12 +758,12 @@ namespace Raven
 			VK_PIPELINE_STAGE_2_HOST_BIT_KHR, VK_ACCESS_2_HOST_READ_BIT_KHR);
 	}
 
-	void VulkanGpuScene::Commit(std::size_t slotIndex) noexcept
+	void VulkanGpuScene::Commit(std::size_t slotIndex, bool readBack) noexcept
 	{
 		if (!m_World)
 			return;
 		auto& slot = m_Slots.at(slotIndex);
-		slot.ReadbackGroups = m_CommandCount;
+		slot.ReadbackGroups = readBack ? m_CommandCount : 0;
 		try
 		{
 			slot.ReadbackSprites = m_CommandSprites;

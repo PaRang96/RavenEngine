@@ -1,14 +1,5 @@
 // Generates the tool-made Samples scenes: Puzzle, Collection, Physics, the M8 showcase scenes and the benchmark grids.
-//   SamplesTool create-puzzle <output.ravenscene>
-//   SamplesTool create-collection <output.ravenscene>
-//   SamplesTool create-benchmark <output.ravenscene> <mesh-count>
-//   SamplesTool create-sprite-benchmark <output.ravenscene> <sprite-count>
-//   SamplesTool create-physics <output.ravenscene>
-//   SamplesTool create-overlook <output.ravenscene>
-//   SamplesTool create-hall <output.ravenscene>
-//   SamplesTool create-materials <output.ravenscene>   (needs scripts/FetchTestModels.py)
-//   SamplesTool create-sponza <output.ravenscene>      (needs scripts/FetchTestModels.py)
-//   SamplesTool create-cart-model <output.fbx>
+// Run it without arguments for the commands; Usage() builds that list from the command and benchmark tables below.
 
 #include "Raven/Core/PathText.hpp"
 #include "CartModel.hpp"
@@ -24,6 +15,7 @@
 #include <filesystem>
 #include <span>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -58,7 +50,7 @@ namespace
 
 	// The shared material files in Content/Materials (docs/RenderingContentDesign.md, FD-18). The inline
 	// values match each file, so an object still draws the same if its file cannot be used.
-	const AssetId UvGrid = AssetId::Parse("7a590cee-ec82-4a27-927f-860e64619c19");
+	const AssetId UvGrid = Samples::GridTexture;
 	const AssetId PaintMaterial = AssetId::Parse("b4946988-0380-4c4c-a812-0534e5287ca2");
 	const AssetId GridMaterial = AssetId::Parse("5ca26efa-0438-4103-8bcd-93ac6f13d59f");
 	const AssetId SignalMaterial = AssetId::Parse("5035a9fe-7513-48b9-8b15-42664830e0cf");
@@ -102,6 +94,43 @@ namespace
 		return material;
 	}
 
+	// The benchmark grids (docs/RenderingContentDesign.md, measurement 3; B0 contract 9): every mesh count, its columns
+	// and the ID its scene carries, the one list of them. Counts above 4,000 are the stress scenes (docs/GpuDrivenDesign.md,
+	// G6), generated into benchmark snapshots and never tracked in Content; scripts/Benchmark-Windows3D.py repeats the
+	// IDs. The IDs are file format: never change one.
+	struct BenchmarkSize
+	{
+		std::uint32_t Meshes;
+		std::uint32_t Columns;
+		const char* Id;
+	};
+	constexpr BenchmarkSize BenchmarkSizes[]
+	{
+		{ 100, 10, "5f708ee7-8927-4b46-9434-20a5392eb2c4" },
+		{ 500, 25, "675da478-1d28-4440-8d75-4bccd9942c31" },
+		{ 2000, 50, "84d2e14b-30ba-4158-b3e4-dcfad32b35e0" },
+		{ 4000, 80, "b61438cc-321d-41da-b9ec-1d17b34d7357" },
+		{ 10000, 125, "3c5e1f0a-7d2b-4e61-9a84-1b0c6f2d9e31" },
+		{ 50000, 250, "8a41d7c2-5b9e-4f03-b6d1-2e7f90c4a358" },
+		{ 100000, 400, "d29f6b14-0c83-4a7e-8f52-6b1e3a9d07c4" },
+	};
+
+	std::string BenchmarkCounts()
+	{
+		std::string counts;
+		for (const auto& size : BenchmarkSizes)
+			counts += (counts.empty() ? "" : ", ") + std::to_string(size.Meshes);
+		return counts;
+	}
+
+	const BenchmarkSize& FindBenchmarkSize(std::uint32_t meshes)
+	{
+		for (const auto& size : BenchmarkSizes)
+			if (size.Meshes == meshes)
+				return size;
+		throw std::invalid_argument("Benchmark mesh count must be one of " + BenchmarkCounts());
+	}
+
 	// Which objects rotate, and where they sit in the scene file (docs/RenderingContentDesign.md,
 	// measurement 3): every fifth at random file positions (the default), the same fifth first in the
 	// file, or every object.
@@ -121,75 +150,146 @@ namespace
 		Field,
 	};
 
-	SceneFile CreateBenchmark(std::uint32_t meshCount, Animation animation = Animation::Scattered,
-		Layout layout = Layout::Wall, std::uint32_t lightCount = 0, std::uint32_t shadowedCount = 0)
+	// The most local lights a benchmark scene may ask for.
+	constexpr std::uint32_t MaxBenchmarkLights = 4096;
+
+	// create-benchmark's arguments after the output: <mesh-count> [scattered|contiguous|all] [wall|field] [lights]
+	// [shadowed].
+	struct BenchmarkOptions
 	{
-		std::uint32_t columns;
-		switch (meshCount)
+		const BenchmarkSize* Size = nullptr;
+		Animation Rotating = Animation::Scattered;
+		Layout Arrangement = Layout::Wall;
+		std::uint32_t Lights = 0;
+		std::uint32_t ShadowedLights = 0;
+	};
+
+	std::uint32_t ParseCount(std::string_view value, const char* what, std::uint32_t max)
+	{
+		std::uint32_t count = 0;
+		const auto parsed = std::from_chars(value.data(), value.data() + value.size(), count);
+		if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || count > max)
+			throw std::invalid_argument(std::string(what) + " must be a whole number from 0 to " + std::to_string(max));
+		return count;
+	}
+
+	BenchmarkOptions ParseBenchmarkOptions(std::span<char* const> arguments)
+	{
+		BenchmarkOptions options;
+		options.Size = &FindBenchmarkSize(ParseCount(arguments[0], "The benchmark mesh count",
+			std::numeric_limits<std::uint32_t>::max()));
+		if (arguments.size() > 1)
 		{
-		case 100: columns = 10; break;
-		case 500: columns = 25; break;
-		case 2000: columns = 50; break;
-		case 4000: columns = 80; break;
-		// Stress scenes (docs/GpuDrivenDesign.md, G6), generated locally and never tracked in Content.
-		case 10000: columns = 125; break;
-		case 50000: columns = 250; break;
-		case 100000: columns = 400; break;
-		default: throw std::invalid_argument("Benchmark mesh count must be 100, 500, 2000, 4000, 10000, 50000 or 100000");
+			const std::string_view placement = arguments[1];
+			if (placement == "contiguous")
+				options.Rotating = Animation::Contiguous;
+			else if (placement == "all")
+				options.Rotating = Animation::All;
+			else if (placement != "scattered")
+				throw std::invalid_argument("Benchmark animation must be scattered, contiguous or all");
 		}
-		const auto rows = meshCount / columns;
-		constexpr float spacing = 1.55f;
-		const auto centered = [](std::uint32_t index, std::uint32_t count)
+		if (arguments.size() > 2)
 		{
-			return (static_cast<float>(index) - .5f * static_cast<float>(count - 1)) * spacing;
-		};
-		SampleSceneBuilder scene;
-		if (animation == Animation::Contiguous)
-			scene.UseSequentialIds();
-		ECS::TransformComponent spawn = Pose({ 0, -79.0f, 0 });
-		ECS::CameraComponent lens;
-		if (meshCount > 4000)
+			const std::string_view arrangement = arguments[2];
+			if (arrangement != "wall" && arrangement != "field")
+				throw std::invalid_argument("Benchmark layout must be wall or field");
+			options.Arrangement = arrangement == "field" ? Layout::Field : Layout::Wall;
+		}
+		if (arguments.size() > 3)
+			options.Lights = ParseCount(arguments[3], "Benchmark lights", MaxBenchmarkLights);
+		if (arguments.size() > 4)
+			options.ShadowedLights = ParseCount(arguments[4], "Benchmark shadowed lights", MaxBenchmarkLights);
+		// The lights sit over the near part of the field, 1 to 4 m up, far out of reach of the wall layout's grid.
+		if (options.Lights > 0 && options.Arrangement == Layout::Wall)
+			throw std::invalid_argument("Benchmark lights need the field layout");
+		if (options.ShadowedLights > options.Lights)
+			throw std::invalid_argument("Benchmark shadowed lights cannot outnumber the lights");
+		return options;
+	}
+
+	// The fixed linear congruential sequence that places the benchmark's lights. Recorded V6 field measurements depend on
+	// where the lights land, so the sequence must stay bit-identical.
+	class BenchmarkSequence
+	{
+	public:
+		float Next(float low, float high) noexcept
 		{
-			// Keep the whole grid in view: the 4,000-mesh camera frames 80 x 50 meshes at 79 units.
+			m_State = m_State * 1664525u + 1013904223u;
+			return low + (high - low) * static_cast<float>(m_State >> 8) / 16777216.0f;
+		}
+
+	private:
+		std::uint32_t m_State = 4242u;
+	};
+
+	constexpr float BenchmarkSpacing = 1.55f;
+
+	float BenchmarkOffset(std::uint32_t index, std::uint32_t count)
+	{
+		return (static_cast<float>(index) - .5f * static_cast<float>(count - 1)) * BenchmarkSpacing;
+	}
+
+	struct BenchmarkView
+	{
+		ECS::TransformComponent Spawn;
+		ECS::CameraComponent Lens;
+	};
+
+	// The wall's camera keeps the whole grid in view (the 4,000-mesh camera frames 80 x 50 meshes at 79 units); the
+	// field's sits above the near edge, looking across it, with shadows reaching 150 m from the camera.
+	BenchmarkView FitBenchmarkCamera(std::uint32_t columns, std::uint32_t rows, Layout layout)
+	{
+		BenchmarkView view{ Pose({ 0, -79.0f, 0 }), {} };
+		if (columns * rows > 4000)
+		{
 			const float scale = std::max(static_cast<float>(columns) / 80.0f, static_cast<float>(rows) / 50.0f);
-			spawn.Position.Y = -79.0f * scale;
-			lens.FarPlane = 100.0f * scale;
+			view.Spawn.Position.Y = -79.0f * scale;
+			view.Lens.FarPlane = 100.0f * scale;
 		}
-		const auto paint = Material(true);
-		const auto textured = Material(true, UvGrid);
-		const bool field = layout == Layout::Field;
-		if (field)
+		if (layout == Layout::Field)
 		{
-			// Above the near edge of the field, looking across it; shadows reach 150 m from the camera.
-			const float halfDepth = .5f * spacing * static_cast<float>(rows);
-			spawn = Pose({ 0, -halfDepth - 20.0f, 60.0f }, { 1, 1, 1 }, { -.6f, 0, 0 });
-			lens.FarPlane = 600.0f;
-			const float width = spacing * static_cast<float>(columns) + 20.0f;
-			scene.Mesh("ground", Cube, Pose({ 0, 0, -.6f }, { width, 2.0f * halfDepth + 20.0f, .2f }),
-				{ .45f, .5f, .38f, 1 }, Material(true));
+			const float halfDepth = .5f * BenchmarkSpacing * static_cast<float>(rows);
+			view.Spawn = Pose({ 0, -halfDepth - 20.0f, 60.0f }, { 1, 1, 1 }, { -.6f, 0, 0 });
+			view.Lens.FarPlane = 600.0f;
 		}
-		// Point lights over the near part of the field, the budget of local lights in view (docs/VisualQualityDesign.md, V6),
-		// placed by a fixed linear congruential sequence; the first shadowedCount cast shadows (V6b).
-		std::uint32_t state = 4242u;
-		const auto next = [&state](float low, float high)
-		{
-			state = state * 1664525u + 1013904223u;
-			return low + (high - low) * static_cast<float>(state >> 8) / 16777216.0f;
-		};
+		return view;
+	}
+
+	void AddBenchmarkGround(SampleSceneBuilder& scene, std::uint32_t columns, std::uint32_t rows)
+	{
+		const float halfDepth = .5f * BenchmarkSpacing * static_cast<float>(rows);
+		const float width = BenchmarkSpacing * static_cast<float>(columns) + 20.0f;
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.6f }, { width, 2.0f * halfDepth + 20.0f, .2f }), { .45f, .5f, .38f, 1 },
+			Material(true));
+	}
+
+	// Point lights over the near part of the field, the budget of local lights in view (docs/VisualQualityDesign.md, V6);
+	// the first shadowedCount cast shadows (V6b).
+	void AddBenchmarkLights(SampleSceneBuilder& scene, std::uint32_t rows, std::uint32_t lightCount, std::uint32_t shadowedCount)
+	{
+		BenchmarkSequence sequence;
+		const float near = -.5f * BenchmarkSpacing * static_cast<float>(rows);
 		for (std::uint32_t index = 0; index < lightCount; ++index)
 		{
 			ECS::LocalLightComponent light;
-			light.Lumens = next(400.0f, 3000.0f);
-			light.Temperature = next(1800.0f, 6500.0f);
-			light.Range = next(4.0f, 10.0f);
+			light.Lumens = sequence.Next(400.0f, 3000.0f);
+			light.Temperature = sequence.Next(1800.0f, 6500.0f);
+			light.Range = sequence.Next(4.0f, 10.0f);
 			light.CastShadows = index < shadowedCount;
-			const float near = -.5f * spacing * static_cast<float>(rows);
-			scene.Light("benchmark-light-" + std::to_string(index),
-				Pose({ next(-60.0f, 60.0f), next(near, near + 100.0f), next(1.0f, 4.0f) }), light);
+			const float x = sequence.Next(-60.0f, 60.0f);
+			const float y = sequence.Next(near, near + 100.0f);
+			const float z = sequence.Next(1.0f, 4.0f);
+			scene.Light("benchmark-light-" + std::to_string(index), Pose({ x, y, z }), light);
 		}
+	}
+
+	// The grid: a row group per row and a pivot per object holding its mesh; the animated pivots rotate.
+	void AddBenchmarkGrid(SampleSceneBuilder& scene, std::uint32_t columns, std::uint32_t rows, Animation animation,
+		Layout layout)
+	{
 		for (std::uint32_t row = 0; row < rows; ++row)
-			scene.Group("row-" + std::to_string(row), field ? Pose({ 0, centered(row, rows), 0 }) :
-				Pose({ 0, 0, centered(row, rows) }));
+			scene.Group("row-" + std::to_string(row), layout == Layout::Field ? Pose({ 0, BenchmarkOffset(row, rows), 0 }) :
+				Pose({ 0, 0, BenchmarkOffset(row, rows) }));
 		const auto animated = [animation](std::uint32_t index)
 		{
 			return animation == Animation::All || index % 5 == 0;
@@ -200,15 +300,16 @@ namespace
 			order[index] = index;
 		if (animation == Animation::Contiguous)
 			std::stable_partition(order.begin(), order.end(), animated);
+		const auto paint = Material(true);
+		const auto textured = Material(true, UvGrid);
 		for (const auto index : order)
 		{
 			const auto row = index / columns, column = index % columns;
-			const auto group = "row-" + std::to_string(row);
 			const auto suffix = std::to_string(index);
 			const bool animate = animated(index);
 			const auto pivot = (animate ? "benchmark-rotor-" : "pivot-") + suffix;
-			scene.Group(pivot, Pose({ centered(column, columns), 0, 0 }));
-			scene.Parent(pivot, group);
+			scene.Group(pivot, Pose({ BenchmarkOffset(column, columns), 0, 0 }));
+			scene.Parent(pivot, "row-" + std::to_string(row));
 			if (animate)
 				scene.Rotator(pivot, {}, { 0, .65f, 0 }, 1);
 			const auto mesh = "mesh-" + suffix;
@@ -217,7 +318,21 @@ namespace
 				index % 4 == 0 ? textured : paint);
 			scene.Parent(mesh, pivot);
 		}
-		scene.Camera("main", spawn, lens, {});
+	}
+
+	SceneFile CreateBenchmark(const BenchmarkOptions& options)
+	{
+		const auto columns = options.Size->Columns;
+		const auto rows = options.Size->Meshes / columns;
+		SampleSceneBuilder scene;
+		if (options.Rotating == Animation::Contiguous)
+			scene.UseSequentialIds();
+		if (options.Arrangement == Layout::Field)
+			AddBenchmarkGround(scene, columns, rows);
+		AddBenchmarkLights(scene, rows, options.Lights, options.ShadowedLights);
+		AddBenchmarkGrid(scene, columns, rows, options.Rotating, options.Arrangement);
+		const auto view = FitBenchmarkCamera(columns, rows, options.Arrangement);
+		scene.Camera("main", view.Spawn, view.Lens, {});
 		scene.Lighting("sun", {});
 		return scene.Finish();
 	}
@@ -226,14 +341,34 @@ namespace
 	// wall of quads facing the camera, alternating opaque and blended in a checkerboard so blended
 	// sprites overlap opaque ones and each other's rows, with both sample textures. Zero sprites gives
 	// the control scene: the same camera and light without the wall.
-	SceneFile CreateSpriteBenchmark(std::uint32_t spriteCount)
+	// The sprite budget scenes' counts and IDs, generated into benchmark snapshots like the stress scenes; the IDs are
+	// file format and repeated in scripts/Benchmark-Windows3D.py.
+	struct SpriteBenchmarkSize
 	{
-		if (spriteCount != 0 && spriteCount != 10000)
-			throw std::invalid_argument("Sprite benchmark count must be 0 or 10000");
+		std::uint32_t Sprites;
+		const char* Id;
+	};
+	constexpr SpriteBenchmarkSize SpriteBenchmarkSizes[]
+	{
+		{ 0, "c6f2a8d1-4e97-4b3c-8d05-7a1e9f3b6c42" },
+		{ 10000, "5b0e9c3a-2f61-4d8e-a7c4-93e1d6f0b215" },
+	};
+
+	const SpriteBenchmarkSize& FindSpriteBenchmarkSize(std::uint32_t sprites)
+	{
+		for (const auto& size : SpriteBenchmarkSizes)
+			if (size.Sprites == sprites)
+				return size;
+		throw std::invalid_argument("Sprite benchmark count must be 0 or 10000");
+	}
+
+	SceneFile CreateSpriteBenchmark(const SpriteBenchmarkSize& size)
+	{
+		const std::uint32_t spriteCount = size.Sprites;
 		constexpr std::uint32_t columns = 100;
 		constexpr float spacing = .5f;
-		const AssetRef<TextureAsset> grid{ AssetId::Parse("7a590cee-ec82-4a27-927f-860e64619c19") };
-		const AssetRef<TextureAsset> alternate{ AssetId::Parse("a1552d51-3e07-483c-aabd-366e71785a34") };
+		const AssetRef<TextureAsset> grid{ Samples::GridTexture };
+		const AssetRef<TextureAsset> alternate{ Samples::AlternateTexture };
 		SampleSceneBuilder scene;
 		for (std::uint32_t index = 0; index < spriteCount; ++index)
 		{
@@ -558,16 +693,17 @@ namespace
 		return scene.Finish();
 	}
 
-	// Hall: a torch-lit hall at night opening through a doorway onto a courtyard, with pillars, tables,
-	// barrels and crates. The torches are unlit markers until local lights exist (V6).
-	SceneFile CreateHall()
+	constexpr Vec4 HallWhite{ 1, 1, 1, 1 };
+	constexpr Vec4 HallFlame{ 1.0f, .55f, .15f, 1 };
+
+	// The hall: 14 m by 22 m inside, 4.5 m high, with a 4 m doorway in the north wall, pillars with torches, tables,
+	// barrels, crates and a lit window.
+	void AddHall(SampleSceneBuilder& scene, SceneRandom& random)
 	{
-		SampleSceneBuilder scene;
-		scene.OmitDemoExtras();
 		const auto paint = Material(true);
 		const auto glow = Material(false);
-		constexpr Vec4 white{ 1, 1, 1, 1 }, darkWood{ .7f, .62f, .55f, 1 };
-		constexpr Vec4 flame{ 1.0f, .55f, .15f, 1 };
+		constexpr Vec4 white = HallWhite, darkWood{ .7f, .62f, .55f, 1 };
+		constexpr Vec4 flame = HallFlame;
 		const auto wall = FileMaterial(HallWallMaterial), floor = FileMaterial(HallFloorMaterial);
 		// The hall: 14 m by 22 m inside, 4.5 m high, with a 4 m doorway in the north wall.
 		scene.Mesh("hall-floor", Cube, Pose({ 0, 0, -.15f }, { 14.6f, 22.6f, .3f }), white, floor);
@@ -610,7 +746,6 @@ namespace
 			scene.Mesh("bench-" + std::to_string(index), Cube, Pose({ x + (index == 0 ? .95f : -.95f), -1, .23f }, { .4f, 9, .46f }),
 				darkWood, FileMaterial(WoodPlankMaterial));
 		}
-		SceneRandom random(1130u);
 		for (int index = 0; index < 10; ++index)
 		{
 			const float x = (index % 2 == 0 ? -1.0f : 1.0f) * random.Next(5.6f, 6.4f);
@@ -622,7 +757,28 @@ namespace
 				scene.Mesh("barrel-" + std::to_string(index), Sphere, Pose({ x, y, .5f }, { .7f, .7f, 1.0f }), white,
 					FileMaterial(BarrelMaterial));
 		}
-		// The courtyard beyond the doorway: a 30 m square with low walls, a well, braziers and trees.
+		// A lit window in the hall's west wall, glowing into the room: a rect light facing +X (+Y turned to +X).
+		ECS::LocalLightComponent window;
+		window.Shape = ECS::LocalLightShape::Rect;
+		window.Width = 1.2f;
+		window.Height = 1.6f;
+		window.Lumens = 2000.0f;
+		window.Temperature = 2700.0f;
+		window.Range = 9.0f;
+		window.CastShadows = true;
+		scene.Light("west-window", Pose({ -6.98f, -4.0f, 2.3f }, { 1, 1, 1 }, { 0, 0, -std::numbers::pi_v<float> / 2 }), window);
+		scene.Mesh("west-window-pane", Cube, Pose({ -6.99f, -4.0f, 2.3f }, { .02f, 1.2f, 1.6f }), flame, glow,
+			ECS::MeshShadows::Off);
+	}
+
+	// The courtyard beyond the doorway: a 30 m square with low walls, a well under a lantern, braziers and trees.
+	void AddCourtyard(SampleSceneBuilder& scene, SceneRandom& random)
+	{
+		const auto paint = Material(true);
+		const auto glow = Material(false);
+		constexpr Vec4 white = HallWhite;
+		constexpr Vec4 flame = HallFlame;
+		const auto wall = FileMaterial(HallWallMaterial);
 		scene.Mesh("courtyard", Cube, Pose({ 0, 26.5f, -.16f }, { 30, 30, .3f }), white, FileMaterial(CourtyardMaterial));
 		scene.Mesh("court-wall-north", Cube, Pose({ 0, 41.5f, .8f }, { 30, .6f, 1.6f }), white, wall);
 		scene.Mesh("court-wall-west", Cube, Pose({ -15, 26.5f, .8f }, { .6f, 30, 1.6f }), white, wall);
@@ -639,18 +795,6 @@ namespace
 		lantern.OuterAngleRadians = .6f;
 		lantern.CastShadows = true;
 		scene.Light("well-lantern", Pose({ 0, 26, 5.5f }, { 1, 1, 1 }, { -std::numbers::pi_v<float> / 2, 0, 0 }), lantern);
-		// A lit window in the hall's west wall, glowing into the room: a rect light facing +X (+Y turned to +X).
-		ECS::LocalLightComponent window;
-		window.Shape = ECS::LocalLightShape::Rect;
-		window.Width = 1.2f;
-		window.Height = 1.6f;
-		window.Lumens = 2000.0f;
-		window.Temperature = 2700.0f;
-		window.Range = 9.0f;
-		window.CastShadows = true;
-		scene.Light("west-window", Pose({ -6.98f, -4.0f, 2.3f }, { 1, 1, 1 }, { 0, 0, -std::numbers::pi_v<float> / 2 }), window);
-		scene.Mesh("west-window-pane", Cube, Pose({ -6.99f, -4.0f, 2.3f }, { .02f, 1.2f, 1.6f }), flame, glow,
-			ECS::MeshShadows::Off);
 		for (int index = 0; index < 4; ++index)
 		{
 			const float x = index % 2 == 0 ? -6.0f : 6.0f;
@@ -673,6 +817,16 @@ namespace
 			scene.Mesh(name, Cube, Pose({ x, y, 2 }, { .4f, .4f, 4 }), { .34f, .25f, .17f, 1 }, paint);
 			scene.Mesh(name + "-crown", Sphere, Pose({ x, y, 4.6f }, { 3, 3, 3.6f }), { .16f, .30f, .14f, 1 }, paint);
 		}
+	}
+
+	// Hall: a torch-lit hall at night opening through a doorway onto a courtyard (docs/VisualQualityDesign.md, V0).
+	SceneFile CreateHall()
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		SceneRandom random(1130u);
+		AddHall(scene, random);
+		AddCourtyard(scene, random);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 120.0f;
 		// A moonlit night lit inside by torches (docs/VisualQualityDesign.md, V-D, V6): the camera adapts between the
@@ -710,6 +864,19 @@ namespace
 		return path;
 	}
 
+	// The clear midday daylight the reference scenes share (docs/VisualQualityDesign.md, V-D), from each scene's own sun
+	// direction.
+	ECS::LightingComponent Daylight(Vec3 direction)
+	{
+		ECS::LightingComponent sun;
+		sun.Direction = Normalize(direction);
+		sun.SunIlluminance = 100000.0f;
+		sun.SunTemperature = 5600.0f;
+		sun.SkyLuminance = 8000.0f;
+		sun.SkyTemperature = 9000.0f;
+		return sun;
+	}
+
 	// Materials: three glTF test models on a stone floor in daylight, the reference for physically based
 	// materials (metals and dielectrics over the whole roughness range, leather, glass, fabric).
 	SceneFile CreateMaterialsScene(const std::filesystem::path& contentRoot)
@@ -726,12 +893,7 @@ namespace
 		ECS::CameraComponent lens;
 		lens.FarPlane = 60.0f;
 		scene.Camera("main", Pose({ 0, -3.6f, 1.15f }, { 1, 1, 1 }, { -.1f, 0, 0 }), lens, {});
-		ECS::LightingComponent sun;
-		sun.Direction = Normalize(Vec3{ .5f, .6f, -.62f });
-		sun.SunIlluminance = 100000.0f;
-		sun.SunTemperature = 5600.0f;
-		sun.SkyLuminance = 8000.0f;
-		sun.SkyTemperature = 9000.0f;
+		auto sun = Daylight({ .5f, .6f, -.62f });
 		// A partly cloudy midday photograph (Content/Skies), the reference sky for materials.
 		sun.Sky.Id = MiddaySky;
 		scene.Lighting("sun", sun);
@@ -751,13 +913,7 @@ namespace
 		lens.ExposureMode = ECS::CameraExposureMode::Automatic;
 		// Down the atrium's length.
 		scene.Camera("main", Pose({ 9.5f, -.6f, 1.8f }, { 1, 1, 1 }, { .05f, 0, std::numbers::pi_v<float> / 2 }), lens, {});
-		ECS::LightingComponent sun;
-		sun.Direction = Normalize(Vec3{ .25f, .35f, -.9f });
-		sun.SunIlluminance = 100000.0f;
-		sun.SunTemperature = 5600.0f;
-		sun.SkyLuminance = 8000.0f;
-		sun.SkyTemperature = 9000.0f;
-		scene.Lighting("sun", sun);
+		scene.Lighting("sun", Daylight({ .25f, .35f, -.9f }));
 		return scene.Finish();
 	}
 
@@ -788,27 +944,78 @@ namespace
 
 namespace
 {
-	// The IDs generated scenes carry in their header (docs/RenderingContentDesign.md, B0 contract 9).
-	// Stress and sprite scenes are generated into benchmark snapshots only; their IDs match
-	// scripts/Benchmark-Windows3D.py.
-	AssetId BenchmarkId(std::uint32_t count)
+	// A scene written to <Content>/Levels/<name> finds its content two folders up.
+	std::filesystem::path ContentRootOf(const char* output)
 	{
-		switch (count)
-		{
-		case 100: return AssetId::Parse("5f708ee7-8927-4b46-9434-20a5392eb2c4");
-		case 500: return AssetId::Parse("675da478-1d28-4440-8d75-4bccd9942c31");
-		case 2000: return AssetId::Parse("84d2e14b-30ba-4158-b3e4-dcfad32b35e0");
-		case 4000: return AssetId::Parse("b61438cc-321d-41da-b9ec-1d17b34d7357");
-		case 10000: return AssetId::Parse("3c5e1f0a-7d2b-4e61-9a84-1b0c6f2d9e31");
-		case 50000: return AssetId::Parse("8a41d7c2-5b9e-4f03-b6d1-2e7f90c4a358");
-		default: return AssetId::Parse("d29f6b14-0c83-4a7e-8f52-6b1e3a9d07c4");
-		}
+		return std::filesystem::absolute(output).parent_path().parent_path();
 	}
 
-	void SaveScene(SceneFile file, AssetId id, const char* path)
+	// The tool-made scenes and the ID each carries in its header (docs/RenderingContentDesign.md, B0 contract 9); the IDs
+	// are file format: never change one. The showcase IDs are repeated in scripts/Benchmark-Windows3D.py.
+	struct SceneCommand
 	{
-		file.Id = id;
+		std::string_view Name;
+		const char* Id;
+		SceneFile (*Create)(const std::filesystem::path& contentRoot);
+		const char* Note = "";
+	};
+	const SceneCommand SceneCommands[]
+	{
+		{ "create-puzzle", "7e6879b6-0ceb-4327-95a6-354cc4cc0863", [](const std::filesystem::path&) { return CreatePuzzle(); } },
+		{ "create-collection", "72c6c544-fcf5-44fd-8e87-09e507df67d8",
+			[](const std::filesystem::path&) { return CreateCollection(); } },
+		{ "create-physics", "e28e2f44-752b-4474-9ce4-0677d5177af2", CreatePhysics },
+		{ "create-overlook", "4a40e415-d516-4327-b91a-e9929d85f293", [](const std::filesystem::path&) { return CreateOverlook(); } },
+		{ "create-hall", "3c98e81c-66cb-472d-96a2-cf97d1bf1e36", [](const std::filesystem::path&) { return CreateHall(); } },
+		{ "create-materials", "0f9134f7-ed21-4273-9366-bf969afe65ab", CreateMaterialsScene, "   (needs scripts/FetchTestModels.py)" },
+		{ "create-sponza", "4c850e8c-2913-4bf5-a585-787b5aa8858f", CreateSponza, "   (needs scripts/FetchTestModels.py)" },
+	};
+
+	std::string Usage()
+	{
+		std::string text = "Usage: SamplesTool <command> <output> [arguments]\n";
+		for (const auto& command : SceneCommands)
+			text += "  " + std::string(command.Name) + " <output.ravenscene>" + command.Note + "\n";
+		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
+			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
+			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
+			"  create-cart-model <output.fbx>";
+		return text;
+	}
+
+	void SaveScene(SceneFile file, const char* id, const char* path)
+	{
+		file.Id = AssetId::Parse(id);
 		file.Save(path);
+		std::cout << "Saved scene " << path << '\n';
+	}
+
+	void Run(std::span<char* const> arguments)
+	{
+		const std::string_view command = arguments.size() > 1 ? arguments[1] : "";
+		for (const auto& scene : SceneCommands)
+			if (command == scene.Name && arguments.size() == 3)
+				return SaveScene(scene.Create(ContentRootOf(arguments[2])), scene.Id, arguments[2]);
+		if (command == "create-benchmark" && arguments.size() >= 4 && arguments.size() <= 8)
+		{
+			const auto options = ParseBenchmarkOptions(arguments.subspan(3));
+			return SaveScene(CreateBenchmark(options), options.Size->Id, arguments[2]);
+		}
+		if (command == "create-sprite-benchmark" && arguments.size() == 4)
+		{
+			const auto& size = FindSpriteBenchmarkSize(ParseCount(arguments[3], "The sprite count",
+				std::numeric_limits<std::uint32_t>::max()));
+			return SaveScene(CreateSpriteBenchmark(size), size.Id, arguments[2]);
+		}
+		if (command == "create-cart-model" && arguments.size() == 3)
+		{
+			// Then `RavenSceneTool <Content> import-model Meshes/Cart.fbx` writes its sidecar and part table.
+			const auto text = Samples::CreateCartModel();
+			Files::WriteAtomic(arguments[2], std::as_bytes(std::span(text.data(), text.size())));
+			std::cout << "Saved model " << arguments[2] << '\n';
+			return;
+		}
+		throw std::invalid_argument(Usage());
 	}
 }
 
@@ -816,82 +1023,7 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		const std::string_view command = argc > 1 ? argv[1] : "";
-		if (command == "create-puzzle" && argc == 3)
-			SaveScene(CreatePuzzle(), AssetId::Parse("7e6879b6-0ceb-4327-95a6-354cc4cc0863"), argv[2]);
-		else if (command == "create-collection" && argc == 3)
-			SaveScene(CreateCollection(), AssetId::Parse("72c6c544-fcf5-44fd-8e87-09e507df67d8"), argv[2]);
-		else if (command == "create-physics" && argc == 3)
-			// The scene goes to <Content>/Levels, so its content root is two levels up.
-			SaveScene(CreatePhysics(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
-				AssetId::Parse("e28e2f44-752b-4474-9ce4-0677d5177af2"), argv[2]);
-		else if (command == "create-overlook" && argc == 3)
-			SaveScene(CreateOverlook(), AssetId::Parse("4a40e415-d516-4327-b91a-e9929d85f293"), argv[2]);
-		else if (command == "create-hall" && argc == 3)
-			SaveScene(CreateHall(), AssetId::Parse("3c98e81c-66cb-472d-96a2-cf97d1bf1e36"), argv[2]);
-		else if (command == "create-materials" && argc == 3)
-			// The scene goes to <Content>/Levels, so its content root is two levels up.
-			SaveScene(CreateMaterialsScene(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
-				AssetId::Parse("0f9134f7-ed21-4273-9366-bf969afe65ab"), argv[2]);
-		else if (command == "create-sponza" && argc == 3)
-			SaveScene(CreateSponza(std::filesystem::absolute(argv[2]).parent_path().parent_path()),
-				AssetId::Parse("4c850e8c-2913-4bf5-a585-787b5aa8858f"), argv[2]);
-		else if (command == "create-cart-model" && argc == 3)
-		{
-			// Then `RavenSceneTool <Content> import-model Meshes/Cart.fbx` writes its sidecar and part table.
-			const auto text = Samples::CreateCartModel();
-			Files::WriteAtomic(argv[2], std::as_bytes(std::span(text.data(), text.size())));
-			std::cout << "Saved model " << argv[2] << '\n';
-			return 0;
-		}
-		else if (command == "create-sprite-benchmark" && argc == 4)
-		{
-			std::uint32_t count = 0;
-			const std::string_view value(argv[3]);
-			if (std::from_chars(value.data(), value.data() + value.size(), count).ec != std::errc{})
-				throw std::invalid_argument("Sprite count must be a number");
-			SaveScene(CreateSpriteBenchmark(count), AssetId::Parse(count == 0 ? "c6f2a8d1-4e97-4b3c-8d05-7a1e9f3b6c42"
-				: "5b0e9c3a-2f61-4d8e-a7c4-93e1d6f0b215"), argv[2]);
-		}
-		else if (command == "create-benchmark" && argc >= 4 && argc <= 8)
-		{
-			const std::string_view placement = argc >= 5 ? argv[4] : "scattered";
-			const std::string_view arrangement = argc >= 6 ? argv[5] : "wall";
-			std::uint32_t lights = 0;
-			std::uint32_t shadowed = 0;
-			for (int argument = 6; argument < argc; ++argument)
-			{
-				const std::string_view value(argv[argument]);
-				auto& target = argument == 6 ? lights : shadowed;
-				const auto parsed = std::from_chars(value.data(), value.data() + value.size(), target);
-				if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || target > 4096)
-					throw std::invalid_argument("Benchmark lights and shadowed lights must be 0 to 4096");
-			}
-			if (arrangement != "wall" && arrangement != "field")
-				throw std::invalid_argument("Benchmark layout must be wall or field");
-			Animation animation = Animation::Scattered;
-			if (placement == "contiguous")
-				animation = Animation::Contiguous;
-			else if (placement == "all")
-				animation = Animation::All;
-			else if (placement != "scattered")
-				throw std::invalid_argument("Benchmark animation must be scattered, contiguous or all");
-			std::uint32_t count = 0;
-			const std::string_view value(argv[3]);
-			const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
-			if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
-				throw std::invalid_argument("Expected a benchmark mesh count");
-			SaveScene(CreateBenchmark(count, animation, arrangement == "field" ? Layout::Field : Layout::Wall, lights,
-				shadowed),
-				BenchmarkId(count), argv[2]);
-		}
-		else
-			throw std::invalid_argument("Usage: SamplesTool create-puzzle|create-collection|create-physics|create-overlook|create-hall|"
-				"create-materials|create-sponza|"
-				"create-cart-model <output> | "
-				"create-benchmark <output> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed] | "
-				"create-sprite-benchmark <output> <sprite-count>");
-		std::cout << "Saved scene " << argv[2] << '\n';
+		Run(std::span<char* const>(argv, static_cast<std::size_t>(argc)));
 		return 0;
 	}
 	catch (const std::exception& error)

@@ -26,16 +26,19 @@ namespace Raven::Physics
 	public:
 		JoltJobs(Raven::JobSystem& jobs, JPH::uint maxJobs, JPH::uint maxBarriers);
 
-		int GetMaxConcurrency() const override;
+		// Jolt calls these from inside a frame and its interface has no way to report a failure, so they are
+		// noexcept like the other Jolt-reachable paths: the only possible failure, running out of memory while
+		// queueing, ends the process through std::terminate and the crash report.
+		int GetMaxConcurrency() const noexcept override;
 		JobHandle CreateJob(const char* name, JPH::ColorArg color, const JobFunction& function,
-			JPH::uint32 dependencies = 0) override;
+			JPH::uint32 dependencies = 0) noexcept override;
 		void CreateJobs(const char* name, JPH::ColorArg color, const JobFunction& function, JobHandle* jobs,
-			JPH::uint32 count, JPH::uint32 dependencies = 0) override;
+			JPH::uint32 count, JPH::uint32 dependencies = 0) noexcept override;
 
 	protected:
-		void QueueJob(Job* job) override;
-		void QueueJobs(Job** jobs, JPH::uint count) override;
-		void FreeJob(Job* job) override;
+		void QueueJob(Job* job) noexcept override;
+		void QueueJobs(Job** jobs, JPH::uint count) noexcept override;
+		void FreeJob(Job* job) noexcept override;
 
 	private:
 		Raven::JobSystem& m_Jobs;

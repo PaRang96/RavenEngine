@@ -1,4 +1,5 @@
 #include "Core/GameSession.hpp"
+#include "Renderer/SceneLightingBuild.hpp"
 #include "Assets/AssetDependencies.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Renderer/Vulkan/VulkanTexture.hpp"
@@ -598,6 +599,18 @@ namespace Raven
 		Log(LogLevel::Warning, reason);
 	}
 
+	void GameSession::ReportLightingProblem(std::string& last, const char* problem, const char* fallback)
+	{
+		if (!problem)
+		{
+			last.clear();
+			return;
+		}
+		if (last != problem)
+			Log(LogLevel::Warning, std::string("Scene lighting: ") + problem + "; " + fallback);
+		last = problem;
+	}
+
 	// The engine tag names the camera; without one, the first camera of the scene is used.
 	ECS::Entity GameSession::SelectCamera(const SceneAccess& access) const
 	{
@@ -629,19 +642,9 @@ namespace Raven
 	}
 
 	// The camera's look; its grading table is a texture the scene leases (docs/VisualQualityDesign.md, V5).
-	SceneLook GameSession::LookFromCamera(const ECS::CameraComponent& lens)
+	SceneLook GameSession::LookFor(const ECS::CameraComponent& lens)
 	{
-		SceneLook look;
-		look.AutoExposure = lens.ExposureMode == ECS::CameraExposureMode::Automatic;
-		look.Compensation = lens.ExposureCompensation;
-		look.MinEv100 = lens.AutoExposureMinEv100;
-		look.MaxEv100 = lens.AutoExposureMaxEv100;
-		look.AdaptationSeconds = lens.AdaptationSeconds;
-		look.ToneMapper = lens.ToneMapper;
-		look.Contrast = lens.Contrast;
-		look.Saturation = lens.Saturation;
-		look.WhiteBalance = lens.WhiteBalance;
-		look.BloomStrength = lens.BloomStrength;
+		SceneLook look = LookFromCamera(lens);
 		if (lens.GradingTable.IsValid())
 			if (const auto* table = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id,
 				AssetKind::Texture); table && table->IsReady())
@@ -657,47 +660,10 @@ namespace Raven
 		access.View<const ECS::LocalLightComponent, const ECS::WorldTransformComponent>().Each(
 			[this](ECS::Entity entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
 			{
-				const auto& world = transform.World;
-				using namespace LightLimits;
-				const auto valid = [](float number, float low, float high) { return std::isfinite(number) && number >= low && number <= high; };
-				if (!valid(value.Lumens, 0.0f, MaxLumens) || !valid(value.Range, MinRange, MaxRange) ||
-					!valid(value.Temperature, MinKelvin, MaxKelvin) || value.Shape > ECS::LocalLightShape::Rect ||
-					!valid(value.Radius, 0.0f, MaxRadius) || !valid(value.InnerAngleRadians, 0.0f, MaxConeHalfAngle) ||
-					!valid(value.OuterAngleRadians, MinOuterHalfAngle, MaxConeHalfAngle) ||
-					!valid(value.Width, MinPanelSize, MaxPanelSize) || !valid(value.Height, MinPanelSize, MaxPanelSize))
-				{
-					SkipLight(entity, "A local light has a value outside its range (docs/MeshMaterials.md); it is left out until "
-						"the value is fixed");
-					return;
-				}
-				LocalLight light;
-				light.Shape = value.Shape;
-				light.Position = { world(0, 3), world(1, 3), world(2, 3) };
-				// A group scaled to zero or an overflowing nested scale gives a collapsed or non-finite transform
-				// (Scene keeps those for its readers to skip): that light alone is left out, with one log line
-				// (docs/CodingRules.md, rule 12).
-				const auto forward = TryNormalize({ world(0, 1), world(1, 1), world(2, 1) });
-				const auto right = forward ? TryNormalize(Vec3{ world(0, 0), world(1, 0), world(2, 0) } -
-					*forward * Dot(Vec3{ world(0, 0), world(1, 0), world(2, 0) }, *forward)) : std::nullopt;
-				if (!forward || !right || !std::isfinite(light.Position.X) || !std::isfinite(light.Position.Y) ||
-					!std::isfinite(light.Position.Z))
-				{
-					SkipLight(entity, "A local light has a collapsed or non-finite transform; it is left out until its "
-						"transform is fixed");
-					return;
-				}
-				light.Forward = *forward;
-				light.Right = *right;
-				light.Color = ColorFromTemperature(value.Temperature);
-				light.Lumens = value.Lumens;
-				light.Range = value.Range;
-				light.Radius = value.Radius;
-				light.InnerAngle = std::min(value.InnerAngleRadians, value.OuterAngleRadians);
-				light.OuterAngle = value.OuterAngleRadians;
-				light.Width = value.Width;
-				light.Height = value.Height;
-				light.CastShadows = value.CastShadows;
-				m_LocalLights.push_back(light);
+				if (const auto light = MakeLocalLight(value, transform.World))
+					m_LocalLights.push_back(*light);
+				else
+					SkipLight(entity, light.error());
 			});
 	}
 
@@ -799,7 +765,7 @@ namespace Raven
 			return false;
 		});
 		if (lens)
-			lighting.Look = LookFromCamera(*lens);
+			lighting.Look = LookFor(*lens);
 		GatherLocalLights(access);
 		lighting.LocalLights = m_LocalLights;
 		GatherDecals(access);
@@ -818,20 +784,30 @@ namespace Raven
 				lease && lease->IsReady())
 				lighting.Sky = lease->GetSky();
 		}
-		// Authored lighting can hold any finite value (dump/apply); invalid lighting draws with the
-		// default and is reported once until it changes (FD-06).
-		try
+		// Authored lighting can hold any finite value (dump/apply). Each part is checked on its own and only a part
+		// that is wrong falls back, reported once until its problem changes (FD-06; CQ2-RLOOK-18).
+		const SceneLighting defaults;
+		const char* sunProblem = lighting.FindSunAndSkyProblem();
+		if (sunProblem)
 		{
-			lighting.Validate();
-			m_LightingProblem.clear();
+			lighting.Direction = defaults.Direction;
+			lighting.SunIlluminance = defaults.SunIlluminance;
+			lighting.SunTemperature = defaults.SunTemperature;
+			lighting.SkyLuminance = defaults.SkyLuminance;
+			lighting.SkyTemperature = defaults.SkyTemperature;
+			lighting.Sky.reset();
+			lighting.UsesSkyImage = false;
 		}
-		catch (const std::invalid_argument& error)
+		ReportLightingProblem(m_SunProblem, sunProblem, "the default sun and sky are used");
+		const char* lookProblem = lighting.FindExposureProblem();
+		if (!lookProblem)
+			lookProblem = lighting.Look.FindProblem();
+		if (lookProblem)
 		{
-			if (m_LightingProblem != error.what())
-				Log(LogLevel::Warning, std::string("Scene lighting ignored, the default is used: ") + error.what());
-			m_LightingProblem = error.what();
-			lighting = SceneLighting{};
+			lighting.ExposureEv100 = defaults.ExposureEv100;
+			lighting.Look = defaults.Look;
 		}
+		ReportLightingProblem(m_LookProblem, lookProblem, "the default exposure and look are used");
 		lighting.Fog = GatherFog(access);
 		return lighting;
 	}

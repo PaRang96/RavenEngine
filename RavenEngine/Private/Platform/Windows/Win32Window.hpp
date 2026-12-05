@@ -1,8 +1,5 @@
 #pragma once
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-
 #include <Windows.h>
 #include "Raven/Platform/Window.hpp"
 #include "Platform/InputBuffer.hpp"

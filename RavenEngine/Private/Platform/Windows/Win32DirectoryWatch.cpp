@@ -1,8 +1,5 @@
 #include "Platform/PlatformFiles.hpp"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <Windows.h>
 
 #include <condition_variable>

@@ -1,4 +1,4 @@
-// The Puzzle and Collection scenes: switches, rotators, doors, pickups and goals. The camera
+// The Puzzle and Collection scenes: switches, pickups and goals (rotators and doors have their own files). The camera
 // reaching an open goal completes the attempt; Space pauses the puzzle in free flight.
 
 #include "SampleSystems.hpp"
@@ -8,22 +8,14 @@
 #include "Raven/Core/Log.hpp"
 #include "Raven/Platform/Input.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <format>
-#include <numbers>
 
 namespace Samples
 {
 	namespace
 	{
 		using namespace Raven;
-
-		float Approach(float progress, bool active, float delta, float duration)
-		{
-			constexpr float InteractionSpeed = 1.0f;
-			return std::clamp(progress + (active ? 1.0f : -1.0f) * delta * InteractionSpeed / duration, 0.0f, 1.0f);
-		}
 
 		// Collects picked pickups and reports whether every scene pickup is collected.
 		bool UpdatePickups(const SceneAccess& scene, std::span<const PickHit> picks)
@@ -56,8 +48,8 @@ namespace Samples
 		}
 	}
 
-	// The whole puzzle update; InteractionSystem runs it in free flight only.
-	void UpdateInteraction(SystemContext& context, ECS::Entity camera, float delta)
+	// The puzzle's switches, pickups and goal; InteractionSystem runs it in free flight only.
+	void UpdateInteraction(SystemContext& context, ECS::Entity camera)
 	{
 		const auto& scene = context.World;
 		auto* const attemptState = scene.Single<AttemptComponent>();
@@ -91,43 +83,6 @@ namespace Samples
 					mesh->Tint = state->Active ? Vec4{ .1f, 1, .15f, 1 } : Vec4{ 1, .4f, .1f, 1 };
 				Log(LogLevel::Info, state->Active ? "Switch activated" : "Switch deactivated");
 			}
-		if (!attempt.Paused)
-		{
-			scene.View<RotatorComponent, ECS::TransformComponent>().Each(
-				[&](ECS::Entity, RotatorComponent& rotor, ECS::TransformComponent& transform)
-				{
-					if (rotor.Switch.IsNull())
-					{
-						constexpr float ContinuousRotationSpeed = 1.0f;
-						const auto offset = rotor.OffsetRotation + rotor.Rotation * (delta * ContinuousRotationSpeed);
-						const float turn = 2.0f * std::numbers::pi_v<float>;
-						rotor.OffsetRotation = { std::remainder(offset.X, turn), std::remainder(offset.Y, turn),
-							std::remainder(offset.Z, turn) };
-						transform.Rotation = rotor.BaseRotation + rotor.OffsetRotation;
-					}
-					else
-					{
-						const auto* state = scene.TryGet<const SwitchComponent>(scene.Resolve(rotor.Switch));
-						rotor.Progress = Approach(rotor.Progress, state && state->Active, delta, rotor.Duration);
-						transform.Rotation = rotor.BaseRotation + rotor.Rotation * rotor.Progress;
-					}
-				});
-			scene.View<DoorComponent, ECS::TransformComponent>().Each(
-				[&](ECS::Entity, DoorComponent& door, ECS::TransformComponent& transform)
-				{
-					bool ready = door.RequiredCount > 0 && door.RequiredCount <= door.RequiredRotators.size();
-					for (std::size_t i = 0; ready && i < door.RequiredCount; ++i)
-					{
-						const auto* rotor = scene.TryGet<const RotatorComponent>(scene.Resolve(door.RequiredRotators[i]));
-						ready = rotor && rotor->Progress >= 1;
-					}
-					const auto before = door.Progress;
-					door.Progress = Approach(door.Progress, ready, delta, door.Duration);
-					transform.Position = door.ClosedPosition + door.OpenOffset * door.Progress;
-					if (before < 1 && door.Progress >= 1)
-						Log(LogLevel::Info, "Gate opened");
-				});
-		}
 		if (!attempt.Completed && readyToExit && scene.IsAlive(camera))
 		{
 			const auto eye = scene.GetWorldTransform(camera);
@@ -169,7 +124,7 @@ namespace Samples
 		// R restarts any scene, also one without a puzzle (the orbit demo resets its camera instead).
 		if (context.Actions.WasPressed(Restart))
 			context.Services.RequestRestart();
-		UpdateInteraction(context, ActiveCamera(context.World), Delta(context));
+		UpdateInteraction(context, ActiveCamera(context.World));
 	}
 
 	// Benchmarks read the first rotor's phase from the frame trace (scripts/Benchmark-Windows3D.py).

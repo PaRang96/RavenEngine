@@ -1,9 +1,8 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <Windows.h>
 
 #include "Raven/Core/PathText.hpp"
 #include "Platform/PlatformProcess.hpp"
+#include "Platform/Windows/Win32Error.hpp"
 
 #include <cstddef>
 #include <memory>
@@ -15,11 +14,6 @@ namespace Raven::Platform
 {
 	namespace
 	{
-		[[noreturn]] void Fail(const char* operation)
-		{
-			throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
-		}
-
 		struct CloseFile
 		{
 			void operator()(void* handle) const noexcept { CloseHandle(handle); }
@@ -35,14 +29,14 @@ namespace Raven::Platform
 				InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
 				m_Storage.resize(size);
 				if (!InitializeProcThreadAttributeList(Get(), 1, 0, &size))
-					Fail("Initialize build handle list");
+					ThrowLastError("Initialize build handle list");
 				if (!UpdateProcThreadAttribute(Get(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
 					m_Handles, sizeof(m_Handles), nullptr, nullptr))
 				{
 					const auto error = GetLastError();
 					DeleteProcThreadAttributeList(Get());
 					SetLastError(error);
-					Fail("Set build handle list");
+					ThrowLastError("Set build handle list");
 				}
 			}
 
@@ -100,22 +94,22 @@ namespace Raven::Platform
 		auto process = std::make_unique<BuildProcess>();
 		process->Job = CreateJobObjectW(nullptr, nullptr);
 		if (!process->Job)
-			Fail("Create build process job");
+			ThrowLastError("Create build process job");
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
 		limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 		if (!SetInformationJobObject(process->Job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-			Fail("Configure build process job");
+			ThrowLastError("Configure build process job");
 
 		SECURITY_ATTRIBUTES security{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
 		const HANDLE output = CreateFileW(log.c_str(), GENERIC_WRITE,
 			FILE_SHARE_READ | FILE_SHARE_WRITE, &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (output == INVALID_HANDLE_VALUE)
-			Fail("Open build process log");
+			ThrowLastError("Open build process log");
 		const std::unique_ptr<void, CloseFile> outputOwner(output);
 		const HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
 			&security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (input == INVALID_HANDLE_VALUE)
-			Fail("Open build process input");
+			ThrowLastError("Open build process input");
 		const std::unique_ptr<void, CloseFile> inputOwner(input);
 		InheritedHandles handles(input, output);
 		std::wstring command = Quote(executable.wstring());
@@ -136,7 +130,7 @@ namespace Raven::Platform
 		if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
 			CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
 			nullptr, nullptr, &startup.StartupInfo, &info))
-			Fail("Start build process");
+			ThrowLastError("Start build process");
 		process->Process = info.hProcess;
 		if (!AssignProcessToJobObject(process->Job, info.hProcess))
 		{
@@ -144,12 +138,12 @@ namespace Raven::Platform
 			TerminateProcess(info.hProcess, 1);
 			CloseHandle(info.hThread);
 			SetLastError(assignError);
-			Fail("Assign build process job");
+			ThrowLastError("Assign build process job");
 		}
 		const DWORD resumed = ResumeThread(info.hThread);
 		CloseHandle(info.hThread);
 		if (resumed == static_cast<DWORD>(-1))
-			Fail("Resume build process");
+			ThrowLastError("Resume build process");
 		return process.release();
 	}
 
@@ -158,10 +152,10 @@ namespace Raven::Platform
 		const DWORD result = WaitForSingleObject(process.Process, 0);
 		if (result == WAIT_TIMEOUT) return false;
 		if (result != WAIT_OBJECT_0)
-			Fail("Poll build process");
+			ThrowLastError("Poll build process");
 		DWORD code = 0;
 		if (!GetExitCodeProcess(process.Process, &code))
-			Fail("Read build process result");
+			ThrowLastError("Read build process result");
 		exitCode = static_cast<int>(code);
 		return true;
 	}

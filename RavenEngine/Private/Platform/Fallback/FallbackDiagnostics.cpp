@@ -5,9 +5,8 @@
 // (docs/PlatformHandoff.md, port contract; Capabilities.CrashDumps stays false).
 namespace Raven::Platform
 {
-	bool InstallCrashHandler(const CrashHandlerDesc&)
+	void InstallCrashHandler(const CrashHandlerDesc&)
 	{
-		return false;
 	}
 
 	void RemoveCrashHandler() noexcept

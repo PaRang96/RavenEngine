@@ -16,8 +16,10 @@ namespace Raven
 		// The file's first line after its start time, such as the game's name.
 		std::string Header;
 		// Where crash reports go (the host passes `<user data>/Crashes`); empty installs no crash
-		// handler. Each crash gets a folder with a dump, where the platform writes one, and this
-		// run's log up to the crash.
+		// handler. Each crash gets a folder with a dump, where the platform writes one, and a copy of
+		// this run's log: the file as written so far and the lines still queued, then the last 32
+		// warnings and errors (which cover lines the logger thread had taken but not yet written),
+		// then the crash.
 		std::filesystem::path CrashFolder;
 		// Players are told where the report is, so they can send it (docs/ReleaseDesign.md, O2).
 		bool ShowCrashMessage = false;

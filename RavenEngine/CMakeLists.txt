@@ -58,9 +58,10 @@ include("${PROJECT_SOURCE_DIR}/cmake/RavenGameModule.cmake")
 include("${PROJECT_SOURCE_DIR}/cmake/RavenPlayer.cmake")
 
 if(RAVEN_GAME_ENABLED)
-    # The engine session is internal to RavenCore, so the smoke compiles its own copy.
+    # The engine session is internal to RavenCore, so the smoke compiles its own copy, with the private files
+    # only it calls.
     add_executable(Raven3DSmoke EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/scripts/Windows3DSmoke.cpp"
-        "Private/Core/GameSession.cpp")
+        "Private/Core/GameSession.cpp" "Private/Renderer/SceneLightingBuild.cpp")
     target_include_directories(Raven3DSmoke PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/Private"
         "${CMAKE_CURRENT_BINARY_DIR}/Generated"
