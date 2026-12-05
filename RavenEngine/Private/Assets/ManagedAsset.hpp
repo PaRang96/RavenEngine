@@ -25,6 +25,10 @@ namespace Raven
 		// ReloadService::HashContent of Bytes, computed where the file was decoded (a worker, for background
 		// loads and reloads), so starting the asset's watch never hashes a large file on the main thread.
 		std::uint64_t BytesHash = 0;
+		// The other files the asset was decoded from (a material shader's includes), which its watch follows, and
+		// after a reload what that import read of each (SettledFileWatch).
+		std::vector<std::filesystem::path> Inputs;
+		std::vector<std::vector<std::byte>> InputContents;
 		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage> Data;
 	};
 

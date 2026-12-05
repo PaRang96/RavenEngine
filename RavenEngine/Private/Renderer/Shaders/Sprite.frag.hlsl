@@ -3,6 +3,7 @@
 // below alpha 0.5, and the opaque and blended pipelines keep early depth testing without it.
 
 #include "Raven/Bindless.hlsli"
+#include "Raven/Common.hlsli"
 
 [[vk::constant_id(0)]] const bool RavenSpriteCutout = false;
 
@@ -13,7 +14,7 @@ struct FragmentInput
 	[[vk::location(2)]] nointerpolation uint Texture : TEXCOORD1;
 };
 
-// Sprites leave their motion to the camera (RavenCameraMotion in Raven/Material.hlsli); the blended
+// Sprites leave their motion to the camera (RavenCameraMotion in Raven/Common.hlsli); the blended
 // pipeline does not write it.
 struct FragmentOutput
 {
@@ -28,6 +29,6 @@ FragmentOutput PSMain(FragmentInput input)
 		discard;
 	FragmentOutput output;
 	output.Color = color;
-	output.Motion = float2(65504.0, 65504.0);
+	output.Motion = RavenCameraMotion;
 	return output;
 }

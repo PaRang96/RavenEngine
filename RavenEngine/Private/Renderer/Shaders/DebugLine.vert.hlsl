@@ -1,8 +1,8 @@
 // Developer debug lines, such as the collider view (docs/GameServicesDesign.md, FD-32).
-// Only the frame uniform's view-projection is read; the rest of FrameData keeps its layout.
+// Only the frame uniform's view-projection is read; the rest of RavenFrameRecord keeps its layout.
 #include "Raven/Frame.hlsli"
 
-[[vk::binding(0, 0)]] ConstantBuffer<FrameData> Frame;
+[[vk::binding(0, 0)]] ConstantBuffer<RavenFrameRecord> Frame;
 
 struct VertexInput
 {

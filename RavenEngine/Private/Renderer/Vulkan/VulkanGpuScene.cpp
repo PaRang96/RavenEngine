@@ -30,8 +30,8 @@ namespace Raven
 			std::uint32_t PlaneOffset;
 			std::uint32_t PlaneCount;
 			std::uint32_t ObjectCount;
-			// 1 for a shadow view (V6b).
-			std::uint32_t Shadow;
+			// RAVEN_CULL_* (Shaders/Raven/Limits.hlsli): the view's CullKind.
+			std::uint32_t Kind;
 		};
 
 		struct ScatterConstants
@@ -183,7 +183,7 @@ namespace Raven
 		return {
 			{ set, Objects, sizeof(GpuObjectData), { offsetof(GpuObjectData, WorldRows), offsetof(GpuObjectData, NormalToWorld),
 				offsetof(GpuObjectData, Tint), offsetof(GpuObjectData, Group), offsetof(GpuObjectData, Material),
-				offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Padding) } },
+				offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Outline) } },
 			{ set, Visible, sizeof(std::uint32_t), {} },
 			{ set, Materials, sizeof(GpuMaterialData), { offsetof(GpuMaterialData, BaseColor), offsetof(GpuMaterialData, Textures),
 				offsetof(GpuMaterialData, Samplers), offsetof(GpuMaterialData, Flags), offsetof(GpuMaterialData, ValueOffset),
@@ -201,7 +201,7 @@ namespace Raven
 			{ set, Binding::Upload, sizeof(std::uint32_t), {} },
 			{ set, PreviousObjects, sizeof(GpuObjectData), { offsetof(GpuObjectData, WorldRows),
 				offsetof(GpuObjectData, NormalToWorld), offsetof(GpuObjectData, Tint), offsetof(GpuObjectData, Group),
-				offsetof(GpuObjectData, Material), offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Padding) } },
+				offsetof(GpuObjectData, Material), offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Outline) } },
 		};
 	}
 
@@ -223,7 +223,7 @@ namespace Raven
 		result.Kind = ShaderInterface::Stage::Compute;
 		result.Buffers = GetBufferLayouts(0);
 		result.PushConstantOffsets = { offsetof(CullConstants, PlaneOffset), offsetof(CullConstants, PlaneCount),
-			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Shadow) };
+			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Kind) };
 		result.LocalSize = { 64, 1, 1 };
 		return result;
 	}
@@ -249,7 +249,7 @@ namespace Raven
 		if (storage.Buffer && storage.Capacity >= bytes)
 			return false;
 		const auto capacity = std::max(bytes, storage.Capacity * 2);
-		auto replacement = std::make_shared<const VulkanBuffer>(m_DeviceOwner, m_PhysicalDevice, capacity,
+		auto replacement = std::make_shared<const VulkanBuffer>(m_DeviceOwner, capacity,
 			usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			VulkanBuffer::Mapping::DeviceLocal);
 		// Submitted frames may still read the previous buffer (R3).
@@ -348,6 +348,7 @@ namespace Raven
 		m_BlendSlots.clear();
 		m_BlendBase = 0;
 		m_ObjectCount = world ? static_cast<std::uint32_t>(world->Objects.size()) : 0;
+		m_OutlineCount = world ? world->OutlineCount : 0;
 		m_GroupSlots = world ? static_cast<std::uint32_t>(world->Groups.size()) : 0;
 		m_MaterialCount = world ? static_cast<std::uint32_t>(world->Materials.size()) : 0;
 		m_MeshRevision = meshRevision;
@@ -512,7 +513,7 @@ namespace Raven
 		if (!slot.Readback || slot.Readback->GetSize() < readbackBytes)
 		{
 			// The slot's previous frame has completed, so its readback buffer is idle.
-			slot.Readback = std::make_shared<const VulkanBuffer>(m_DeviceOwner, m_PhysicalDevice, readbackBytes * 2,
+			slot.Readback = std::make_shared<const VulkanBuffer>(m_DeviceOwner, readbackBytes * 2,
 				VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanBuffer::Mapping::Persistent);
 		}
 
@@ -667,10 +668,8 @@ namespace Raven
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Cull);
 			for (const auto& view : views)
 			{
-				if (view.PlaneCount > MaxCullPlanes)
-					throw std::out_of_range("A GPU scene view has more culling planes than the cull shader reads");
 				const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount,
-					view.Shadow ? 1u : 0u };
+					static_cast<std::uint32_t>(view.Kind) };
 				vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
 					&m_Views[view.View].Sets[slotIndex], 0, nullptr);
 				vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cull), &cull);

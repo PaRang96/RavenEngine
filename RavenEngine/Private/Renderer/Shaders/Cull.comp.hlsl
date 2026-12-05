@@ -2,10 +2,10 @@
 
 // Frustum culling into per-group indirect commands (docs/GpuDrivenDesign.md, G5;
 // docs/RenderingContentDesign.md, B0 contract 3).
-[[vk::binding(RAVEN_SCENE_OBJECTS, 0)]] StructuredBuffer<ObjectData> Objects;
+[[vk::binding(RAVEN_SCENE_OBJECTS, 0)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 0)]] RWStructuredBuffer<uint> Visible;
-[[vk::binding(RAVEN_SCENE_MESHES, 0)]] StructuredBuffer<MeshData> Meshes;
-[[vk::binding(RAVEN_SCENE_COMMANDS, 0)]] RWStructuredBuffer<DrawCommand> Commands;
+[[vk::binding(RAVEN_SCENE_MESHES, 0)]] StructuredBuffer<RavenMeshData> Meshes;
+[[vk::binding(RAVEN_SCENE_COMMANDS, 0)]] RWStructuredBuffer<RavenDrawCommand> Commands;
 [[vk::binding(RAVEN_SCENE_UPLOAD, 0)]] ByteAddressBuffer Upload;
 
 struct CullConstants
@@ -15,8 +15,9 @@ struct CullConstants
 	uint PlaneOffset;
 	uint PlaneCount;
 	uint ObjectCount;
-	// 1 for a shadow view, which skips objects that cast no shadow; the camera skips those that only cast one.
-	uint Shadow;
+	// RAVEN_CULL_* (Raven/Limits.hlsli): a shadow view skips objects that cast no shadow; the camera skips those that
+	// only cast one; the outline view keeps only outlined objects the camera draws (docs/VisualQualityDesign.md, V8).
+	uint Kind;
 };
 
 [[vk::push_constant]] CullConstants Cull;
@@ -27,11 +28,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const uint slot = id.x;
 	if (slot >= Cull.ObjectCount)
 		return;
-	const ObjectData object = Objects[slot];
+	const RavenObjectData object = Objects[slot];
 	if ((object.Flags & RAVEN_OBJECT_HIDDEN) != 0 ||
-		(object.Flags & (Cull.Shadow != 0u ? RAVEN_OBJECT_NO_SHADOW : RAVEN_OBJECT_SHADOW_ONLY)) != 0)
+		(object.Flags & (Cull.Kind == RAVEN_CULL_SHADOW ? RAVEN_OBJECT_NO_SHADOW : RAVEN_OBJECT_SHADOW_ONLY)) != 0 ||
+		(Cull.Kind == RAVEN_CULL_OUTLINE && object.Outline == 0u))
 		return;
-	const MeshData mesh = Meshes[object.Group];
+	const RavenMeshData mesh = Meshes[object.Group];
 	if (mesh.IndexCount == 0)
 		return;
 	const float4 local = float4(mesh.Center.xyz, 1.0);

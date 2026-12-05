@@ -14,7 +14,5 @@ void PSMain(ShadowFragmentInput shadow)
 	RavenFragmentInput input = (RavenFragmentInput)0;
 	input.UV = shadow.UV;
 	input.Material = shadow.Material;
-	const MaterialData material = RavenMaterials[input.Material];
-	const float alpha = RavenMaterialTexture(input, 0, RavenMaterialUV(input)).a * material.BaseColor.a;
-	clip(alpha - material.AlphaCutoff);
+	clip(RavenMaterialAlpha(input) - RavenMaterials[input.Material].AlphaCutoff);
 }

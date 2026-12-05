@@ -1,247 +1,154 @@
 #include "Renderer/Vulkan/VulkanColorPipeline.hpp"
 
-#include "Renderer/Vulkan/VulkanShaderModule.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
 
 #include <array>
 #include <cstddef>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace Raven
 {
-	VulkanColorPipeline::VulkanColorPipeline(const VulkanDevice& device,
-		VkFormat colorFormat, VkFormat motionFormat, VkFormat depthFormat, VkDescriptorSetLayout textureLayout,
-		VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout, std::span<const std::uint32_t> vertexWords,
-		std::span<const std::uint32_t> fragmentWords, std::span<const ShaderStageVariable> vertexInputs, Mode mode,
-		bool cutout, bool depthClamp)
-		: m_Device(device.Get())
+	namespace
 	{
-		// Shadow and Depth pipelines have no color attachment.
-		const bool shadow = mode == Mode::Shadow || mode == Mode::Depth;
-		if (m_Device == VK_NULL_HANDLE || (colorFormat == VK_FORMAT_UNDEFINED) != shadow ||
-			depthFormat == VK_FORMAT_UNDEFINED || textureLayout == VK_NULL_HANDLE || frameLayout == VK_NULL_HANDLE ||
-			sceneLayout == VK_NULL_HANDLE || (fragmentWords.empty() && !shadow))
-			throw std::runtime_error("A device, attachment formats and set layouts are required for the color pipeline");
+		using Mode = VulkanColorPipeline::Mode;
 
-		try
+		// What each mode fixes; the constructor's arguments supply only formats, layouts and programs.
+		struct ModeState
 		{
-			const VulkanShaderModule vertex(device, vertexWords);
-			std::optional<VulkanShaderModule> fragment;
-			if (!fragmentWords.empty())
-				fragment.emplace(device, fragmentWords);
+			Mode Value;
+			// Whether the pipeline has the scene's color (and, when given, motion) attachments.
+			bool Color;
+			bool WritesMotion;
+			bool Blends;
+			VkPolygonMode Polygon;
+			float BiasConstant;
+			float BiasSlope;
+			bool DepthWrite;
+			VkCompareOp DepthCompare;
+		};
 
-			std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-			stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-			stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-			stages[0].module = vertex.Get();
-			stages[0].pName = "VSMain";
-			stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-			stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-			stages[1].module = fragment ? fragment->Get() : VK_NULL_HANDLE;
-			stages[1].pName = "PSMain";
-			// Fragment specialization constant 0 turns on the sprite cut-out discard (Sprite.frag.hlsl).
-			const VkBool32 cutoutValue = cutout ? VK_TRUE : VK_FALSE;
-			const VkSpecializationMapEntry cutoutEntry{ 0, 0, sizeof(VkBool32) };
-			const VkSpecializationInfo specialization{ 1, &cutoutEntry, sizeof(VkBool32), &cutoutValue };
-			if (cutout)
-				stages[1].pSpecializationInfo = &specialization;
+		// Reverse-Z (docs/VisualQualityDesign.md, T5): nearer fragments have greater depth, and a positive bias moves
+		// toward the camera.
+		constexpr std::array<ModeState, 7> ModeStates
+		{ {
+			// Opaque surfaces, which own their pixel and its motion.
+			{ Mode::Fill, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+			// Triangle edges pulled in front of the filled surface they came from, so they pass the depth test
+			// without z-fighting.
+			{ Mode::Lines, true, false, false, VK_POLYGON_MODE_LINE, 1.0f, 1.0f, false, VK_COMPARE_OP_GREATER_OR_EQUAL },
+			// Straight alpha over the scene, tested without writing depth; the surface below keeps the motion.
+			{ Mode::Blend, true, false, true, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, false, VK_COMPARE_OP_GREATER },
+			// Casters moved away from the light (toward depth 0) by a slope-scaled amount, so lit surfaces at a
+			// grazing angle do not shadow themselves; the receiver's normal offset does the rest.
+			{ Mode::Shadow, false, false, false, VK_POLYGON_MODE_FILL, -1.0f, -1.5f, true, VK_COMPARE_OP_GREATER },
+			{ Mode::Depth, false, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+			// Shades only the surface whose depth its own vertex program wrote in the prepass.
+			{ Mode::Prepassed, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, false, VK_COMPARE_OP_EQUAL },
+			// The nearest outlined surface owns its pixel of the outline image (V8).
+			{ Mode::Outline, true, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+		} };
 
-			const std::array<VkVertexInputBindingDescription, 1> bindings
-			{
-				VkVertexInputBindingDescription{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX }
-			};
-			// ColorVertex's attributes by location (Color.vert.hlsl's VertexInput).
-			constexpr std::array<VkVertexInputAttributeDescription, 5> vertexLayout
-			{
-				VkVertexInputAttributeDescription{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Position) },
-				VkVertexInputAttributeDescription{ 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Color) },
-				VkVertexInputAttributeDescription{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Normal) },
-				VkVertexInputAttributeDescription{ 3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ColorVertex, UV) },
-				VkVertexInputAttributeDescription{ 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ColorVertex, Tangent) }
-			};
-			std::vector<VkVertexInputAttributeDescription> attributes;
-			for (const auto& input : vertexInputs)
-			{
-				if (input.Location >= vertexLayout.size())
-					throw std::invalid_argument("A color pipeline's vertex program reads location " +
-						std::to_string(input.Location) + ", which ColorVertex does not have");
-				attributes.push_back(vertexLayout[input.Location]);
-			}
-			VkPipelineVertexInputStateCreateInfo vertexInput{};
-			vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-			vertexInput.vertexBindingDescriptionCount = static_cast<std::uint32_t>(bindings.size());
-			vertexInput.pVertexBindingDescriptions = bindings.data();
-			vertexInput.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
-			vertexInput.pVertexAttributeDescriptions = attributes.data();
-			VkPipelineInputAssemblyStateCreateInfo assembly{};
-			assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-			assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-			VkPipelineViewportStateCreateInfo viewport{};
-			viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-			viewport.viewportCount = 1;
-			viewport.scissorCount = 1;
-			const std::array<VkDynamicState, 2> dynamicStates{ VK_DYNAMIC_STATE_VIEWPORT,
-				VK_DYNAMIC_STATE_SCISSOR };
-			VkPipelineDynamicStateCreateInfo dynamic{};
-			dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-			dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
-			dynamic.pDynamicStates = dynamicStates.data();
-
-			VkPipelineRasterizationStateCreateInfo raster{};
-			raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-			raster.polygonMode = VK_POLYGON_MODE_FILL;
-			raster.cullMode = VK_CULL_MODE_NONE;
-			raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
-			raster.lineWidth = 1.0f;
-			if (mode == Mode::Shadow)
-			{
-				// Casters move away from the sun (reverse-Z: toward depth 0) by a slope-scaled amount, so lit
-				// surfaces at a grazing angle do not shadow themselves; the receiver's normal offset does the
-				// rest. Clamping keeps casters nearer the sun than the cascade at its near plane.
-				raster.depthBiasEnable = VK_TRUE;
-				raster.depthBiasConstantFactor = -1.0f;
-				raster.depthBiasSlopeFactor = -1.5f;
-				raster.depthClampEnable = depthClamp ? VK_TRUE : VK_FALSE;
-			}
-			if (mode == Mode::Lines)
-			{
-				// Depth bias applies to polygons rasterized as lines; it pulls edges in front of the
-				// filled surface they came from, so they pass the depth test without z-fighting. Depth
-				// is reverse-Z (T5), so nearer is larger.
-				raster.polygonMode = VK_POLYGON_MODE_LINE;
-				raster.depthBiasEnable = VK_TRUE;
-				raster.depthBiasConstantFactor = 1.0f;
-				raster.depthBiasSlopeFactor = 1.0f;
-			}
-			VkPipelineMultisampleStateCreateInfo multisample{};
-			multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-			multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-			VkPipelineDepthStencilStateCreateInfo depth{};
-			depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-			depth.depthTestEnable = VK_TRUE;
-			depth.depthWriteEnable = mode == Mode::Fill || shadow ? VK_TRUE : VK_FALSE;
-			// Reverse-Z (T5): nearer fragments have greater depth. A prepassed surface matches the depth its own
-			// vertex program wrote.
-			depth.depthCompareOp = mode == Mode::Lines ? VK_COMPARE_OP_GREATER_OR_EQUAL :
-				mode == Mode::Prepassed ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_GREATER;
-
-			VkPipelineColorBlendAttachmentState color{};
-			color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-				VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-			if (mode == Mode::Blend)
-			{
-				color.blendEnable = VK_TRUE;
-				color.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-				color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-				color.colorBlendOp = VK_BLEND_OP_ADD;
-				color.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-				color.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-				color.alphaBlendOp = VK_BLEND_OP_ADD;
-			}
-			// Motion is written only by surfaces that own the pixel.
-			VkPipelineColorBlendAttachmentState motion{};
-			if (mode == Mode::Fill || mode == Mode::Prepassed)
-				motion.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
-			const std::array<VkPipelineColorBlendAttachmentState, 2> attachments{ color, motion };
-			const std::array<VkFormat, 2> formats{ colorFormat, motionFormat };
-			const std::uint32_t colorCount = shadow ? 0u : motionFormat != VK_FORMAT_UNDEFINED ? 2u : 1u;
-			VkPipelineColorBlendStateCreateInfo blend{};
-			blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-			blend.attachmentCount = colorCount;
-			blend.pAttachments = colorCount != 0 ? attachments.data() : nullptr;
-
-			VkPipelineLayoutCreateInfo layoutInfo{};
-			layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-			const std::array<VkDescriptorSetLayout, 3> setLayouts{ textureLayout, frameLayout, sceneLayout };
-			layoutInfo.setLayoutCount = static_cast<std::uint32_t>(setLayouts.size());
-			layoutInfo.pSetLayouts = setLayouts.data();
-			// Every lit layout is the same, so sets and the view index stay bound across pipelines.
-			const VkPushConstantRange viewRange{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(std::uint32_t) };
-			layoutInfo.pushConstantRangeCount = 1;
-			layoutInfo.pPushConstantRanges = &viewRange;
-			VkPipelineLayout layout = VK_NULL_HANDLE;
-			VkResult result = vkCreatePipelineLayout(m_Device, &layoutInfo, nullptr, &layout);
-			if (result != VK_SUCCESS)
-				throw std::runtime_error("vkCreatePipelineLayout failed: " + std::to_string(result));
-			m_Layout = layout;
-
-			// Dynamic rendering: the pipeline names its attachment formats (R2).
-			VkPipelineRenderingCreateInfoKHR rendering{};
-			rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
-			rendering.colorAttachmentCount = colorCount;
-			rendering.pColorAttachmentFormats = colorCount != 0 ? formats.data() : nullptr;
-			rendering.depthAttachmentFormat = depthFormat;
-
-			VkGraphicsPipelineCreateInfo info{};
-			info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-			info.pNext = &rendering;
-			info.stageCount = fragment ? static_cast<std::uint32_t>(stages.size()) : 1;
-			info.pStages = stages.data();
-			info.pVertexInputState = &vertexInput;
-			info.pInputAssemblyState = &assembly;
-			info.pViewportState = &viewport;
-			info.pRasterizationState = &raster;
-			info.pMultisampleState = &multisample;
-			info.pDepthStencilState = &depth;
-			info.pColorBlendState = &blend;
-			info.pDynamicState = &dynamic;
-			info.layout = m_Layout;
-			info.renderPass = VK_NULL_HANDLE;
-			info.subpass = 0;
-			info.basePipelineIndex = -1;
-			// Pipeline creation can return a valid output even when the call fails.
-			// Keep that output owned so the failure path also destroys it.
-			result = vkCreateGraphicsPipelines(m_Device, VK_NULL_HANDLE, 1, &info,
-				nullptr, &m_Pipeline);
-			if (result != VK_SUCCESS)
-				throw std::runtime_error("vkCreateGraphicsPipelines failed: " + std::to_string(result));
-		}
-		catch (...)
+		consteval bool ModeStatesInOrder()
 		{
-			Destroy();
-			throw;
+			for (std::size_t index = 0; index < ModeStates.size(); ++index)
+				if (static_cast<std::size_t>(ModeStates[index].Value) != index)
+					return false;
+			return true;
 		}
+		static_assert(ModeStatesInOrder(), "ModeStates lists every mode in declaration order");
+
+		// ColorVertex's attributes by location (Color.vert.hlsl's VertexInput).
+		constexpr std::array<VkVertexInputAttributeDescription, 5> ColorVertexLayout
+		{
+			VkVertexInputAttributeDescription{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Position) },
+			VkVertexInputAttributeDescription{ 1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Color) },
+			VkVertexInputAttributeDescription{ 2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ColorVertex, Normal) },
+			VkVertexInputAttributeDescription{ 3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ColorVertex, UV) },
+			VkVertexInputAttributeDescription{ 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ColorVertex, Tangent) }
+		};
+	}
+
+	VulkanColorPipeline::VulkanColorPipeline(const VulkanDevice& device, const Desc& desc)
+		: m_Handles(device)
+	{
+		const auto& state = ModeStates[static_cast<std::size_t>(desc.PipelineMode)];
+		if ((desc.ColorFormat != VK_FORMAT_UNDEFINED) != state.Color || desc.TextureLayout == VK_NULL_HANDLE ||
+			desc.FrameLayout == VK_NULL_HANDLE || desc.SceneLayout == VK_NULL_HANDLE ||
+			(desc.FragmentWords.empty() && state.Color))
+			throw std::invalid_argument("A color pipeline needs the set layouts, and a color format and fragment program "
+				"exactly when its mode draws color");
+
+		// Every lit layout is the same, so sets and the view index stay bound across pipelines.
+		const std::array<VkDescriptorSetLayout, 3> sets{ desc.TextureLayout, desc.FrameLayout, desc.SceneLayout };
+		const VkPushConstantRange view{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(std::uint32_t) };
+		m_Handles.Layout = CreatePipelineLayout(device, sets, std::span(&view, 1), "color");
+
+		// Fragment specialization constant 0 turns on the cut-out discard, in sprites (Sprite.frag.hlsl) and lit
+		// materials (Raven/Material.hlsli) alike.
+		const VkBool32 cutout = VK_TRUE;
+		const VkSpecializationMapEntry cutoutEntry{ 0, 0, sizeof(VkBool32) };
+		const VkSpecializationInfo specialization{ 1, &cutoutEntry, sizeof(VkBool32), &cutout };
+		const VkVertexInputBindingDescription binding{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX };
+		// Only the attributes the vertex program reads are declared, so none goes unconsumed.
+		std::vector<VkVertexInputAttributeDescription> attributes;
+		for (const auto& input : desc.VertexInputs)
+		{
+			if (input.Location >= ColorVertexLayout.size())
+				throw std::invalid_argument("A color pipeline's vertex program reads location " +
+					std::to_string(input.Location) + ", which ColorVertex does not have");
+			attributes.push_back(ColorVertexLayout[input.Location]);
+		}
+		const std::array<VkFormat, 2> formats{ desc.ColorFormat, desc.MotionFormat };
+		const std::array<VkPipelineColorBlendAttachmentState, 2> writes{ state.Blends ? StraightAlphaBlend() : WriteColor(),
+			WriteColor(state.WritesMotion ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT : 0) };
+		const std::size_t colors = !state.Color ? 0 : desc.MotionFormat != VK_FORMAT_UNDEFINED ? 2 : 1;
+
+		GraphicsPipelineDesc pipeline;
+		pipeline.Label = "color";
+		pipeline.Layout = m_Handles.Layout;
+		pipeline.VertexWords = desc.VertexWords;
+		pipeline.FragmentWords = desc.FragmentWords;
+		pipeline.FragmentSpecialization = desc.Cutout ? &specialization : nullptr;
+		pipeline.Bindings = std::span(&binding, 1);
+		pipeline.Attributes = attributes;
+		pipeline.Polygon = state.Polygon;
+		pipeline.DepthBiasConstant = state.BiasConstant;
+		pipeline.DepthBiasSlope = state.BiasSlope;
+		// Clamping keeps casters nearer the light than a cascade's near plane, where the device can.
+		pipeline.DepthClamp = desc.PipelineMode == Mode::Shadow && desc.DepthClamp;
+		pipeline.ColorFormats = std::span(formats).first(colors);
+		pipeline.ColorWrites = std::span(writes).first(colors);
+		pipeline.DepthFormat = desc.DepthFormat;
+		pipeline.DepthTest = true;
+		pipeline.DepthWrite = state.DepthWrite;
+		pipeline.DepthCompare = state.DepthCompare;
+		m_Handles.Pipeline = CreateGraphicsPipeline(device, pipeline);
 	}
 
 	void VulkanColorPipeline::Bind(VkCommandBuffer commands,
 		VkDescriptorSet texture) const
 	{
-		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Pipeline);
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout,
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Handles.Pipeline);
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Handles.Layout,
 			0, 1, &texture, 0, nullptr);
 	}
 
 	void VulkanColorPipeline::BindFrame(VkCommandBuffer commands, VkDescriptorSet frame) const
 	{
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout,
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Handles.Layout,
 			1, 1, &frame, 0, nullptr);
 	}
 
 	void VulkanColorPipeline::BindScene(VkCommandBuffer commands, VkDescriptorSet scene) const
 	{
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout,
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Handles.Layout,
 			2, 1, &scene, 0, nullptr);
 	}
 
 	void VulkanColorPipeline::PushView(VkCommandBuffer commands, std::uint32_t view) const
 	{
-		vkCmdPushConstants(commands, m_Layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(view), &view);
-	}
-
-	VulkanColorPipeline::~VulkanColorPipeline()
-	{
-		Destroy();
-	}
-
-	void VulkanColorPipeline::Destroy() noexcept
-	{
-		if (m_Pipeline != VK_NULL_HANDLE)
-			vkDestroyPipeline(m_Device, m_Pipeline, nullptr);
-		if (m_Layout != VK_NULL_HANDLE)
-			vkDestroyPipelineLayout(m_Device, m_Layout, nullptr);
+		vkCmdPushConstants(commands, m_Handles.Layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(view), &view);
 	}
 }

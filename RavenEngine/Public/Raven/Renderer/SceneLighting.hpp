@@ -30,6 +30,8 @@ namespace Raven
 		float WhiteBalance = 6500.0f;
 		// The grading table's bindless element, 0 for none.
 		std::uint32_t GradingTable = 0;
+		// The share of light the lens spreads into a glow (V8, CameraComponent::BloomStrength).
+		float BloomStrength = 0.04f;
 	};
 
 	// A local light as the renderer draws it (docs/VisualQualityDesign.md, V6): LocalLightComponent's values in
@@ -51,6 +53,33 @@ namespace Raven
 		float Width = 0.0f;
 		float Height = 0.0f;
 		bool CastShadows = false;
+	};
+
+	// A decal as the renderer draws it (docs/VisualQualityDesign.md, V8): DecalComponent's values and the box it covers.
+	struct Decal
+	{
+		// From the unit box around the origin (-0.5 to 0.5 on each axis) to the world; affine and invertible.
+		Mat4 World = Mat4::Identity();
+		// Linear tint and opacity.
+		Vec4 Color{ 1.0f, 1.0f, 1.0f, 1.0f };
+		float EmissiveLuminance = 0.0f;
+		// The picture's bindless element, 0 for none.
+		std::uint32_t Texture = 0;
+		std::int32_t SortOrder = 0;
+	};
+
+	// The screen mask in the renderer's terms (docs/VisualQualityDesign.md, V8; ScreenMask). Texture 0 is no mask.
+	struct SceneMask
+	{
+		// The grid's bindless element.
+		std::uint32_t Texture = 0;
+		float MinX = 0.0f;
+		float MinY = 0.0f;
+		// One over the rectangle's size.
+		float InverseSizeX = 1.0f;
+		float InverseSizeY = 1.0f;
+		float HiddenBrightness = 0.0f;
+		float HiddenSaturation = 0.0f;
 	};
 
 	// Height fog in the renderer's terms (docs/VisualQualityDesign.md, V7), from a FogComponent. Zero extinction is no fog.
@@ -94,6 +123,10 @@ namespace Raven
 		SceneFog Fog;
 		// The scene's local lights, borrowed for the frame.
 		std::span<const LocalLight> LocalLights;
+		// The scene's decals (V8), borrowed for the frame; checked when they are gathered, not by Validate.
+		std::span<const Decal> Decals;
+		// The game's screen mask (V8); checked when the game sets it.
+		SceneMask Mask;
 
 		void Validate() const
 		{
@@ -113,9 +146,10 @@ namespace Raven
 				throw std::invalid_argument("Automatic exposure needs compensation within 16 EV, limits between EV100 -16 and 32 "
 					"in order, and an adaptation of 0 to 60 seconds");
 			if (Look.ToneMapper > ECS::CameraToneMapper::Aces || !within(Look.Contrast, MinContrast, MaxContrast) ||
-				!within(Look.Saturation, 0.0f, MaxSaturation) || !within(Look.WhiteBalance, MinKelvin, MaxKelvin))
-				throw std::invalid_argument("The camera's look needs a known tone mapper, contrast 0.1 to 4, saturation 0 to 4 "
-					"and white balance 1,000 to 40,000 K");
+				!within(Look.Saturation, 0.0f, MaxSaturation) || !within(Look.WhiteBalance, MinKelvin, MaxKelvin) ||
+				!within(Look.BloomStrength, 0.0f, 1.0f))
+				throw std::invalid_argument("The camera's look needs a known tone mapper, contrast 0.1 to 4, saturation 0 to 4, "
+					"white balance 1,000 to 40,000 K and bloom strength 0 to 1");
 			Normalize(Direction);
 		}
 	};

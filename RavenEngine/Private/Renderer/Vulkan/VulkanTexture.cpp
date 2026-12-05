@@ -105,7 +105,7 @@ namespace Raven
 			std::shared_ptr<const VulkanBuffer> staging;
 			if (!description.Pixels.empty())
 			{
-				staging = std::make_shared<const VulkanBuffer>(device, physicalDevice, description.Pixels,
+				staging = std::make_shared<const VulkanBuffer>(device, description.Pixels,
 					VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 				uploads.Keep(staging);
 			}

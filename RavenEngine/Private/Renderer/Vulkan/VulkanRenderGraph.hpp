@@ -81,7 +81,8 @@ namespace Raven
 			std::vector<std::pair<ImageId, RenderImageRead>> Reads;
 			Recorder Record;
 			// Images a pass without attachments writes whole from a compute shader, as storage images in the
-			// general layout (V7); their earlier contents are discarded.
+			// general layout (V7); their earlier contents are discarded. The pass may also read them back through
+			// GetGeneralBindlessElement, ordering its own dispatches (bloom's chain, V8).
 			std::vector<ImageId> ComputeWrites;
 		};
 
@@ -99,6 +100,9 @@ namespace Raven
 
 		// The bindless element through which shaders read image in slot; 0 for an image no pass reads.
 		std::uint32_t GetBindlessElement(ImageId image, std::size_t slot) const;
+		// The bindless element through which the pass that writes image as storage samples it, in the general
+		// layout; 0 for an image no pass writes as storage. Only that pass may use it.
+		std::uint32_t GetGeneralBindlessElement(ImageId image, std::size_t slot) const;
 		// The view of image in slot, for a compute pass's storage-image descriptor; valid after Compile.
 		VkImageView GetView(ImageId image, std::size_t slot) const;
 		// The slot whose images a frame in slot reads as the previous frame's.
@@ -134,6 +138,7 @@ namespace Raven
 			VulkanMemory::Allocation Allocation;
 			VkImageView View = VK_NULL_HANDLE;
 			std::uint32_t Bindless = 0;
+			std::uint32_t GeneralBindless = 0;
 			ImageState State;
 		};
 
@@ -165,6 +170,9 @@ namespace Raven
 		std::vector<std::string> m_PassNames;
 		// Per pass: whether a later pass of the frame uses its depth attachment, so the pass stores it.
 		std::vector<bool> m_StoreDepth;
+		// Scratch kept between frames: one pass's color attachments, and one slot's timestamps.
+		std::vector<VkRenderingAttachmentInfoKHR> m_ColorScratch;
+		std::vector<std::uint64_t> m_TickScratch;
 		bool m_Compiled = false;
 		VkQueryPool m_Timestamps = VK_NULL_HANDLE;
 		std::uint32_t m_TimestampBits = 0;

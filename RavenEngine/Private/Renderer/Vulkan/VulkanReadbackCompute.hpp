@@ -14,7 +14,6 @@
 
 namespace Raven
 {
-	struct VulkanPhysicalDevice;
 
 	// A compute pass that reduces a render-graph image to a few words the CPU reads once the frame has completed
 	// (docs/VisualQualityDesign.md, T8 and V5): the drawn depth range, the luminance histogram. Set 0 is the
@@ -35,7 +34,7 @@ namespace Raven
 			std::uint32_t TileTexels = 1;
 		};
 
-		VulkanReadbackCompute(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice, VulkanFrameTimeline& timeline,
+		VulkanReadbackCompute(const VulkanDevice& device, VulkanFrameTimeline& timeline,
 			VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words, Description description);
 		~VulkanReadbackCompute();
 

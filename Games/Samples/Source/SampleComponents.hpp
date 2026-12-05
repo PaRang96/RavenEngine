@@ -118,6 +118,32 @@ namespace Samples
 		RAVEN_COMPONENT(Samples::PatrolComponent, Center, Radius, Speed, Angle);
 	};
 
+	// One per scene: Overlook's fog of war (docs/VisualQualityDesign.md, V8, the screen mask). A square of ground, cut
+	// into cells, that the units with a VisionComponent see; the rest is explored ground, dimmed and grayed.
+	struct FogOfWarComponent : Raven::ECS::Component
+	{
+		// The square's lowest corner and side, in metres, and the cells along a side.
+		float MinX = -120.0f;
+		float MinY = -120.0f;
+		float Size = 240.0f;
+		std::int32_t Cells = 240;
+		// How visible explored ground no unit sees is, 0 to 1, and how a fully hidden place looks.
+		float Explored = 0.4f;
+		float HiddenBrightness = 0.25f;
+		float HiddenSaturation = 0.3f;
+		// Set once the mask is drawn; the units stand still, so it is drawn once per scene start.
+		bool Applied = false;
+		RAVEN_COMPONENT(Samples::FogOfWarComponent, MinX, MinY, Size, Cells, Explored, HiddenBrightness, HiddenSaturation,
+			Applied);
+	};
+
+	// What a unit sees for the fog of war: the ground within Radius metres.
+	struct VisionComponent : Raven::ECS::Component
+	{
+		float Radius = 10.0f;
+		RAVEN_COMPONENT(Samples::VisionComponent, Radius);
+	};
+
 	// The transparent sprite whose draw order O or F1 toggles.
 	struct OrderToggleComponent : Raven::ECS::Component
 	{

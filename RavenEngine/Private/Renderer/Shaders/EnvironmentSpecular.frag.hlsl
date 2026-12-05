@@ -5,7 +5,7 @@
 
 float4 PSMain(float4 position : SV_Position) : SV_Target0
 {
-	const float3 normal = EnvironmentDirection(position.xy / Constants.Target.xy);
+	const float3 normal = RavenEquirectDirection(position.xy / Constants.Target.xy);
 	float width;
 	float height;
 	float levels;
@@ -26,7 +26,7 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 		if (nol <= 0.0)
 			continue;
 		// With the view along the normal, the sample's density is D / 4.
-		const float pdf = EnvironmentGgx(saturate(dot(normal, h)), alpha) * 0.25;
+		const float pdf = RavenDistribution(saturate(dot(normal, h)), alpha) * 0.25;
 		const float sampleSolidAngle = 1.0 / (count * pdf + 1.0e-6);
 		const float lod = clamp(0.5 * log2(sampleSolidAngle / texelSolidAngle) + 1.0, 0.0, levels - 1.0);
 		color += SampleSource(l, lod) * nol;

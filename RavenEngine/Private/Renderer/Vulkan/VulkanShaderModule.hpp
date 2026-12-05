@@ -12,7 +12,6 @@ namespace Raven
 	class VulkanShaderModule
 	{
 	public:
-		VulkanShaderModule(const VulkanDevice& device, const std::filesystem::path& path);
 		VulkanShaderModule(const VulkanDevice& device, std::span<const std::uint32_t> words);
 		static std::vector<std::uint32_t> ReadWords(const std::filesystem::path& path);
 		~VulkanShaderModule();

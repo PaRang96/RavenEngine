@@ -96,6 +96,17 @@ float RavenLocalShadow(RavenLightData light, float3 position, float3 geometricNo
 		min(projected.z, 1.0));
 }
 
+// This pixel's cell of the clusters' grid (docs/VisualQualityDesign.md, V6), its index into RavenClusterRanges.
+uint RavenCluster(RavenFragmentInput input)
+{
+	const float viewDepth = RavenViewDepth(input.WorldPosition);
+	const uint slice = uint(clamp(log2(max(viewDepth, 1.0e-4)) * RavenFrameData.Clusters.x + RavenFrameData.Clusters.y, 0.0,
+		RAVEN_CLUSTER_SLICES - 1.0));
+	const uint2 tile = min(uint2(input.Position.xy / RavenFrameData.Clusters.zw),
+		uint2(RAVEN_CLUSTER_TILES_X - 1, RAVEN_CLUSTER_TILES_Y - 1));
+	return (slice * RAVEN_CLUSTER_TILES_Y + tile.y) * RAVEN_CLUSTER_TILES_X + tile.x;
+}
+
 // The local lights of this pixel's cluster (docs/VisualQualityDesign.md, V6): point, sphere, spot and rect, in
 // real-world units, the nearest shadowed (V6b). Sphere and rect highlights come from the most representative point on
 // the light (Karis 2013; Drobot 2014), with the lobe widened to keep their energy.
@@ -105,12 +116,7 @@ float3 RavenLocalLights(RavenFragmentInput input, RavenSurface surface, float3 v
 	const uint count = asuint(RavenFrameData.LocalLights.x);
 	if (count == 0u)
 		return 0.0;
-	const float viewDepth = RavenViewDepth(input.WorldPosition);
-	const uint slice = uint(clamp(log2(max(viewDepth, 1.0e-4)) * RavenFrameData.Clusters.x + RavenFrameData.Clusters.y, 0.0,
-		RAVEN_CLUSTER_SLICES - 1.0));
-	const uint2 tile = min(uint2(input.Position.xy / RavenFrameData.Clusters.zw),
-		uint2(RAVEN_CLUSTER_TILES_X - 1, RAVEN_CLUSTER_TILES_Y - 1));
-	const uint2 range = RavenClusterRanges[(slice * RAVEN_CLUSTER_TILES_Y + tile.y) * RAVEN_CLUSTER_TILES_X + tile.x];
+	const uint2 range = RavenClusterRanges[RavenCluster(input)].xy;
 	const float3 n = surface.Normal;
 	const float3 p = input.WorldPosition;
 	const float alpha = roughness * roughness;

@@ -6,7 +6,9 @@
 #include "Raven/Core/SimulationRandom.hpp"
 #include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
+#include "Raven/Renderer/Overlay.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
+#include "Raven/Renderer/TextureHandle.hpp"
 #include "Raven/Scene/SceneCommands.hpp"
 #include "Raven/Scene/SceneProject.hpp"
 #include "Raven/Scene/SceneSession.hpp"
@@ -126,6 +128,8 @@ namespace Raven
 		UserDataStore& GetUserData() override;
 		UserDataStore* FindUserData() noexcept override;
 		void SetSimulationPaused(bool paused) noexcept override;
+		void SetScreenMask(const ScreenMask& mask) override;
+		void ClearScreenMask() noexcept override;
 		void RequestScene(AssetRef<SceneAsset> scene) noexcept override;
 		void RequestNextScene() noexcept override;
 		void RequestRestart() noexcept override;
@@ -148,7 +152,9 @@ namespace Raven
 		std::string m_LightingProblem;
 		// This frame's local lights, gathered from the scene (docs/VisualQualityDesign.md, V6).
 		std::vector<LocalLight> m_LocalLights;
-		// Lights skipped for a bad value or transform, each logged once.
+		// This frame's decals (V8).
+		std::vector<Decal> m_Decals;
+		// Lights and decals skipped for a bad value or transform, each logged once.
 		std::vector<ECS::Entity> m_SkippedLights;
 		void SkipLight(ECS::Entity entity, const char* reason);
 		// The fog problem last reported, so a bad fog logs once until it changes (V7).
@@ -158,6 +164,7 @@ namespace Raven
 		void UpdateListener(const SceneAccess& access, ECS::Entity camera);
 		SceneLook LookFromCamera(const ECS::CameraComponent& lens);
 		void GatherLocalLights(const SceneAccess& access);
+		void GatherDecals(const SceneAccess& access);
 		SceneFog GatherFog(const SceneAccess& access);
 		SceneLighting BuildLighting(const SceneAccess& access, ECS::Entity camera);
 		void ReportPresentedReloads(bool rendered);
@@ -173,6 +180,16 @@ namespace Raven
 		UI::UiContext* m_Ui = nullptr;
 		UI::UiContext* m_DeveloperUi = nullptr;
 		std::vector<OverlayQuad> m_Overlay;
+		// The frame's texture uploads: the text's new glyphs and a changed screen mask.
+		std::vector<OverlayTextureUpload> m_OverlayUploads;
+		// The game's screen mask (V8): its grid texture, its values as RGBA8, whether they changed since the last frame,
+		// and how the renderer reads it (its Texture element is filled in each frame).
+		TextureHandle m_MaskTexture;
+		std::uint32_t m_MaskWidth = 0;
+		std::uint32_t m_MaskHeight = 0;
+		std::vector<std::byte> m_MaskPixels;
+		bool m_MaskChanged = false;
+		std::optional<SceneMask> m_Mask;
 		// Sound-event variations and ranges are presentation, never simulation: their own generator.
 		std::minstd_rand m_SoundRandom{ std::random_device{}() };
 		// Seeds the random numbers and runtime entity IDs whenever a scene starts (FD-48).

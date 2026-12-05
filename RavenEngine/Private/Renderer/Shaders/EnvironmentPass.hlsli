@@ -4,6 +4,7 @@
 #define RAVEN_ENVIRONMENT_PASS_HLSLI
 
 #include "Environment.hlsli"
+#include "Raven/Common.hlsli"
 
 struct EnvironmentConstants
 {
@@ -27,9 +28,9 @@ float3 SampleSource(float3 direction, float lod)
 	const float c = Constants.Rotation.x;
 	const float s = Constants.Rotation.y;
 	const float3 turned = float3(c * direction.x - s * direction.y, s * direction.x + c * direction.y, direction.z);
-	float3 value = SampleEquirect(asuint(Constants.Source.x), turned, lod) * Constants.Source.y;
+	float3 value = RavenSampleEquirect(asuint(Constants.Source.x), turned, lod) * Constants.Source.y;
 	const float cap = Constants.Source.z;
-	const float luminance = dot(value, float3(0.2126, 0.7152, 0.0722));
+	const float luminance = RavenLuminance(value);
 	if (cap > 0.0 && luminance > cap)
 		value *= cap / luminance;
 	return value;

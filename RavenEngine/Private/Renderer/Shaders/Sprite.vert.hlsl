@@ -4,7 +4,7 @@
 
 #include "Raven/Material.hlsli"
 
-[[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<ObjectData> Objects;
+[[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
 
 // The quad of the mesh pool; its normal is not read.
@@ -27,8 +27,8 @@ struct VertexOutput
 // SV_InstanceID is the Vulkan instance index, which includes the draw's firstInstance.
 VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 {
-	const ObjectData object = Objects[Visible[instance]];
-	const MaterialData material = RavenMaterials[object.Material];
+	const RavenObjectData object = Objects[Visible[instance]];
+	const RavenMaterialData material = RavenMaterials[object.Material];
 	VertexOutput output;
 	// The world rows include the sprite's size and pivot; a sprite is unlit, so its first normal row
 	// carries the texture rectangle (u, v, width, height) instead.

@@ -15,6 +15,15 @@ namespace Raven
 {
 	namespace
 	{
+		// Whether two frames' skies give the same maps; every member of Inputs is compared.
+		bool SameInputs(const VulkanEnvironment::Inputs& a, const VulkanEnvironment::Inputs& b) noexcept
+		{
+			const auto same = [](const Vec3& x, const Vec3& y) { return x.X == y.X && x.Y == y.Y && x.Z == y.Z; };
+			return a.Photo == b.Photo && a.PhotoScale == b.PhotoScale && a.RotationCos == b.RotationCos &&
+				a.RotationSin == b.RotationSin && same(a.Sun, b.Sun) && a.SunIlluminance == b.SunIlluminance &&
+				same(a.SunColor, b.SunColor);
+		}
+
 		constexpr VkFormat RadianceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 		constexpr VkFormat TableFormat = VK_FORMAT_R16G16_SFLOAT;
 		// The computed sky, the reflection map's sharpest level, the diffuse map and the table.
@@ -248,7 +257,7 @@ namespace Raven
 		auto image = CreateImage(photo.Width, photo.Height, LevelsFor(photo.Width, photo.Height), RadianceFormat, usage,
 			"sky photograph");
 		const auto bytes = std::as_bytes(std::span(photo.Pixels));
-		auto staging = std::make_shared<VulkanBuffer>(m_DeviceOwner, m_PhysicalDevice, bytes.size(),
+		auto staging = std::make_shared<VulkanBuffer>(m_DeviceOwner, bytes.size(),
 			VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VulkanBuffer::Mapping::Persistent);
 		std::memcpy(staging->GetMapped(), bytes.data(), bytes.size());
 		Transition(commands, *image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
@@ -289,12 +298,7 @@ namespace Raven
 			m_TableBuilt = true;
 		}
 
-		Key key;
-		key.Photo = inputs.Photo.get();
-		key.Values = { inputs.PhotoScale, inputs.RotationCos, inputs.RotationSin, inputs.Sun.X, inputs.Sun.Y, inputs.Sun.Z,
-			inputs.SunIlluminance, inputs.SunColor.X, inputs.SunColor.Y, inputs.SunColor.Z };
-		key.Pipelines = m_PipelineGeneration;
-		if (slot.Ready && slot.Built == key)
+		if (slot.Ready && slot.BuiltPipelines == m_PipelineGeneration && SameInputs(slot.Built, inputs))
 			return;
 
 		EnvironmentConstants constants{};
@@ -340,9 +344,9 @@ namespace Raven
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR, 0, SpecularLevels);
 		Transition(commands, *slot.Diffuse, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR, 0, 1);
-		slot.Built = key;
+		slot.Built = inputs;
+		slot.BuiltPipelines = m_PipelineGeneration;
 		slot.Ready = true;
-		slot.UsesPhoto = inputs.Photo != nullptr;
 	}
 
 	VulkanEnvironment::Maps VulkanEnvironment::GetMaps(std::size_t slotIndex) const noexcept
@@ -354,8 +358,9 @@ namespace Raven
 		maps.Specular = slot.Specular->Element;
 		maps.Diffuse = slot.Diffuse->Element;
 		maps.Table = m_Table->Element;
-		maps.Sky = slot.UsesPhoto ? m_Photo->Element : slot.Atmosphere->Element;
-		maps.SkyScale = slot.UsesPhoto ? slot.Built.Values[0] : 1.0f;
+		const bool photo = slot.Built.Photo != nullptr;
+		maps.Sky = photo ? m_Photo->Element : slot.Atmosphere->Element;
+		maps.SkyScale = photo ? slot.Built.PhotoScale : 1.0f;
 		return maps;
 	}
 }

@@ -75,6 +75,10 @@ namespace Raven
 			{ ShaderProgram::LightClusters, "LightClusters.comp.hlsl", "cs_6_0", "CSMain", Group::Measurement },
 			{ ShaderProgram::AmbientTrace, "AmbientTrace.comp.hlsl", "cs_6_0", "CSMain", Group::AmbientOcclusion },
 			{ ShaderProgram::AmbientBlur, "AmbientBlur.comp.hlsl", "cs_6_0", "CSMain", Group::AmbientOcclusion },
+			{ ShaderProgram::BloomDown, "BloomDown.comp.hlsl", "cs_6_0", "CSMain", Group::Bloom },
+			{ ShaderProgram::BloomUp, "BloomUp.comp.hlsl", "cs_6_0", "CSMain", Group::Bloom },
+			{ ShaderProgram::OutlineFragment, "Outline.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
+			{ ShaderProgram::OutlineRows, "OutlineRows.comp.hlsl", "cs_6_0", "CSMain", Group::Outline },
 		} };
 
 		consteval bool ProgramsInOrder()

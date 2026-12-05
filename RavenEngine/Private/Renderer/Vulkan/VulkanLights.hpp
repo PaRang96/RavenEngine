@@ -3,6 +3,7 @@
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
 #include "Renderer/ShadowCascades.hpp"
+#include "Renderer/Visibility.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
@@ -17,7 +18,6 @@
 
 namespace Raven
 {
-	struct VulkanPhysicalDevice;
 
 	// The first GPU-scene view of the shadowed local lights, after the camera and the sun's cascades; as a pushed
 	// view, the first tile's (RAVEN_FIRST_LOCAL_SHADOW_VIEW in Raven/Frame.hlsli).
@@ -30,6 +30,9 @@ namespace Raven
 	// reaches it, so each pixel shades only its own cell's lights (clustered forward shading: Olsson 2012; Doom 2016,
 	// Godot 4). The light, range and index buffers are the frame set's bindings 1 to 3.
 	//
+	// Decals (V8): the boxes touching the view, at most MaxDecals and the nearest first, go to the slot's mapped decal
+	// buffer (binding 5) in their sort order, and the same pass lists each cluster's decals after its lights.
+	//
 	// Shadows (V6b): the nearest MaxShadowedLights of the listed lights that cast shadows get tiles of the local
 	// shadow atlas, six cube faces for a point or sphere light and one view for a spot or rect, whose world-to-clip
 	// matrices are the frame set's binding 4. A light's record names its first tile.
@@ -37,6 +40,8 @@ namespace Raven
 	{
 	public:
 		static constexpr std::size_t FrameSlots = FramesInFlight;
+		// The frame set's bindings from 1: lights, cluster ranges, indices, shadow matrices and decals.
+		static constexpr std::uint32_t BufferCount = 5;
 
 		// A light whose shadow the frame draws: its tiles, and the planes, (x, y, z, w) with casters where
 		// dot + w >= 0, of the space its casters can occupy.
@@ -48,7 +53,7 @@ namespace Raven
 			std::uint32_t PlaneCount = 0;
 		};
 
-		VulkanLights(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice, VulkanFrameTimeline& timeline,
+		VulkanLights(const VulkanDevice& device, VulkanFrameTimeline& timeline,
 			VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> words);
 		~VulkanLights();
 
@@ -56,22 +61,24 @@ namespace Raven
 		// Frames in flight keep the previous pipeline (R3).
 		void ReplacePipeline(std::span<const std::uint32_t> words);
 
-		// The frame set's bindings 1 to 4 for a slot.
-		std::array<VkDescriptorBufferInfo, 4> GetBuffers(std::size_t slot) const;
-		// The listed lights and the view depths, in metres, between which they reach.
+		// The frame set's bindings 1 to BufferCount for a slot.
+		std::array<VkDescriptorBufferInfo, BufferCount> GetBuffers(std::size_t slot) const;
+		// The listed lights and decals and the view depths, in metres, between which they reach.
 		struct Listed
 		{
 			std::uint32_t Count = 0;
+			std::uint32_t DecalCount = 0;
 			float NearDepth = 0.0f;
 			float FarDepth = 0.0f;
 		};
-		// Writes the lights that reach the camera's frustum into the slot's buffer, and the shadow tiles of the nearest
-		// that cast shadows. The slot's previous frame has completed.
-		Listed Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& view, const Mat4& viewProjection,
-			Vec3 cameraPosition);
+		// Writes the lights and decals that reach the camera's frustum into the slot's buffers, and the shadow tiles of
+		// the nearest lights that cast shadows. The slot's previous frame has completed.
+		Listed Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals, const Mat4& view,
+			const Mat4& viewProjection, Vec3 cameraPosition);
 		// The lights whose shadows the slot's frame draws, after its Upload.
 		std::span<const ShadowLight> GetShadows(std::size_t slot) const;
-		// Outside rendering, before the scene pass: lists each cluster's lights. frameSet is the slot's frame set.
+		// Outside rendering, before the scene pass: lists each cluster's lights and decals. frameSet is the slot's frame
+		// set.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet frameSet) const;
 
 		VulkanLights(const VulkanLights&) = delete;
@@ -80,6 +87,8 @@ namespace Raven
 	private:
 		struct Pipeline;
 		std::shared_ptr<const Pipeline> CreatePipeline(std::span<const std::uint32_t> words) const;
+		std::uint32_t UploadDecals(std::size_t slot, std::span<const Decal> decals, const ViewFrustum& frustum, const Mat4& view,
+			Vec3 cameraPosition, Listed& listed);
 		void Destroy() noexcept;
 
 		const VulkanDevice& m_DeviceOwner;
@@ -88,7 +97,9 @@ namespace Raven
 		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
 		std::shared_ptr<const Pipeline> m_Pipeline;
 		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Lights;
-		// Per cluster its first index and count; one more element's first word counts the indices written.
+		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Decals;
+		// Per cluster its first light index and count and its first decal index and count; one more element's first
+		// word counts the indices written.
 		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Ranges;
 		std::array<std::unique_ptr<VulkanBuffer>, FrameSlots> m_Indices;
 		// Each shadow tile's world-to-clip matrix.
@@ -97,5 +108,9 @@ namespace Raven
 		std::array<std::uint32_t, FrameSlots> m_ShadowCounts{};
 		std::vector<std::pair<float, std::uint32_t>> m_Order;
 		std::vector<std::pair<float, std::uint32_t>> m_Casters;
+		// The decals in view: their squared distance from the camera and their index.
+		std::vector<std::pair<float, std::uint32_t>> m_DecalOrder;
+		// Each decal's bounding sphere, center and radius.
+		std::vector<Vec4> m_DecalBounds;
 	};
 }

@@ -10,7 +10,7 @@
 #include "Renderer/Vulkan/VulkanColorPipeline.hpp"
 #include "Renderer/Vulkan/VulkanDebugLinePipeline.hpp"
 #include "Renderer/Vulkan/VulkanOverlayPipeline.hpp"
-#include "Renderer/Vulkan/VulkanToneMapPipeline.hpp"
+#include "Renderer/Vulkan/VulkanFullscreenPipeline.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
@@ -19,7 +19,9 @@
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
 #include "Renderer/Vulkan/VulkanAmbientOcclusion.hpp"
+#include "Renderer/Vulkan/VulkanBloom.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
+#include "Renderer/Vulkan/VulkanOutlines.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
 
 #include <array>
@@ -50,6 +52,12 @@ namespace Raven
 		// Ambient occlusion's images (docs/VisualQualityDesign.md, V7): visibility and view depth. rgba16f is the
 		// smallest float format every device can write as a storage image without an extra feature.
 		static constexpr VkFormat AmbientFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+		// Bloom's levels (V8): HDR light, read back while the chain is built.
+		static constexpr VkFormat BloomFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+		// The outline image and its spreading step (V8): the outline's sRGB color, and its width or distance in A.
+		static constexpr VkFormat OutlineFormat = VK_FORMAT_R8G8B8A8_UNORM;
+		// The outline view's culling list, after every shadow view's (V8).
+		static constexpr std::uint32_t OutlineCullView = FirstLocalShadowView + MaxShadowedLights;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
 
@@ -86,6 +94,26 @@ namespace Raven
 		};
 
 		// Sky.frag.hlsl's push constants (docs/VisualQualityDesign.md, V4).
+		// ToneMap.frag.hlsl's push constants (docs/VisualQualityDesign.md, T4 and V5): the HDR image's bindless element,
+		// whether the target needs the shader to encode sRGB itself, and the camera's look.
+		struct ToneMapConstants
+		{
+			std::uint32_t Input = 0;
+			std::uint32_t EncodeSrgb = 0;
+			// RAVEN_TONE_MAPPER_* (Raven/Limits.hlsli).
+			std::uint32_t Curve = 0;
+			// The grading table's bindless element, 0 for none.
+			std::uint32_t Table = 0;
+			// RGB: white-balance gains; W: contrast.
+			Vec4 Balance{ 1.0f, 1.0f, 1.0f, 1.0f };
+			float Saturation = 1.0f;
+			// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
+			std::uint32_t Bloom = 0;
+			float BloomStrength = 0.0f;
+			// The outline's spreading step (V8), 0 for no outlines.
+			std::uint32_t Outline = 0;
+		};
+
 		struct SkyConstants
 		{
 			Mat4 ClipToDirection;
@@ -123,6 +151,8 @@ namespace Raven
 			// The shadow pass's position-only vertex program and cut-out program (docs/VisualQualityDesign.md, T8).
 			std::span<const std::uint32_t> ShadowVertex;
 			std::span<const std::uint32_t> Shadow;
+			// The outline pass's program (V8), on the lit vertex program.
+			std::span<const std::uint32_t> Outline;
 		};
 
 		// Every view's pipeline, published and retired together (docs/HotReloadDesign.md, H3).
@@ -141,6 +171,8 @@ namespace Raven
 			// The camera's depth prepass of opaque meshes, on the lit vertex program; Shaded then draws prepassed.
 			// Cut-out meshes skip the prepass and draw ShadedCutout as before, so no alpha test has to match.
 			std::shared_ptr<const VulkanColorPipeline> Depth;
+			// Outlined meshes into the outline image (V8); cut-out materials discard in its program.
+			std::shared_ptr<const VulkanColorPipeline> Outline;
 		};
 
 		// Creates lit pipelines for given attachment formats; usable on a worker thread.
@@ -155,6 +187,9 @@ namespace Raven
 			// prepass pipeline.
 			std::shared_ptr<const VulkanColorPipeline> CreateMaterialShadow(std::span<const std::uint32_t> vertex) const;
 			std::shared_ptr<const VulkanColorPipeline> CreateMaterialDepth(std::span<const std::uint32_t> vertex) const;
+			// Its outline pipeline (V8), with the engine's outline program.
+			std::shared_ptr<const VulkanColorPipeline> CreateMaterialOutline(std::span<const std::uint32_t> vertex,
+				std::span<const std::uint32_t> outline) const;
 			// A sprite pipeline (B0 contract 4): Fill for opaque sprites, Fill with cutout, or Blend.
 			std::shared_ptr<const VulkanColorPipeline> CreateSprite(std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode, bool cutout) const;
@@ -166,6 +201,9 @@ namespace Raven
 			LitPipelineFactory(const VulkanDevice& device, VkFormat colorFormat, VkFormat depthFormat,
 				VkDescriptorSetLayout textureLayout, VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout,
 				bool lines, bool depthClamp);
+			// The description every pipeline of this factory shares, for mode.
+			VulkanColorPipeline::Desc Describe(VulkanColorPipeline::Mode mode, std::span<const std::uint32_t> vertex,
+				std::span<const std::uint32_t> fragment, std::span<const ShaderStageVariable> inputs) const;
 			const VulkanDevice& m_Device;
 			VkFormat m_ColorFormat;
 			VkFormat m_DepthFormat;
@@ -185,17 +223,29 @@ namespace Raven
 			std::shared_ptr<const VulkanColorPipeline> Blend;
 		};
 
-		// Pipelines depend only on attachment formats, so a recreated renderer can keep them.
-		struct Pipelines
+		// Every pipeline the renderer draws with except material shaders', held and replaced whole.
+		struct PipelineSet
 		{
 			std::shared_ptr<const LitPipelines> Lit;
 			std::shared_ptr<const SpritePipelines> Sprites;
 			std::shared_ptr<const VulkanDebugLinePipeline> DebugLines;
 			std::shared_ptr<const VulkanOverlayPipeline> Overlay;
-			std::shared_ptr<const VulkanToneMapPipeline> ToneMap;
+			std::shared_ptr<const VulkanFullscreenPipeline> ToneMap;
 			std::shared_ptr<const VulkanFullscreenPipeline> Temporal;
 			std::shared_ptr<const SmaaPipelines> Smaa;
 			std::shared_ptr<const VulkanFullscreenPipeline> Sky;
+
+			bool IsComplete() const noexcept
+			{
+				return Lit && Sprites && DebugLines && Overlay && ToneMap && Temporal && Smaa && Sky;
+			}
+		};
+
+		// Pipelines depend only on attachment formats and the anti-aliasing mode, so a recreated renderer with the
+		// same ones keeps them.
+		struct Pipelines
+		{
+			PipelineSet Set;
 			AntiAliasing Smoothing = AntiAliasing::Temporal;
 			VkFormat OutputFormat = VK_FORMAT_UNDEFINED;
 			VkFormat DepthFormat = VK_FORMAT_UNDEFINED;
@@ -228,7 +278,7 @@ namespace Raven
 			const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
-			const Shaders& shaders,
+			VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -243,15 +293,17 @@ namespace Raven
 		void ReplaceSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
 			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend);
-		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters and
-		// depth prepass pipelines likewise, null for materials without a vertex offset, which use the lit ones.
+		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters, depth
+		// prepass and outline pipelines likewise, null for materials without a vertex offset, which use the lit ones.
 		void SetMaterialPipelines(std::vector<std::shared_ptr<const VulkanColorPipeline>> pipelines,
 			std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows,
-			std::vector<std::shared_ptr<const VulkanColorPipeline>> depths) noexcept
+			std::vector<std::shared_ptr<const VulkanColorPipeline>> depths,
+			std::vector<std::shared_ptr<const VulkanColorPipeline>> outlines) noexcept
 		{
 			m_MaterialPipelines = std::move(pipelines);
 			m_MaterialShadows = std::move(shadows);
 			m_MaterialDepths = std::move(depths);
+			m_MaterialOutlines = std::move(outlines);
 		}
 		// The render graph's passes in order, for timing reports.
 		std::span<const std::string> GetPassNames() const noexcept { return m_Graph->GetPassNames(); }
@@ -313,9 +365,16 @@ namespace Raven
 		void AddPreparePasses();
 		void AddShadowPasses();
 		void AddScenePasses();
+		void AddOutlinePasses();
 		void AddOutputPasses();
 		void RecordAmbientTrace(const VulkanRenderGraph::PassContext& context) const;
 		void RecordAmbientBlur(const VulkanRenderGraph::PassContext& context) const;
+		// Bloom's chain from input, the HDR image the output pass tone-maps (V8).
+		void AddBloomPass(VulkanRenderGraph::ImageId input);
+		bool UsesBloom() const noexcept;
+		// Outlines (V8): drawn only while the world has outlined objects.
+		bool UsesOutlines() const noexcept;
+		void RecordOutlines(const VulkanRenderGraph::PassContext& context) const;
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
@@ -332,6 +391,12 @@ namespace Raven
 			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
 				view == RenderView::AmbientOcclusion;
 		}
+		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
+		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
+		// The key's material-shader entry of table, or fallback where that material has none.
+		static const VulkanColorPipeline* MaterialEntry(const std::vector<std::shared_ptr<const VulkanColorPipeline>>& table,
+			const DrawPipelineKey& key, const VulkanColorPipeline* fallback) noexcept;
+		const VulkanColorPipeline* CasterFor(const DrawPipelineKey& key) const;
 		void RecordSky(const VulkanRenderGraph::PassContext& context) const;
 		void RecordScene(const VulkanRenderGraph::PassContext& context) const;
 		void RecordTemporal(const VulkanRenderGraph::PassContext& context) const;
@@ -354,10 +419,11 @@ namespace Raven
 		VkDevice m_Device = VK_NULL_HANDLE;
 		VkFormat m_OutputFormat = VK_FORMAT_UNDEFINED;
 		VkFormat m_DepthFormat = VK_FORMAT_UNDEFINED;
-		std::shared_ptr<const LitPipelines> m_LitPipelines;
+		PipelineSet m_Pipelines;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialPipelines;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialShadows;
 		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialDepths;
+		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialOutlines;
 		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
 		// Owned by the context; outlive the renderer.
 		VulkanGpuScene& m_Scene;
@@ -366,17 +432,12 @@ namespace Raven
 		VulkanExposure& m_Exposure;
 		VulkanLights& m_Lights;
 		VulkanAmbientOcclusion& m_Ambient;
-		// The local lights each slot's frame lists.
+		VulkanBloom& m_Bloom;
+		VulkanOutlines& m_Outlines;
+		// The local lights and decals each slot's frame lists (V6, V8); none skips the cluster pass.
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;
-		std::shared_ptr<const VulkanFullscreenPipeline> m_Sky;
 		std::optional<VulkanDepthRange::Range> m_DrawnDepth;
-		std::shared_ptr<const SpritePipelines> m_SpritePipelines;
-		std::shared_ptr<const VulkanDebugLinePipeline> m_DebugLines;
-		std::shared_ptr<const VulkanOverlayPipeline> m_Overlay;
-		std::shared_ptr<const VulkanToneMapPipeline> m_ToneMap;
-		std::shared_ptr<const VulkanFullscreenPipeline> m_Temporal;
-		std::shared_ptr<const SmaaPipelines> m_Smaa;
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
@@ -400,6 +461,13 @@ namespace Raven
 		// Ambient occlusion, traced and blurred (V7).
 		VulkanRenderGraph::ImageId m_AmbientTraced = 0;
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
+		// Bloom's levels, from half the output's size down (V8).
+		std::array<VulkanRenderGraph::ImageId, VulkanBloom::Levels> m_BloomLevels{};
+		// Outlines (V8): the outlined meshes' colors and widths with their own depth, and each pixel's nearest outlined
+		// pixel in its row.
+		VulkanRenderGraph::ImageId m_Outline = 0;
+		VulkanRenderGraph::ImageId m_OutlineDepth = 0;
+		VulkanRenderGraph::ImageId m_OutlineRows = 0;
 		// Counts recorded frames, so ambient occlusion's noise turns from frame to frame under temporal anti-aliasing.
 		mutable std::uint32_t m_AmbientFrame = 0;
 		std::uint32_t m_ShadowResolution = 0;

@@ -53,22 +53,30 @@ namespace Raven
 
 		// The camera's view; shadow views take the indices after it.
 		static constexpr std::uint32_t CameraView = 0;
+		// What a culling view draws (Cull.comp.hlsl, RAVEN_CULL_*).
+		enum class CullKind : std::uint32_t
+		{
+			// Meshes set to only cast a shadow are left out (V6b).
+			Camera = RAVEN_CULL_CAMERA,
+			// Casters: meshes set to cast no shadow are left out, and only it draws meshes that only cast one.
+			Shadow = RAVEN_CULL_SHADOW,
+			// The outlined meshes the camera draws (docs/VisualQualityDesign.md, V8).
+			Outline = RAVEN_CULL_OUTLINE,
+		};
 		// Creates views up to count (never fewer than the camera's); their buffers follow the world.
 		void ReserveViews(std::uint32_t count);
 		std::uint32_t GetViewCount() const noexcept { return static_cast<std::uint32_t>(m_Views.size()); }
 
 		// One view to cull this frame: its planes, (x, y, z, w) with visible bounds where dot + w >= 0, were
 		// pushed into the slot's upload ring at PlaneOffset. A camera has its frustum's six; a shadow cascade its
-		// caster volume (docs/VisualQualityDesign.md, T8).
-		static constexpr std::uint32_t MaxCullPlanes = 16;
+		// caster volume (docs/VisualQualityDesign.md, T8). The cull shader reads any count; the renderer's upload
+		// reservation bounds them.
 		struct CullView
 		{
 			std::uint32_t View = CameraView;
 			VkDeviceSize PlaneOffset = 0;
 			std::uint32_t PlaneCount = 0;
-			// A shadow view draws casters: meshes set to cast no shadow are left out, and only it draws meshes
-			// that only cast one (V6b).
-			bool Shadow = false;
+			CullKind Kind = CullKind::Camera;
 		};
 
 		// What reloaded shaders must match (docs/HotReloadDesign.md, H2): the scene buffers as
@@ -114,6 +122,8 @@ namespace Raven
 		std::uint32_t GetBlendedCount() const noexcept { return static_cast<std::uint32_t>(m_BlendSlots.size()); }
 		VkDeviceSize GetPlannedBytes() const noexcept { return m_PlannedBytes; }
 		std::uint32_t GetObjectCount() const noexcept { return m_ObjectCount; }
+		// Whether the planned world has any outlined object (V8).
+		bool HasOutlines() const noexcept { return m_OutlineCount != 0; }
 
 		VulkanGpuScene(const VulkanGpuScene&) = delete;
 		VulkanGpuScene& operator=(const VulkanGpuScene&) = delete;
@@ -203,7 +213,7 @@ namespace Raven
 		// The object records as the previous frame drew them, for motion vectors (docs/VisualQualityDesign.md, V-C).
 		Storage m_Previous;
 		Storage m_Materials;
-		// The materials' values (B0 contract 1); filled with B4's material shaders.
+		// The material shaders' parameter values (B0 contract 1).
 		Storage m_Values;
 		Storage m_Meshes;
 		// The command templates; copied over each view's commands every frame, since Cull accumulates.
@@ -225,6 +235,7 @@ namespace Raven
 		std::vector<std::uint32_t> m_DirtySlots;
 		std::vector<GpuObjectData> m_DirtyRecords;
 		std::uint32_t m_ObjectCount = 0;
+		std::uint32_t m_OutlineCount = 0;
 		std::uint32_t m_GroupSlots = 0;
 		std::uint32_t m_CommandCount = 0;
 		std::uint32_t m_SpriteCommands = 0;

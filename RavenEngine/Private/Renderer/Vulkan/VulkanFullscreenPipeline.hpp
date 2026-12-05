@@ -1,16 +1,18 @@
 #pragma once
 
-#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanGraphicsPipeline.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 
 namespace Raven
 {
-	// One full-screen triangle that reads render-graph images through the bindless array (set 0) and writes
-	// one color attachment, with its inputs in fragment push constants: the tone map (docs/VisualQualityDesign.md,
-	// T4) and temporal anti-aliasing (V-C).
+	// One full-screen triangle that reads images through the bindless array (set 0) and writes one color attachment,
+	// with its inputs in fragment push constants. Its users: the tone map (docs/VisualQualityDesign.md, T4), temporal
+	// anti-aliasing and the three SMAA passes (V-C), the sky (V4), the environment's atmosphere, prefilter,
+	// irradiance and lookup-table passes (T9).
 	class VulkanFullscreenPipeline
 	{
 	public:
@@ -27,23 +29,23 @@ namespace Raven
 		VulkanFullscreenPipeline(const VulkanDevice& device, VkFormat outputFormat, VkDescriptorSetLayout bindlessLayout,
 			std::span<const std::uint32_t> vertexWords, std::span<const std::uint32_t> fragmentWords,
 			std::uint32_t constantBytes, const char* name, const SceneTargets& scene = {});
-		~VulkanFullscreenPipeline();
 
 		// constants holds exactly the pipeline's constant bytes; frame is the frame set exactly when the pipeline
 		// was made with a frame layout.
 		void Record(VkCommandBuffer commands, VkDescriptorSet bindless, std::span<const std::byte> constants,
 			VkDescriptorSet frame = VK_NULL_HANDLE) const;
-
-		VulkanFullscreenPipeline(const VulkanFullscreenPipeline&) = delete;
-		VulkanFullscreenPipeline& operator=(const VulkanFullscreenPipeline&) = delete;
+		// The same for one constants struct, the fragment program's push-constant block.
+		template<typename Constants>
+			requires (!std::is_same_v<Constants, std::span<const std::byte>> && std::is_trivially_copyable_v<Constants>)
+		void Record(VkCommandBuffer commands, VkDescriptorSet bindless, const Constants& constants,
+			VkDescriptorSet frame = VK_NULL_HANDLE) const
+		{
+			Record(commands, bindless, std::as_bytes(std::span(&constants, 1)), frame);
+		}
 
 	private:
-		void Destroy() noexcept;
-
-		VkDevice m_Device = VK_NULL_HANDLE;
 		std::uint32_t m_ConstantBytes = 0;
 		bool m_ReadsFrame = false;
-		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
-		VkPipeline m_Pipeline = VK_NULL_HANDLE;
+		VulkanPipelineHandles m_Handles;
 	};
 }

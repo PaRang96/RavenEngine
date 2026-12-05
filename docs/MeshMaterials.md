@@ -145,6 +145,24 @@ Since M8's V7 ([VisualQualityDesign.md](VisualQualityDesign.md#v7--ambient-occlu
 - **What fog covers:** lit and unlit meshes and the sky. Sprites are not fogged, since world sprites often mark what the player must see (selection rings, health bars). The sun lights the fog without shadows, so fog inside a closed room still glows from the sun; give interiors no fog or a low one.
 - **Shader authors:** `Raven/Material.hlsli`'s header lists the stable functions; `RavenShade` now includes ambient occlusion and fog. The shadow and local-light code moved to internal headers it includes (`Shadows.hlsli`, `LocalLights.hlsli`).
 
+## Outlines, decals and the screen mask (2026-12-05)
+
+Since M8's V8 ([VisualQualityDesign.md](VisualQualityDesign.md#v8--outlines-decals-and-the-screen-mask-2026-12-05)):
+
+- **Outlines:** an `OutlineComponent` on an entity with a `StaticMeshComponent` draws a line of constant width on the screen around it, for selection, hover and interaction highlights:
+  - `Color`: the line's color on the screen, after tone mapping (sRGB, 0 to 1), so it looks the same in daylight and at night.
+  - `WidthPixels`: 1 to 8 pixels of the output.
+  - `Visibility`: Visible outlines the parts the camera sees; Always outlines the whole object through whatever stands in front of it (a unit behind a building).
+  - Outlined objects that touch on the screen share one outline, so a selected group reads as one shape. Sprites are not outlined.
+- **Decals:** a `DecalComponent` projects a picture onto the lit surfaces inside its entity's box: one metre on each side around the entity, sized, turned and placed by its transform. A scale of (2, 2, 0.5) covers 2 x 2 m of ground and reaches 0.25 m above and below the entity; the picture faces down the box's -Z axis, its width along +X and its top toward +Y.
+  - `Texture`: the picture; its alpha is the coverage. None projects the color evenly over the whole box.
+  - `Color`: a linear RGB tint, 0 to 1, multiplied with the picture; A is the opacity, 0 to 1.
+  - `EmissiveLuminance`: light the picture gives off where it covers, in cd/m² at full color, 0 up to 1,000,000,000: a softly glowing rune indoors about 2 to 10, a marker that reads in daylight a few thousand.
+  - `SortOrder`: where decals overlap, a higher order is drawn over a lower one.
+  - Decals change the color of what they cover and add light; they do not change its shape or shininess, and they turn metal under them into paint. They cover every lit surface in the box, including whatever stands in it, fading where a surface turns away from the box's Z axis (walls, the sides of a unit) and near the box's top and bottom, so keep boxes thin. Unlit surfaces, sprites and the sky take no decals. Each part of the screen shows up to 32 decals and a frame up to 1,024, the nearest first; past that, the topmost in sort order are left out there.
+  - A decal with a value outside its range, or a box scaled to zero along an axis, is left out with one log line; one whose picture is still loading appears once it has loaded. `scripts/MakeDecalTexture.py` writes the sample selection circle Overlook and Hall use.
+- **Screen mask (fog of war):** a game calls `GameServices::SetScreenMask` with a grid of values over a rectangle of the ground: 255 shows a place as it is, 0 hides it, values between blend (explored ground no unit sees now, for example). Hidden places are darkened to `HiddenBrightness` and grayed to `HiddenSaturation`. Lit and unlit meshes are masked by their position on the ground, after fog; the sky, sprites and the UI are not. Places outside the rectangle take the value at its nearest edge. The mask lasts until `ClearScreenMask` or a scene change. The Samples game's `FogOfWar` system is the example: Overlook's near base and selected units see their ground, and the rest of the field is explored ground.
+
 ## The camera's look (2026-11-30)
 
 Since M8's V5 ([VisualQualityDesign.md](VisualQualityDesign.md#v5--exposure-tone-mapping-and-color-2026-11-30)), the camera turns light into display colors like a real one. `CameraComponent` settings:
@@ -152,4 +170,5 @@ Since M8's V5 ([VisualQualityDesign.md](VisualQualityDesign.md#v5--exposure-tone
 - **Exposure:** `ExposureMode` Manual uses `ExposureEv100`. Automatic adapts to the scene like an eye, within `AutoExposureMinEv100` to `AutoExposureMaxEv100`, taking about `AdaptationSeconds` to get most of the way; `ExposureCompensation` brightens (positive) or darkens it, in EV.
 - **Tone curve:** `ToneMapper` AgX (default) rolls bright colors off softly toward white and keeps their hue; Neutral keeps colors below the highlights exactly as authored; ACES has the film look, with more contrast and saturation.
 - **Color:** `Contrast` and `Saturation` (1 leaves the image as lit); `WhiteBalance` in kelvin, the light color that appears white, as on a camera (lower cools the image, higher warms it).
+- **Bloom:** `BloomStrength`, 0 to 1 (default 0.04; 0 turns it off), is the share of light the lens spreads into a soft glow around bright lights and highlights.
 - **Grading:** `GradingTable` names a texture of N slices of N x N (N^2 wide, N high) holding what each display color becomes; give its sidecar `color-space linear`. `scripts/MakeGradingTable.py` writes an identity table to edit in an image editor's color tools, or the sample warm evening grade Overlook uses.

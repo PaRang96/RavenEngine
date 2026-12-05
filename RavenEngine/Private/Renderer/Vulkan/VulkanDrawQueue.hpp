@@ -38,6 +38,8 @@ namespace Raven
 		SceneLook Look;
 		// The scene's local lights, borrowed for the frame (V6).
 		std::span<const LocalLight> LocalLights;
+		// The scene's decals, borrowed for the frame (V8).
+		std::span<const Decal> Decals;
 		// Developer lines, borrowed for the frame (FD-32 collider view).
 		std::span<const DebugLineVertex> DebugLines;
 		// Screen-space 2D quads drawn last (docs/UIDesign.md, section 4), borrowed for the frame.
@@ -68,7 +70,8 @@ namespace Raven
 	};
 
 	// The frame uniform: camera, lighting, the sun's shadow cascades, the camera's motion and the renderer's
-	// clock. The renderer fills in the shadow atlas's element and the debug view.
+	// clock. The renderer's Upload completes the per-slot fields (bindless elements, the debug view, the fitted
+	// cluster slices).
 	void BuildVulkanDrawQueue(VulkanDrawQueue& queue, const Mat4& view, const Mat4& projection,
 		const SceneLighting& lighting = {}, const ShadowSettings& shadows = {}, bool depthClamp = false,
 		std::optional<ShadowFit> fit = std::nullopt, const VulkanTemporalView& temporal = {}, float seconds = 0.0f,

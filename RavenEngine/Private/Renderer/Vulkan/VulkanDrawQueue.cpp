@@ -85,9 +85,16 @@ namespace Raven
 		const auto& fog = lighting.Fog;
 		frame.Fog = { fog.Extinction, fog.HeightFalloff, fog.BaseHeight, fog.SunScattering };
 		frame.FogColor = { fog.Albedo.X, fog.Albedo.Y, fog.Albedo.Z, 0.0f };
+		// The outline pass's depth test turns depths into metres (V8); the renderer's Upload adds the scene depth's element.
+		frame.Outline = { 0.0f, 0.0f, projection(2, 2), projection(2, 3) };
+		// The game's screen mask (V8).
+		const auto& mask = lighting.Mask;
+		frame.Mask = { std::bit_cast<float>(mask.Texture), mask.HiddenBrightness, mask.HiddenSaturation, 0.0f };
+		frame.MaskArea = { mask.MinX, mask.MinY, mask.InverseSizeX, mask.InverseSizeY };
 		queue.LocalLights = lighting.LocalLights;
-		// The local lights' grid (V6): depth slices spread geometrically from the camera's near plane to its far one,
-		// tiles of a sixteenth of the width and a ninth of the height.
+		queue.Decals = lighting.Decals;
+		// The local lights' grid (V6): tiles of a sixteenth of the width and a ninth of the height. The renderer's Upload
+		// fits the depth slices (Clusters x and y) to the listed lights' depths.
 		{
 			const bool perspective = projection(3, 2) != 0.0f;
 			float nearPlane = 0.1f;
@@ -104,10 +111,9 @@ namespace Raven
 			}
 			nearPlane = std::max(nearPlane, 0.01f);
 			farPlane = std::max(farPlane, nearPlane * 2.0f);
-			const float scale = static_cast<float>(ClusterSlices) / std::log2(farPlane / nearPlane);
 			const auto width = std::max(temporal.Width, 1u);
 			const auto height = std::max(temporal.Height, 1u);
-			frame.Clusters = { scale, -std::log2(nearPlane) * scale,
+			frame.Clusters = { 0.0f, 0.0f,
 				static_cast<float>((width + ClusterTilesX - 1) / ClusterTilesX),
 				static_cast<float>((height + ClusterTilesY - 1) / ClusterTilesY) };
 			frame.ClusterProjection = { projection(0, 0), projection(1, 1), nearPlane, farPlane };

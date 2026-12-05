@@ -25,5 +25,7 @@ float3 RavenOffset(RavenOffsetInput input)
 float4 PSMain(RavenFragmentInput input) : SV_Target0
 {
 	const WaveMaterial parameters = RavenGetParameters(input);
-	return float4(RavenApplyLighting(input, input.Color * parameters.Tint.rgb), 1.0);
+	RavenSurface surface = RavenGetSurface(input);
+	surface.BaseColor *= parameters.Tint.rgb;
+	return float4(RavenShade(input, surface), 1.0);
 }

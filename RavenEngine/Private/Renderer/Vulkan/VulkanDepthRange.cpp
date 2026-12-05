@@ -7,9 +7,8 @@ namespace Raven
 {
 	// The reduction's tile per group (DepthRange.comp.hlsl): 16 x 16 threads, each reading 2 x 2 texels. The words
 	// start as the smallest depth seen (all bits set) and the largest (zero).
-	VulkanDepthRange::VulkanDepthRange(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words)
-		: m_Pass(device, physicalDevice, timeline, bindlessLayout, words,
+	VulkanDepthRange::VulkanDepthRange(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words)
+		: m_Pass(device, timeline, bindlessLayout, words,
 			{ "depth range", { 0xFFFFFFFFu, 0u }, static_cast<std::uint32_t>(sizeof(Constants)), 32 })
 	{
 	}

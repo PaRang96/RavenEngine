@@ -30,7 +30,7 @@ namespace Raven
 			float InverseExposure = 1.0f;
 		};
 
-		VulkanExposure(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice, VulkanFrameTimeline& timeline,
+		VulkanExposure(const VulkanDevice& device, VulkanFrameTimeline& timeline,
 			VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words);
 
 		static ShaderInterface GetInterface();

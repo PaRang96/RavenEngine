@@ -3,7 +3,6 @@
 
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Vulkan/VulkanUploadBatch.hpp"
-#include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,18 +52,17 @@ namespace Raven
 		}
 
 		std::shared_ptr<const VulkanBuffer> CreatePoolBuffer(const VulkanDevice& device,
-			const VulkanPhysicalDevice& physicalDevice, const VulkanMeshPool::Pool& pool, std::uint32_t capacity)
+			const VulkanMeshPool::Pool& pool, std::uint32_t capacity)
 		{
-			return std::make_shared<const VulkanBuffer>(device, physicalDevice, pool.ElementSize * capacity,
+			return std::make_shared<const VulkanBuffer>(device, pool.ElementSize * capacity,
 				pool.Usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 				VulkanBuffer::Mapping::DeviceLocal);
 		}
 
-		VulkanMeshPool::Pool CreatePool(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VkDeviceSize elementSize, VkBufferUsageFlags usage, std::uint32_t maxElements, std::uint32_t capacity)
+		VulkanMeshPool::Pool CreatePool(const VulkanDevice& device, VkDeviceSize elementSize, VkBufferUsageFlags usage, std::uint32_t maxElements, std::uint32_t capacity)
 		{
 			VulkanMeshPool::Pool pool{ elementSize, usage, maxElements };
-			pool.Buffer = CreatePoolBuffer(device, physicalDevice, pool, capacity);
+			pool.Buffer = CreatePoolBuffer(device, pool, capacity);
 			pool.Capacity = capacity;
 			pool.Free.push_back({ 0, capacity });
 			return pool;
@@ -115,8 +113,7 @@ namespace Raven
 
 		// Allocates first fit, growing the pool when no range fits. A grown pool keeps the old buffer
 		// in outgrown so the caller can copy its contents and retire it.
-		std::uint32_t Allocate(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanMeshPool::Pool& pool, std::uint32_t count,
+		std::uint32_t Allocate(const VulkanDevice& device, VulkanMeshPool::Pool& pool, std::uint32_t count,
 			std::shared_ptr<const VulkanBuffer>& outgrown, std::uint32_t& outgrownCapacity)
 		{
 			if (const auto first = TakeFirstFit(pool, count))
@@ -126,7 +123,7 @@ namespace Raven
 				throw DataError("Mesh pool cannot grow to fit the mesh");
 			const auto capacity = static_cast<std::uint32_t>(std::min<std::uint64_t>(pool.MaxElements,
 				std::max<std::uint64_t>(std::uint64_t{ pool.Capacity } * 2, std::uint64_t{ pool.Capacity } + count)));
-			auto buffer = CreatePoolBuffer(device, physicalDevice, pool, capacity);
+			auto buffer = CreatePoolBuffer(device, pool, capacity);
 			outgrown = std::exchange(pool.Buffer, std::move(buffer));
 			outgrownCapacity = pool.Capacity;
 			GiveBack(pool, { pool.Capacity, capacity - pool.Capacity });
@@ -139,13 +136,13 @@ namespace Raven
 
 	}
 
-	VulkanMeshPool::VulkanMeshPool(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice)
-		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice)
+	VulkanMeshPool::VulkanMeshPool(const VulkanDevice& device)
+		: m_DeviceOwner(device)
 	{
 		// vkCmdDrawIndexed takes a signed vertex offset.
-		m_Vertices = CreatePool(device, physicalDevice, sizeof(ColorVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		m_Vertices = CreatePool(device, sizeof(ColorVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 			static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()), InitialVertices);
-		m_Indices = CreatePool(device, physicalDevice, sizeof(std::uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		m_Indices = CreatePool(device, sizeof(std::uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
 			std::numeric_limits<std::uint32_t>::max(), InitialIndices);
 	}
 
@@ -155,8 +152,7 @@ namespace Raven
 		const auto vertexBytes = std::as_bytes(vertices);
 		const auto indexBytes = std::as_bytes(indices);
 		// Everything that can fail before submission runs before the pools change, or on copies.
-		auto staging = std::make_shared<const VulkanBuffer>(m_DeviceOwner, m_PhysicalDevice,
-			static_cast<VkDeviceSize>(vertexBytes.size() + indexBytes.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		auto staging = std::make_shared<const VulkanBuffer>(m_DeviceOwner, static_cast<VkDeviceSize>(vertexBytes.size() + indexBytes.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 			VulkanBuffer::Mapping::Persistent);
 		std::memcpy(staging->GetMapped(), vertexBytes.data(), vertexBytes.size());
 		std::memcpy(staging->GetMapped() + vertexBytes.size(), indexBytes.data(), indexBytes.size());
@@ -167,9 +163,9 @@ namespace Raven
 		std::uint32_t outgrownVertexCapacity = 0, outgrownIndexCapacity = 0;
 		const auto vertexCount = static_cast<std::uint32_t>(vertices.size());
 		const auto indexCount = static_cast<std::uint32_t>(indices.size());
-		const auto firstVertex = Allocate(m_DeviceOwner, m_PhysicalDevice, vertexPool, vertexCount,
+		const auto firstVertex = Allocate(m_DeviceOwner, vertexPool, vertexCount,
 			outgrownVertices, outgrownVertexCapacity);
-		const auto firstIndex = Allocate(m_DeviceOwner, m_PhysicalDevice, indexPool, indexCount,
+		const auto firstIndex = Allocate(m_DeviceOwner, indexPool, indexCount,
 			outgrownIndices, outgrownIndexCapacity);
 
 		// The keep list grows before anything is recorded, so recording cannot fail halfway.

@@ -7,6 +7,8 @@
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
+#include "Raven/Components/DecalComponent.hpp"
+#include "Raven/Components/OutlineComponent.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
@@ -56,6 +58,14 @@ namespace Samples
 		// A local light (docs/VisualQualityDesign.md, V6), placed and turned by transform.
 		void Light(const std::string& name, const Raven::ECS::TransformComponent& transform,
 			const Raven::ECS::LocalLightComponent& light);
+		// An outline (docs/VisualQualityDesign.md, V8) on an existing mesh entity.
+		void Outline(const std::string& name, const Raven::ECS::OutlineComponent& outline);
+		// A decal (docs/VisualQualityDesign.md, V8), its box placed, sized and turned by transform.
+		void Decal(const std::string& name, const Raven::ECS::TransformComponent& transform,
+			const Raven::ECS::DecalComponent& decal);
+		// The scene's fog of war (the sample's use of the screen mask, V8), and what an existing entity sees through it.
+		void FogOfWar(const std::string& name, const FogOfWarComponent& fog);
+		void Vision(const std::string& name, float radius);
 		void ControlledMesh(const std::string& name);
 		// Without authored goals, the beacon becomes a spinning goal of this radius.
 		void Beacon(const std::string& name, float radius);

@@ -35,9 +35,11 @@ namespace Raven
 		// Index into the per-mesh draw groups and their mesh table entries.
 		std::uint32_t Group = 0;
 		std::uint32_t Material = 0;
-		// Bit 0: hidden (a non-finite or non-affine transform); bits 2 and 3: no shadow, shadow only.
+		// RAVEN_OBJECT_* bits (Shaders/Raven/Limits.hlsli): hidden, non-finite, no shadow, shadow only.
 		std::uint32_t Flags = 0;
-		std::uint32_t Padding = 0;
+		// The object's outline (docs/VisualQualityDesign.md, V8), 0 for none: the display color's sRGB bytes in bits
+		// 0-23, and RAVEN_OUTLINE_* fields in bits 24-31 (Shaders/Raven/Limits.hlsli).
+		std::uint32_t Outline = 0;
 	};
 
 	static_assert(std::is_trivially_copyable_v<GpuObjectData>);
@@ -51,11 +53,11 @@ namespace Raven
 		Vec4 BaseColor;
 		// Elements of the bindless texture array (G4); slot 0 is the base color, element 0 is white.
 		std::array<std::uint32_t, 4> Textures{};
-		// The sampler of each texture slot: the single clamp sampler until B3's sampler set.
+		// The sampler of each texture slot (docs/RenderingContentDesign.md, B3).
 		std::array<std::uint32_t, 4> Samplers{};
-		// Bit 0: lit. Bit 1: cut out below AlphaCutoff.
+		// RAVEN_MATERIAL_* bits (Shaders/Raven/Limits.hlsli): lit, and cut out below AlphaCutoff.
 		std::uint32_t Flags = 0;
-		// The material's values, after the records in the same buffer: none until B4's shaders.
+		// The material shader's parameter values (B0 contract 1), in the values buffer.
 		std::uint32_t ValueOffset = 0;
 		std::uint32_t ValueCount = 0;
 		float AlphaCutoff = 0.0f;
@@ -204,8 +206,8 @@ namespace Raven
 		const Scene* Source = nullptr;
 		ECS::Registry* Registry = nullptr;
 		std::uint32_t SceneId = 0;
-		// Lifecycle subscriptions: static mesh, world transform, material, sprite.
-		std::array<std::uint32_t, 4> Subscriptions{};
+		// Lifecycle subscriptions: static mesh, world transform, material, sprite, outline.
+		std::array<std::uint32_t, 5> Subscriptions{};
 		// The change tick this world has consumed.
 		std::uint32_t Since = 0;
 		// Process-wide unique, renewed on every rebuild and clear; a renderer re-uploads
@@ -222,6 +224,8 @@ namespace Raven
 		// The shared quad sprites draw on (B0 contract 4); a different one rebuilds the world.
 		MeshHandle SpriteMesh;
 		std::uint32_t SpriteCount = 0;
+		// Objects whose record has an outline; the renderer skips the outline passes without any.
+		std::uint32_t OutlineCount = 0;
 		// Slots of blended sprites, in no order: the renderer sorts the visible ones back to front.
 		std::vector<std::uint32_t> Blended;
 		// Entities whose mesh is loading in the background; each Sync retries them until it arrives.

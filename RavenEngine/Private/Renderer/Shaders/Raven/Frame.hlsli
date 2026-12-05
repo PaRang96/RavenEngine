@@ -6,7 +6,7 @@
 
 #include "Limits.hlsli"
 
-struct FrameData
+struct RavenFrameRecord
 {
 	float4 ViewProjection[4];
 	float4 View[4];
@@ -49,7 +49,7 @@ struct FrameData
 	float4 Clusters;
 	// The projection's X and Y scales, and the clusters' near and far depth.
 	float4 ClusterProjection;
-	// X: the local light count, Y: 1 for a perspective camera (asuint).
+	// X: the local light count, Y: 1 for a perspective camera, Z: the decal count (V8) (asuint).
 	float4 LocalLights;
 	// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element and Y its tiles per row
 	// (asuint), Z and W one over its width and height in texels.
@@ -62,6 +62,14 @@ struct FrameData
 	float4 Fog;
 	// RGB: the fog's albedo.
 	float4 FogColor;
+	// Outlines (docs/VisualQualityDesign.md, V8): X the scene depth's bindless element (asuint), for passes after the
+	// scene; Z, W the projection's (2, 2) and (2, 3), which turn a depth into metres from the camera.
+	float4 Outline;
+	// The game's screen mask (V8): X its grid's bindless element (asuint), 0 for none; Y a hidden place's brightness and
+	// Z its saturation.
+	float4 Mask;
+	// The mask's rectangle: X, Y its lowest corner in world metres; Z, W one over its size.
+	float4 MaskArea;
 };
 
 // World to one shadow tile's clip space (V6b), as four columns.
@@ -85,6 +93,19 @@ struct RavenLightData
 	// X: cosine of a spot's outer angle; Y: one over the cosine span to its inner angle; Z: its first shadow tile plus
 	// one (asuint), 0 for none; W: the shadow texel's size per metre of distance.
 	float4 Cone;
+};
+
+// One decal (docs/VisualQualityDesign.md, V8; Renderer/Vulkan/VulkanFrameData.hpp's GpuDecal).
+struct RavenDecalData
+{
+	// World to the decal's unit box (-0.5 to 0.5 on each axis), as three rows of an affine matrix.
+	float4 WorldToDecal[3];
+	// RGB: linear tint; A: opacity.
+	float4 Color;
+	// XYZ: the box's center; W: the radius of the sphere around it, for the clusters.
+	float4 Bounds;
+	// X: the picture's bindless element (asuint), 0 for none; Y: emitted luminance in cd/m².
+	float4 Picture;
 };
 
 

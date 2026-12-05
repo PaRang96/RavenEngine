@@ -28,9 +28,7 @@ namespace Raven
 		std::uint32_t GetBindlessIndex() const noexcept { return m_BindlessIndex; }
 		void SetBindlessIndex(std::uint32_t element) noexcept { m_BindlessIndex = element; }
 		VkImageView GetView() const { return m_View; }
-		VkFormat GetFormat() const { return m_Format; }
 		VkExtent2D GetExtent() const { return m_Extent; }
-		std::uint32_t GetLevels() const { return m_Levels; }
 
 		VulkanTexture(const VulkanTexture&) = delete;
 		VulkanTexture& operator=(const VulkanTexture&) = delete;

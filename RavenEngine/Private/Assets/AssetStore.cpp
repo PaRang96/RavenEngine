@@ -10,7 +10,7 @@
 #include "Core/JobSystem.hpp"
 #include "Raven/Assets/AssetId.hpp"
 #include "Renderer/Shaders/ShaderLibrary.hpp"
-#include "Renderer/Vulkan/LitShaderInterfaces.hpp"
+#include "Renderer/Vulkan/EngineShaderInterfaces.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Raven/Assets/AssetCatalog.hpp"
@@ -23,9 +23,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <map>
 #include <stdexcept>
+#include <stop_token>
+#include <thread>
 #include <utility>
 
 namespace Raven
@@ -38,8 +41,11 @@ namespace Raven
 		}
 
 		// A material shader (B0 contract 7): compiled from its HLSL in development, or loaded as the SPIR-V a
-		// player build staged; either way checked against the lit fragment interface and reflected.
-		MaterialShader DecodeShader(std::span<const std::byte> bytes, const std::filesystem::path& path)
+		// player build staged; either way checked against the lit fragment interface and reflected. includes receives
+		// the files a compiled source includes, the engine's headers among them, without the generated wrappers, so
+		// its watch compiles it again when one changes (CQ2-RRES-06).
+		MaterialShader DecodeShader(std::span<const std::byte> bytes, const std::filesystem::path& path,
+			std::vector<std::filesystem::path>& includes, std::stop_token stop)
 		{
 			MaterialShader shader;
 			const auto toWords = [&](std::span<const std::byte> spirv)
@@ -61,13 +67,42 @@ namespace Raven
 			}
 			else
 			{
-				const auto scratch = std::filesystem::temp_directory_path() / ("raven-shader-" + AssetId::Generate().ToString());
-				const auto cleanup = [&] { std::error_code ignored; std::filesystem::remove_all(scratch, ignored); };
-				auto compiled = CompileMaterialFragment(path, scratch / "fragment");
+				struct Scratch
+				{
+					std::filesystem::path Path;
+					~Scratch() { std::error_code ignored; std::filesystem::remove_all(Path, ignored); }
+				} scratch{ std::filesystem::absolute(std::filesystem::temp_directory_path() /
+					("raven-shader-" + AssetId::Generate().ToString())).lexically_normal() };
+				// An offset's vertex program compiles beside the fragment program, on a thread of its own because both
+				// wait on a compiler process (docs/JobSystemDesign.md keeps such waits off the shared workers).
 				CompiledHlsl vertex;
-				if (compiled.Error.empty() && DeclaresVertexOffset(bytes))
-					vertex = CompileOffsetVertex(path, scratch / "vertex");
-				cleanup();
+				std::exception_ptr vertexFailure;
+				std::jthread vertexCompile;
+				if (DeclaresVertexOffset(bytes))
+					vertexCompile = std::jthread([&]
+					{
+						try
+						{
+							vertex = CompileOffsetVertex(path, scratch.Path / "vertex", stop);
+						}
+						catch (...)
+						{
+							vertexFailure = std::current_exception();
+						}
+					});
+				auto compiled = CompileMaterialFragment(path, scratch.Path / "fragment", stop);
+				if (vertexCompile.joinable())
+					vertexCompile.join();
+				if (vertexFailure)
+					std::rethrow_exception(vertexFailure);
+				for (const auto* list : { &compiled.Includes, &vertex.Includes })
+					for (const auto& include : *list)
+					{
+						auto normal = std::filesystem::absolute(include).lexically_normal();
+						const auto inside = std::mismatch(scratch.Path.begin(), scratch.Path.end(), normal.begin(), normal.end());
+						if (inside.first != scratch.Path.end())
+							includes.push_back(std::move(normal));
+					}
 				if (!compiled.Error.empty())
 					throw std::runtime_error("Cannot compile material shader " + PathToUtf8(path) + ": " + compiled.Error);
 				if (!vertex.Error.empty())
@@ -93,7 +128,7 @@ namespace Raven
 
 		// A model part decodes its node's mesh; every other asset its whole file (FD-23).
 		DecodedAsset DecodeAsset(std::span<const std::byte> bytes, const std::filesystem::path& path,
-			const std::string& part = {})
+			const std::string& part = {}, std::stop_token stop = {})
 		{
 			DecodedAsset result;
 			result.Bytes.assign(bytes.begin(), bytes.end());
@@ -112,7 +147,7 @@ namespace Raven
 			else if (extension == ".ravenmaterial")
 				result.Data = ParseMaterial(bytes, path);
 			else if (extension == ".hlsl" || extension == ".spv")
-				result.Data = DecodeShader(bytes, path);
+				result.Data = DecodeShader(bytes, path, result.Inputs, stop);
 			else
 				throw std::invalid_argument("Unsupported managed asset extension: " + extension);
 			return result;
@@ -327,10 +362,12 @@ namespace Raven
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
 					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky : ImporterVersion::Png, ReadAsset,
-					[part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path)
+					[part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path,
+						std::stop_token stop)
 					{
-						return DecodeAsset(bytes, path, part);
-					}, std::move(decoded->Bytes), false, result->BytesHash);
+						return DecodeAsset(bytes, path, part, stop);
+					}, std::move(decoded->Bytes), false, result->BytesHash, std::move(decoded->Inputs),
+					std::move(decoded->InputContents));
 				Log(LogLevel::Info, "Watching asset " + id.ToString() + " " + PathToUtf8(result->Source));
 			}
 			return result;

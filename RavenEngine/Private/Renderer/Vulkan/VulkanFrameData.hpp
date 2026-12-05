@@ -5,6 +5,7 @@
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,7 +14,6 @@
 
 namespace Raven
 {
-	struct VulkanPhysicalDevice;
 
 	// Camera, lighting and time written once per frame, read by the lit vertex and fragment shaders at set 1
 	// (docs/RendererDesign.md, R4). Matrices are column-major, matching float4[4] columns in HLSL.
@@ -73,6 +73,14 @@ namespace Raven
 		Vec4 Fog;
 		// RGB: the fog's albedo, the share of light it scatters rather than absorbs, per channel.
 		Vec4 FogColor;
+		// Outlines (docs/VisualQualityDesign.md, V8): X the scene depth's bindless element as bits, for passes after the
+		// scene; Z, W the projection's (2, 2) and (2, 3), which turn a depth into metres from the camera.
+		Vec4 Outline;
+		// The game's screen mask (V8): X its grid's bindless element as bits, 0 for none; Y a hidden place's brightness
+		// and Z its saturation.
+		Vec4 Mask;
+		// The mask's rectangle: X, Y its lowest corner in world metres; Z, W one over its size.
+		Vec4 MaskArea;
 	};
 
 	// The local light grid (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into it,
@@ -83,6 +91,9 @@ namespace Raven
 	inline constexpr std::uint32_t ClusterCount = ClusterTilesX * ClusterTilesY * ClusterSlices;
 	inline constexpr std::uint32_t ClusterMaxLights = RAVEN_CLUSTER_MAX_LIGHTS;
 	inline constexpr std::uint32_t MaxLocalLights = 1024;
+	// Decals (V8) share the grid: the most one cluster lists and the most a frame draws.
+	inline constexpr std::uint32_t ClusterMaxDecals = RAVEN_CLUSTER_MAX_DECALS;
+	inline constexpr std::uint32_t MaxDecals = 1024;
 	// Local lights' shadows (V6b): the nearest shadow-casting lights in view, each a tile of the atlas per view it
 	// needs (six for point and sphere lights, one for spot and rect), so eight point lights fill the atlas's 8 x 6.
 	inline constexpr std::uint32_t MaxShadowedLights = 8;
@@ -109,6 +120,20 @@ namespace Raven
 	};
 	static_assert(sizeof(GpuLocalLight) == 80);
 
+	// One decal as lit shaders read it (Raven/Frame.hlsli's RavenDecalData, docs/VisualQualityDesign.md, V8).
+	struct GpuDecal
+	{
+		// World to the decal's unit box, as three rows of an affine matrix.
+		std::array<Vec4, 3> WorldToDecal{};
+		// RGB: linear tint; W: opacity.
+		Vec4 Color;
+		// XYZ: the box's center; W: the radius of the sphere around it.
+		Vec4 Bounds;
+		// X: the picture's bindless element as bits, 0 for none; Y: emitted luminance in cd/m².
+		Vec4 Picture;
+	};
+	static_assert(sizeof(GpuDecal) == 96);
+
 	// What Frame.hlsli's Debug.x selects.
 	enum class VulkanFrameDebugView : std::uint32_t
 	{
@@ -121,7 +146,7 @@ namespace Raven
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);
 	static_assert(std::is_trivially_copyable_v<FrameUniformData>);
-	static_assert(sizeof(FrameUniformData) == 768);
+	static_assert(sizeof(FrameUniformData) == 816);
 	static_assert(offsetof(FrameUniformData, View) == 64);
 	static_assert(offsetof(FrameUniformData, CameraPosition) == 128);
 	static_assert(offsetof(FrameUniformData, Exposure) == 192);
@@ -165,8 +190,7 @@ namespace Raven
 
 		// Starts a frame needing up to `required` bytes. Returns true when the buffer was
 		// replaced; the old one is retired, and descriptors that name it must be rewritten.
-		bool Begin(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanFrameTimeline& timeline, VkDeviceSize required);
+		bool Begin(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDeviceSize required);
 		// Copies bytes at the next aligned offset and returns that offset.
 		VkDeviceSize Push(std::span<const std::byte> bytes);
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Renderer/Vulkan/ShaderInterface.hpp"
-#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanGraphicsPipeline.hpp"
 
 #include <cstdint>
 #include <span>
@@ -18,25 +18,38 @@ namespace Raven
 		// shadow cascade (docs/VisualQualityDesign.md, T8); its fragment program, if any, only discards.
 		// Depth writes the camera's depth only, before the scene pass, with the same vertex program as the lit
 		// pipelines; Prepassed then shades only the surfaces whose depth equals it, so each pixel is lit once
-		// (docs/VisualQualityDesign.md, V6 light cost).
-		enum class Mode { Fill, Lines, Blend, Shadow, Depth, Prepassed };
+		// (docs/VisualQualityDesign.md, V6 light cost). Outline writes outlined meshes' outline color into its own
+		// image with its own depth, nearest first, without motion (V8).
+		enum class Mode { Fill, Lines, Blend, Shadow, Depth, Prepassed, Outline };
 
-		// Set 0 is the bindless texture array (G4), set 1 the frame uniform (R4) and set 2 the GPU
-		// scene (G5). Vertices come from the shared pool; objects come from the scene set. Every layout has
-		// the vertex stage's view index as its push constant (Color.vert.hlsl's RavenView). A shadow pipeline
-		// has no color attachment (colorFormat undefined) and may have no fragment program.
-		// vertexInputs are the ColorVertex attributes the vertex program reads, from its fixed
-		// interface (LitShaderInterfaces.hpp); only those are declared, so none goes unconsumed.
-		// A scene pipeline has a second color attachment, motionFormat, for motion vectors (docs/VisualQualityDesign.md,
-		// V-C); Fill pipelines write it, Lines and Blend pipelines leave the surface below them in charge.
-		VulkanColorPipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat motionFormat, VkFormat depthFormat,
-			VkDescriptorSetLayout textureLayout, VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout,
-			std::span<const std::uint32_t> vertexWords, std::span<const std::uint32_t> fragmentWords,
-			std::span<const ShaderStageVariable> vertexInputs, Mode mode = Mode::Fill, bool cutout = false,
-			bool depthClamp = false);
-		~VulkanColorPipeline();
+		// Set 0 is the bindless texture array (G4), set 1 the frame uniform (R4) and set 2 the GPU scene (G5).
+		// Vertices come from the shared pool; objects come from the scene set. Every layout has the vertex stage's
+		// view index as its push constant (Color.vert.hlsl's RavenView).
+		struct Desc
+		{
+			Mode PipelineMode = Mode::Fill;
+			// Undefined exactly for the depth-only modes (Shadow, Depth), which may also have no fragment program.
+			VkFormat ColorFormat = VK_FORMAT_UNDEFINED;
+			// A scene pipeline's second color attachment, for motion vectors (docs/VisualQualityDesign.md, V-C);
+			// Fill and Prepassed pipelines write it, Lines and Blend pipelines leave the surface below in charge.
+			// Outline pipelines have none.
+			VkFormat MotionFormat = VK_FORMAT_UNDEFINED;
+			VkFormat DepthFormat = VK_FORMAT_UNDEFINED;
+			VkDescriptorSetLayout TextureLayout = VK_NULL_HANDLE;
+			VkDescriptorSetLayout FrameLayout = VK_NULL_HANDLE;
+			VkDescriptorSetLayout SceneLayout = VK_NULL_HANDLE;
+			std::span<const std::uint32_t> VertexWords;
+			std::span<const std::uint32_t> FragmentWords;
+			// The ColorVertex attributes the vertex program reads, from its fixed interface (EngineShaderInterfaces.hpp).
+			std::span<const ShaderStageVariable> VertexInputs;
+			// Turns on the fragment program's cut-out discard (specialization constant 0).
+			bool Cutout = false;
+			// Shadow mode only, where the device has depth clamping.
+			bool DepthClamp = false;
+		};
 
-		VkPipeline Get() const { return m_Pipeline; }
+		VulkanColorPipeline(const VulkanDevice& device, const Desc& desc);
+
 		void Bind(VkCommandBuffer commands, VkDescriptorSet texture) const;
 		// Binding set 0 later leaves this set in place, since every lit pipeline shares the layout.
 		void BindFrame(VkCommandBuffer commands, VkDescriptorSet frame) const;
@@ -44,14 +57,7 @@ namespace Raven
 		// The view the vertex stage draws: 0 is the camera, then the shadow cascades (T3).
 		void PushView(VkCommandBuffer commands, std::uint32_t view) const;
 
-		VulkanColorPipeline(const VulkanColorPipeline&) = delete;
-		VulkanColorPipeline& operator=(const VulkanColorPipeline&) = delete;
-
 	private:
-		void Destroy() noexcept;
-
-		VkDevice m_Device = VK_NULL_HANDLE;
-		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
-		VkPipeline m_Pipeline = VK_NULL_HANDLE;
+		VulkanPipelineHandles m_Handles;
 	};
 }

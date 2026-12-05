@@ -6,7 +6,7 @@
 
 // The view being drawn (docs/VisualQualityDesign.md, T3): 0 is the camera, 1 to 4 the sun's shadow cascades, and
 // from RAVEN_FIRST_LOCAL_SHADOW_VIEW on a local light's shadow tile (V6b), which draw these same objects from the
-// slots their own culling wrote.
+// slots their own culling wrote. RAVEN_OUTLINE_VIEW is the camera without its jitter, for the outline pass (V8).
 struct RavenViewConstants
 {
 	uint Index;
@@ -14,9 +14,9 @@ struct RavenViewConstants
 [[vk::push_constant]] RavenViewConstants RavenView;
 
 // GPU-driven objects (docs/GpuDrivenDesign.md, G5): culling wrote this draw's visible slots.
-[[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<ObjectData> Objects;
+[[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
-[[vk::binding(RAVEN_SCENE_PREVIOUS_OBJECTS, 2)]] StructuredBuffer<ObjectData> PreviousObjects;
+[[vk::binding(RAVEN_SCENE_PREVIOUS_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> PreviousObjects;
 
 #ifdef RAVEN_OFFSET_BOUND
 // The declared bound, kept in the compiled program as specialization constant 1 so the engine reads
@@ -33,10 +33,9 @@ struct VertexInput
 	[[vk::location(4)]] float4 Tangent : TANGENT;
 };
 
-// Matches RavenFragmentInput in Raven/Material.hlsli.
+// Matches RavenFragmentInput in Raven/Material.hlsli; the clip position is VSMain's own output.
 struct VertexOutput
 {
-	float4 Position : SV_Position;
 	[[vk::location(0)]] float3 Color : COLOR0;
 	[[vk::location(1)]] float2 UV : TEXCOORD0;
 	[[vk::location(2)]] float3 Normal : NORMAL;
@@ -48,16 +47,20 @@ struct VertexOutput
 };
 
 // SV_InstanceID is the Vulkan instance index, which includes the command's firstInstance.
-VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
+// The clip position is Invariant (SPIR-V decoration 18; a separate output, since the decoration may not sit on a
+// struct member): every pipeline running this program computes the same position, which the depth prepass and the
+// shaded pass's EQUAL test rely on.
+VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
+	[[vk::ext_decorate(18)]] out float4 clipPosition : SV_Position)
 {
 	const uint slot = Visible[instance];
-	const ObjectData object = Objects[slot];
-	const MaterialData material = RavenMaterials[object.Material];
+	const RavenObjectData object = Objects[slot];
+	const RavenMaterialData material = RavenMaterials[object.Material];
 	VertexOutput output;
 	const float4 local = float4(input.Position, 1.0);
 	float3 world = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
 	// Where the vertex was last frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
-	const ObjectData previous = PreviousObjects[slot];
+	const RavenObjectData previous = PreviousObjects[slot];
 	float3 previousWorld = float3(dot(previous.World[0], local), dot(previous.World[1], local),
 		dot(previous.World[2], local));
 	output.Normal = object.Normal[0].xyz * input.Normal.x + object.Normal[1].xyz * input.Normal.y
@@ -93,9 +96,14 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 	// Precise: the camera's depth prepass runs this program in another pipeline, and the shaded pass must meet
 	// exactly the depth it wrote (docs/VisualQualityDesign.md, V6 light cost).
 	precise float4 position;
-	if (RavenView.Index == 0)
+	if (RavenView.Index == 0 || RavenView.Index == RAVEN_OUTLINE_VIEW)
+	{
 		position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
 			+ RavenFrameData.ViewProjection[2] * world.z + RavenFrameData.ViewProjection[3];
+		// Outlines are drawn after the anti-aliasing resolve, so they keep still instead of following the jitter.
+		if (RavenView.Index == RAVEN_OUTLINE_VIEW)
+			position.xy -= RavenFrameData.Jitter.xy * position.w;
+	}
 	else if (RavenView.Index < RAVEN_FIRST_LOCAL_SHADOW_VIEW)
 	{
 		const uint cascade = (RavenView.Index - 1) * 4;
@@ -109,12 +117,13 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 		position = matrix.Columns[0] * world.x + matrix.Columns[1] * world.y + matrix.Columns[2] * world.z +
 			matrix.Columns[3];
 	}
-	output.Position = position;
+	clipPosition = position;
 	output.PreviousClip = RavenFrameData.PreviousViewProjection[0] * previousWorld.x +
 		RavenFrameData.PreviousViewProjection[1] * previousWorld.y + RavenFrameData.PreviousViewProjection[2] * previousWorld.z +
 		RavenFrameData.PreviousViewProjection[3];
 	output.UV = input.UV;
-	output.Texture = material.Textures.x;
+	// The outline pass reads the object's outline word where the other passes read the base color's texture.
+	output.Texture = RavenView.Index == RAVEN_OUTLINE_VIEW ? object.Outline : material.Textures.x;
 	output.Material = object.Material;
 	output.WorldPosition = world;
 	return output;

@@ -45,8 +45,9 @@ namespace Raven
 		for (auto& image : m_Images)
 			for (auto& slot : image.Slots)
 			{
-				if (slot.Bindless != 0)
-					m_Bindless.ReleaseElement(slot.Bindless);
+				for (const auto element : { slot.Bindless, slot.GeneralBindless })
+					if (element != 0)
+						m_Bindless.ReleaseElement(element);
 				if (slot.View != VK_NULL_HANDLE)
 					vkDestroyImageView(m_Device, slot.View, nullptr);
 				if (slot.Image != VK_NULL_HANDLE)
@@ -123,7 +124,7 @@ namespace Raven
 			if (image == Output || m_Images[image].Depth || !pass.Colors.empty() || pass.Depth)
 				throw std::invalid_argument("Render graph pass '" + pass.Name +
 					"' writes a storage image, which needs a color image and a pass without attachments");
-			m_Images[image].Usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+			m_Images[image].Usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 		}
 		if (!pass.Record)
 			throw std::invalid_argument("Render graph pass '" + pass.Name + "' records nothing");
@@ -172,6 +173,8 @@ namespace Raven
 					if ((image.Usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
 						slot.Bindless = m_Bindless.BindView(slot.View, image.Depth ?
 							VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+					if ((image.Usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0)
+						slot.GeneralBindless = m_Bindless.BindView(slot.View, VK_IMAGE_LAYOUT_GENERAL);
 				}
 			}
 
@@ -218,6 +221,11 @@ namespace Raven
 	std::uint32_t VulkanRenderGraph::GetBindlessElement(ImageId image, std::size_t slot) const
 	{
 		return m_Images.at(image).Slots.at(slot).Bindless;
+	}
+
+	std::uint32_t VulkanRenderGraph::GetGeneralBindlessElement(ImageId image, std::size_t slot) const
+	{
+		return m_Images.at(image).Slots.at(slot).GeneralBindless;
 	}
 
 	VkImageView VulkanRenderGraph::GetView(ImageId image, std::size_t slot) const
@@ -330,8 +338,9 @@ namespace Raven
 			for (const auto image : pass.ComputeWrites)
 				use(image, { VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 					VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR, true }, true, slot);
-			std::vector<VkRenderingAttachmentInfoKHR> colors;
-			colors.reserve(pass.Colors.size());
+			// Member scratch: cleared per pass, so the frame path allocates only to grow (docs/CodingRules.md, rule 8).
+			auto& colors = m_ColorScratch;
+			colors.clear();
 			for (const auto& color : pass.Colors)
 			{
 				use(color.Image, { VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
@@ -405,7 +414,8 @@ namespace Raven
 			return false;
 		m_Timed[slot] = false;
 		const auto queries = static_cast<std::uint32_t>(m_Passes.size() + 1);
-		std::vector<std::uint64_t> ticks(queries);
+		auto& ticks = m_TickScratch;
+		ticks.assign(queries, 0);
 		// The slot's previous submission has completed. Never wait on the query itself.
 		const auto result = vkGetQueryPoolResults(m_Device, m_Timestamps, static_cast<std::uint32_t>(slot) * queries, queries,
 			ticks.size() * sizeof(std::uint64_t), ticks.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);

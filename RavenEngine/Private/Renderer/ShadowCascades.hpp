@@ -55,9 +55,6 @@ namespace Raven
 		// them instead of the cascade's whole square skips casters whose shadow falls outside the view.
 		std::array<std::array<Vec4, MaxShadowCullPlanes>, MaxShadowCascades> CullPlanes{};
 		std::array<std::uint32_t, MaxShadowCascades> CullPlaneCounts{};
-		// Whether casters nearer the sun than the cascade are kept by depth clamping, so culling ignores
-		// the near plane; otherwise the near plane is moved toward the sun by a fixed distance.
-		bool ClampsDepth = false;
 	};
 
 	// Splits the camera's view into cascades and fits each with a sphere whose size depends only on the

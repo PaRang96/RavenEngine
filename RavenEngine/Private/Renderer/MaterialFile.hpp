@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -86,12 +87,16 @@ namespace Raven
 
 	// Whether a material shader's source declares a vertex offset, so it also builds a vertex program.
 	RAVEN_API bool DeclaresVertexOffset(std::span<const std::byte> source);
-	// The vertex program of a material shader with an offset: the engine's lit vertex program after the
-	// shader's own source. Development hosts only; scratch receives the generated source.
+	// Both compile on development hosts only; scratch receives the generated source, and a stop request ends the
+	// compile early with an error.
 	// A material shader's fragment program: its PSMain, which returns the color, wrapped in the engine's,
 	// which also writes the motion (docs/VisualQualityDesign.md, V-C).
-	RAVEN_API CompiledHlsl CompileMaterialFragment(const std::filesystem::path& source, const std::filesystem::path& scratch);
-	RAVEN_API CompiledHlsl CompileOffsetVertex(const std::filesystem::path& source, const std::filesystem::path& scratch);
+	RAVEN_API CompiledHlsl CompileMaterialFragment(const std::filesystem::path& source, const std::filesystem::path& scratch,
+		std::stop_token stop = {});
+	// The vertex program of a material shader with an offset: the engine's lit vertex program after the
+	// shader's own source.
+	RAVEN_API CompiledHlsl CompileOffsetVertex(const std::filesystem::path& source, const std::filesystem::path& scratch,
+		std::stop_token stop = {});
 
 	// Exported for the content tools, which stage a material's textures with it.
 	RAVEN_API MaterialDefinition ParseMaterial(std::span<const std::byte> bytes, const std::filesystem::path& path);

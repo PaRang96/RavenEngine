@@ -72,11 +72,15 @@ namespace Raven::ECS
 		// A color grading table, as a linear texture of N slices of N x N side by side (N^2 wide, N high),
 		// applied to display colors; none leaves them as they are.
 		AssetRef<TextureAsset> GradingTable;
+		// The share of light the lens spreads into a soft glow around bright areas (docs/VisualQualityDesign.md, V8):
+		// 0 for none, about 0.04 for a clean modern lens, 0.1 and more for a hazy or dreamy look. The glow takes its
+		// light from the image, so a stronger glow does not brighten the picture.
+		float BloomStrength = 0.04f;
 
 		RAVEN_COMPONENT(Raven::ECS::CameraComponent,
 			ProjectionMode, VerticalFovRadians, OrthographicHeight,
 			NearPlane, FarPlane, ExposureEv100, ExposureMode, ExposureCompensation, AutoExposureMinEv100,
-			AutoExposureMaxEv100, AdaptationSeconds, ToneMapper, Contrast, Saturation, WhiteBalance, GradingTable);
+			AutoExposureMaxEv100, AdaptationSeconds, ToneMapper, Contrast, Saturation, WhiteBalance, GradingTable, BloomStrength);
 
 		Mat4 GetProjection(float aspect) const
 		{

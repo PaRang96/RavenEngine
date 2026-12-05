@@ -3,6 +3,7 @@
 // positions inside it. The history is fetched where the surface was last frame, along its motion, and
 // clipped to the colors around the pixel now, so what moved or appeared does not leave a ghost.
 #include "Raven/Bindless.hlsli"
+#include "Raven/Common.hlsli"
 
 struct TemporalConstants
 {
@@ -124,7 +125,7 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 		return float4(FromYCoCg(current), 1.0);
 
 	float2 motion = RavenTextures[Constants.Motion].Load(int3(nearestTexel, 0)).rg;
-	if (motion.x > 60000.0)
+	if (RavenIsCameraMotion(motion))
 	{
 		// The camera's motion through the nearest depth, for surfaces that do not know their own.
 		const float2 clip = uv * 2.0 - 1.0 - Constants.Jitter;

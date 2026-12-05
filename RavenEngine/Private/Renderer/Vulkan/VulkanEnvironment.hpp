@@ -32,6 +32,7 @@ namespace Raven
 		static constexpr std::uint32_t SpecularLevels = 6;
 
 		// What the sky is this frame.
+		// SameInputs (VulkanEnvironment.cpp) compares every member: a new one is added there too.
 		struct Inputs
 		{
 			// A photograph, or null for the computed sky.
@@ -91,22 +92,15 @@ namespace Raven
 			std::shared_ptr<const VulkanFullscreenPipeline> Diffuse;
 			std::shared_ptr<const VulkanFullscreenPipeline> Table;
 		};
-		// What a slot's maps were built from; any difference rebuilds them.
-		struct Key
-		{
-			const SkyImage* Photo = nullptr;
-			std::array<float, 10> Values{};
-			std::uint64_t Pipelines = 0;
-			bool operator==(const Key&) const = default;
-		};
 		struct Slot
 		{
 			std::shared_ptr<Image> Atmosphere;
 			std::shared_ptr<Image> Specular;
 			std::shared_ptr<Image> Diffuse;
-			Key Built;
+			// What the maps were built from, and with which pipelines; any difference rebuilds them.
+			Inputs Built;
+			std::uint64_t BuiltPipelines = 0;
 			bool Ready = false;
-			bool UsesPhoto = false;
 			// A photograph's upload, read by this slot's frame until it completes.
 			std::shared_ptr<const void> Staging;
 		};

@@ -10,6 +10,7 @@
 #include "Renderer/Vulkan/VulkanMesh.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
+#include "Raven/Components/DecalComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/FogComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
@@ -106,7 +107,11 @@ namespace Raven
 		StartSimulation();
 	}
 
-	GameSession::~GameSession() = default;
+	GameSession::~GameSession()
+	{
+		if (!m_MaskTexture.IsNull())
+			m_Renderer.ReleaseTexture(m_MaskTexture);
+	}
 
 	Scene& GameSession::GetScene() const noexcept
 	{
@@ -181,6 +186,7 @@ namespace Raven
 		m_PendingPicks.clear();
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
+		ClearScreenMask();
 		return true;
 	}
 
@@ -230,6 +236,51 @@ namespace Raven
 		m_Session->GetActive().SeedIds(m_QuickSave->Ids);
 		Log(LogLevel::Info, std::format("Quick-loaded tick {} ({} entities)", m_QuickSave->Tick, m_QuickSave->Entities));
 		return m_QuickSave->Tick;
+	}
+
+	void GameSession::SetScreenMask(const ScreenMask& mask)
+	{
+		const auto finite = [](float value) { return std::isfinite(value); };
+		const auto unit = [](float value) { return std::isfinite(value) && value >= 0.0f && value <= 1.0f; };
+		if (mask.Width == 0 || mask.Height == 0 || mask.Width > MaxScreenMaskSize || mask.Height > MaxScreenMaskSize)
+			throw std::invalid_argument(std::format("A screen mask's grid must be 1 to {} values on each side", MaxScreenMaskSize));
+		if (mask.Values.size() != std::size_t{ mask.Width } * mask.Height)
+			throw std::invalid_argument("A screen mask needs Width x Height values");
+		if (!finite(mask.MinX) || !finite(mask.MinY) || !finite(mask.SizeX) || !finite(mask.SizeY) || mask.SizeX <= 0.0f ||
+			mask.SizeY <= 0.0f || !finite(1.0f / mask.SizeX) || !finite(1.0f / mask.SizeY))
+			throw std::invalid_argument("A screen mask's rectangle must be finite, with a size above zero");
+		if (!unit(mask.HiddenBrightness) || !unit(mask.HiddenSaturation))
+			throw std::invalid_argument("A screen mask's hidden brightness and saturation must be 0 to 1");
+		// A new grid size needs a new texture; the old one is released once frames in flight are done with it.
+		if (m_MaskTexture.IsNull() || mask.Width != m_MaskWidth || mask.Height != m_MaskHeight)
+		{
+			if (!m_MaskTexture.IsNull())
+				m_Renderer.ReleaseTexture(m_MaskTexture);
+			m_MaskTexture = m_Renderer.CreateManagedTexture({ mask.Width, mask.Height, {}, TextureColorSpace::Linear },
+				TextureUse::Engine);
+			m_MaskWidth = mask.Width;
+			m_MaskHeight = mask.Height;
+		}
+		// Textures take RGBA8 rows; each value fills a texel.
+		m_MaskPixels.resize(mask.Values.size() * 4);
+		for (std::size_t index = 0; index < mask.Values.size(); ++index)
+			std::memset(m_MaskPixels.data() + index * 4, mask.Values[index], 4);
+		m_MaskChanged = true;
+		SceneMask scene;
+		scene.MinX = mask.MinX;
+		scene.MinY = mask.MinY;
+		scene.InverseSizeX = 1.0f / mask.SizeX;
+		scene.InverseSizeY = 1.0f / mask.SizeY;
+		scene.HiddenBrightness = mask.HiddenBrightness;
+		scene.HiddenSaturation = mask.HiddenSaturation;
+		m_Mask = scene;
+	}
+
+	void GameSession::ClearScreenMask() noexcept
+	{
+		// The texture stays for the next mask of the same size.
+		m_Mask.reset();
+		m_MaskChanged = false;
 	}
 
 	void GameSession::SetSimulationPaused(bool paused) noexcept
@@ -528,9 +579,15 @@ namespace Raven
 			m_DeveloperUi->EndFrame(m_Overlay);
 		if (metrics)
 			metrics->UiQuads = static_cast<std::uint32_t>(m_Overlay.size());
-		if (!m_Text)
-			return { m_Overlay, {} };
-		return { m_Overlay, m_Text->TakeUploads() };
+		m_OverlayUploads.clear();
+		if (m_Text)
+			for (const auto& upload : m_Text->TakeUploads())
+				m_OverlayUploads.push_back(upload);
+		// A changed screen mask (V8) goes up with the frame that first shows it.
+		if (m_Mask && m_MaskChanged)
+			m_OverlayUploads.push_back({ m_MaskTexture, 0, 0, m_MaskWidth, m_MaskHeight, m_MaskPixels });
+		m_MaskChanged = false;
+		return { m_Overlay, m_OverlayUploads };
 	}
 
 	void GameSession::SkipLight(ECS::Entity entity, const char* reason)
@@ -584,6 +641,7 @@ namespace Raven
 		look.Contrast = lens.Contrast;
 		look.Saturation = lens.Saturation;
 		look.WhiteBalance = lens.WhiteBalance;
+		look.BloomStrength = lens.BloomStrength;
 		if (lens.GradingTable.IsValid())
 			if (const auto* table = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id,
 				AssetKind::Texture); table && table->IsReady())
@@ -640,6 +698,50 @@ namespace Raven
 				light.Height = value.Height;
 				light.CastShadows = value.CastShadows;
 				m_LocalLights.push_back(light);
+			});
+	}
+
+	// Decals where their entities are this frame (docs/VisualQualityDesign.md, V8). A decal with a value outside its
+	// range or a box it cannot invert is left out with one log line; one whose picture is still loading waits for it.
+	void GameSession::GatherDecals(const SceneAccess& access)
+	{
+		m_Decals.clear();
+		access.View<const ECS::DecalComponent, const ECS::WorldTransformComponent>().Each(
+			[this](ECS::Entity entity, const ECS::DecalComponent& value, const ECS::WorldTransformComponent& transform)
+			{
+				const auto unit = [](float number) { return std::isfinite(number) && number >= 0.0f && number <= 1.0f; };
+				if (!unit(value.Color.X) || !unit(value.Color.Y) || !unit(value.Color.Z) || !unit(value.Color.W) ||
+					!std::isfinite(value.EmissiveLuminance) || value.EmissiveLuminance < 0.0f ||
+					value.EmissiveLuminance > LightLimits::MaxEmissiveLuminance)
+				{
+					SkipLight(entity, "A decal has a value outside its range (docs/MeshMaterials.md); it is left out until "
+						"the value is fixed");
+					return;
+				}
+				// A box scaled to zero along any axis, or a non-finite one, covers nothing it can project onto.
+				const auto& world = transform.World;
+				Mat4 inverse;
+				if (!TryNormalMatrix(world, inverse) || !std::isfinite(world(0, 3)) || !std::isfinite(world(1, 3)) ||
+					!std::isfinite(world(2, 3)))
+				{
+					SkipLight(entity, "A decal has a collapsed or non-finite transform; it is left out until its transform "
+						"is fixed");
+					return;
+				}
+				Decal decal;
+				if (value.Texture.IsValid())
+				{
+					const auto* picture = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), value.Texture.Id,
+						AssetKind::Texture);
+					if (!picture || !picture->IsReady())
+						return;
+					decal.Texture = picture->GetTexture().GetBindlessIndex();
+				}
+				decal.World = world;
+				decal.Color = value.Color;
+				decal.EmissiveLuminance = value.EmissiveLuminance;
+				decal.SortOrder = value.SortOrder;
+				m_Decals.push_back(decal);
 			});
 	}
 
@@ -700,6 +802,13 @@ namespace Raven
 			lighting.Look = LookFromCamera(*lens);
 		GatherLocalLights(access);
 		lighting.LocalLights = m_LocalLights;
+		GatherDecals(access);
+		lighting.Decals = m_Decals;
+		if (m_Mask)
+		{
+			lighting.Mask = *m_Mask;
+			lighting.Mask.Texture = m_Renderer.GetBindlessIndex(m_MaskTexture);
+		}
 		// A sky photograph is leased with the scene like any asset; it lights the frame once it has loaded
 		// (docs/VisualQualityDesign.md, V4).
 		if (skyId.IsValid())

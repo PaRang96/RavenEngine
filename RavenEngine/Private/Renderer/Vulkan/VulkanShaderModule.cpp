@@ -26,11 +26,6 @@ namespace Raven
 		return words;
 	}
 
-	VulkanShaderModule::VulkanShaderModule(const VulkanDevice& device, const std::filesystem::path& path)
-		: VulkanShaderModule(device, ReadWords(path))
-	{
-	}
-
 	VulkanShaderModule::VulkanShaderModule(const VulkanDevice& device, std::span<const std::uint32_t> words)
 		: m_Device(device.Get())
 	{

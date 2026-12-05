@@ -23,7 +23,7 @@ float RavenFogPhase(float cosine, float g)
 }
 
 // The fog's optical depth along distance metres of a ray from origin in unit direction.
-float RavenFogOpticalDepth(FrameData frame, float3 origin, float3 direction, float distance)
+float RavenFogOpticalDepth(RavenFrameRecord frame, float3 origin, float3 direction, float distance)
 {
 	const float falloff = frame.Fog.y;
 	const float start = frame.Fog.x * exp(-falloff * (origin.z - frame.Fog.z));
@@ -35,7 +35,7 @@ float RavenFogOpticalDepth(FrameData frame, float3 origin, float3 direction, flo
 
 // An exposed color seen through the fog: dimmed by what the fog absorbs and scatters away, and joined by the light
 // the fog scatters toward the viewer.
-float3 RavenApplyFog(FrameData frame, float3 color, float3 origin, float3 direction, float distance)
+float3 RavenApplyFog(RavenFrameRecord frame, float3 color, float3 origin, float3 direction, float distance)
 {
 	if (frame.Fog.x <= 0.0)
 		return color;

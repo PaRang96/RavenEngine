@@ -22,7 +22,6 @@ namespace Raven
 			bool DynamicRendering = false;
 			bool Synchronization2 = false;
 			bool DescriptorIndexing = false;
-			bool DrawIndirectCount = false;
 			bool MultiDrawIndirect = false;
 			bool DrawIndirectFirstInstance = false;
 			bool FillModeNonSolid = false;
@@ -67,7 +66,6 @@ namespace Raven
 					vulkan12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
 					vulkan12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
 					vulkan12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE,
-				vulkan12.drawIndirectCount == VK_TRUE,
 				// One fixed-count indirect draw whose commands start at their mesh's region (G5).
 				features.features.multiDrawIndirect == VK_TRUE,
 				features.features.drawIndirectFirstInstance == VK_TRUE,
@@ -230,8 +228,6 @@ namespace Raven
 			selected.Extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
 			if (hasPortabilitySubset)
 				selected.Extensions.push_back(PortabilitySubset);
-			selected.DescriptorIndexing = support.DescriptorIndexing;
-			selected.DrawIndirectCount = support.DrawIndirectCount;
 			selected.FillModeNonSolid = support.FillModeNonSolid;
 			selected.DepthClamp = support.DepthClamp;
 			selected.MaxAnisotropy = support.SamplerAnisotropy ?

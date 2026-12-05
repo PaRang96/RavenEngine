@@ -5,11 +5,33 @@
 #define RAVEN_LIMITS_HLSLI
 
 // The local lights' clusters (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into
-// it, and the most lights one cluster lists.
+// it, and the most lights and decals (V8) one cluster lists.
 #define RAVEN_CLUSTER_TILES_X 16
 #define RAVEN_CLUSTER_TILES_Y 9
 #define RAVEN_CLUSTER_SLICES 24
 #define RAVEN_CLUSTER_MAX_LIGHTS 64
+#define RAVEN_CLUSTER_MAX_DECALS 32
+
+// Bloom's chain (docs/VisualQualityDesign.md, V8, T11): levels from half the output's size down to 1/64, each half
+// the one before. The glow sums every level, so it is divided by this count to keep the light it spreads.
+#define RAVEN_BLOOM_LEVELS 6
+
+// Outlines (docs/VisualQualityDesign.md, V8). An object record's outline word holds the display color's sRGB bytes in
+// bits 0-23 (red lowest), the width in pixels less one from bit 24, ALWAYS when it shows through what stands in front,
+// and PRESENT, so a black one-pixel outline is not zero.
+#define RAVEN_OUTLINE_MAX_WIDTH 8
+#define RAVEN_OUTLINE_WIDTH_SHIFT 24
+#define RAVEN_OUTLINE_ALWAYS 0x08000000
+#define RAVEN_OUTLINE_PRESENT 0x10000000
+// The view index the outline pass pushes to the vertex program: the camera without its jitter. It is past every
+// local shadow tile's index.
+#define RAVEN_OUTLINE_VIEW 65535
+
+// What a culling view draws (Cull.comp.hlsl): the camera skips meshes that only cast shadows; a shadow view skips
+// those that cast none; the outline view keeps only outlined meshes the camera would draw.
+#define RAVEN_CULL_CAMERA 0
+#define RAVEN_CULL_SHADOW 1
+#define RAVEN_CULL_OUTLINE 2
 
 // LocalLightComponent's shapes, pinned to ECS::LocalLightShape.
 #define RAVEN_LIGHT_POINT 0

@@ -8,6 +8,7 @@
 #include "Raven/Input/InputMap.hpp"
 #include "Raven/Input/InputStream.hpp"
 #include "Raven/Physics/PhysicsQueries.hpp"
+#include "Raven/Renderer/ScreenMask.hpp"
 #include "Raven/Scene/SceneAccess.hpp"
 #include "Raven/Scene/ScenePicking.hpp"
 #include "Raven/UI/Ui.hpp"
@@ -101,6 +102,12 @@ namespace Raven
 		// Kept across scene restarts and module reloads; the developer pause (F8) is separate.
 		virtual void SetSimulationPaused(bool paused) noexcept = 0;
 		virtual bool IsSimulationPaused() const noexcept = 0;
+		// The screen mask, such as fog of war (docs/VisualQualityDesign.md, V8): the values are copied, and the frame
+		// drawn after this call shows them. Call it again when they change, every frame if need be; it is presentation,
+		// so any phase may call it. A mask with a value outside its range throws std::invalid_argument. The mask lasts
+		// until ClearScreenMask or the scene changes.
+		virtual void SetScreenMask(const ScreenMask& mask) = 0;
+		virtual void ClearScreenMask() noexcept = 0;
 
 	protected:
 		~GameServices() = default;

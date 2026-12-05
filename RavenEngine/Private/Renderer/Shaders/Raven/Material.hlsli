@@ -9,24 +9,31 @@
 // the inputs and resources.
 //
 // Stable for game shaders: RavenFragmentInput, RavenSurface, RavenSceneOutput, RavenGetSurface, RavenShade,
-// RavenOutput, RavenClipAlpha, the material texture and value functions, the vertex offset hook, and RavenSunShadow
-// for shaders that light their own way. Everything else, including the internal Shadows.hlsli and LocalLights.hlsli
-// it includes, is the engine's lighting and may change with any step.
+// RavenOutput, RavenClipAlpha, the material texture and value functions, the vertex offset hook, RavenSunShadow
+// for shaders that light their own way, and the shared helpers of Raven/Brdf.hlsli, Raven/Common.hlsli and
+// Raven/Equirect.hlsli. Everything else, including the internal Shadows.hlsli, LocalLights.hlsli and Fog.hlsli it
+// includes, is the engine's lighting and may change with any step. Every name it declares starts with Raven.
 #ifndef RAVEN_MATERIAL_HLSLI
 #define RAVEN_MATERIAL_HLSLI
 
 #include "GpuScene.hlsli"
 #include "Raven/Bindless.hlsli"
+#include "Raven/Brdf.hlsli"
+#include "Raven/Common.hlsli"
+#include "Raven/Equirect.hlsli"
 #include "Raven/Frame.hlsli"
 
-[[vk::binding(0, 1)]] ConstantBuffer<FrameData> RavenFrameData;
+[[vk::binding(0, 1)]] ConstantBuffer<RavenFrameRecord> RavenFrameData;
 // The local lights and each cluster's list of them (docs/VisualQualityDesign.md, V6).
 [[vk::binding(1, 1)]] StructuredBuffer<RavenLightData> RavenLights;
-[[vk::binding(2, 1)]] StructuredBuffer<uint2> RavenClusterRanges;
+// Per cluster: its first light index and count, then its first decal index and count.
+[[vk::binding(2, 1)]] StructuredBuffer<uint4> RavenClusterRanges;
 [[vk::binding(3, 1)]] StructuredBuffer<uint> RavenClusterIndices;
 // Each local shadow tile's world-to-clip matrix (V6b).
 [[vk::binding(4, 1)]] StructuredBuffer<RavenShadowMatrix> RavenShadowMatrices;
-[[vk::binding(RAVEN_SCENE_MATERIALS, 2)]] StructuredBuffer<MaterialData> RavenMaterials;
+// The decals the clusters list (V8).
+[[vk::binding(5, 1)]] StructuredBuffer<RavenDecalData> RavenDecals;
+[[vk::binding(RAVEN_SCENE_MATERIALS, 2)]] StructuredBuffer<RavenMaterialData> RavenMaterials;
 [[vk::binding(RAVEN_SCENE_MATERIAL_VALUES, 2)]] StructuredBuffer<float4> RavenMaterialValues;
 
 struct RavenFragmentInput
@@ -56,10 +63,6 @@ struct RavenSceneOutput
 	float2 Motion : SV_Target1;
 };
 
-// The motion that tells temporal anti-aliasing to follow the camera through the depth instead: written by
-// surfaces that do not know their own motion, such as sprites and debug lines.
-static const float2 RavenCameraMotion = float2(65504.0, 65504.0);
-
 struct RavenFrame
 {
 	// Seconds since the renderer started, and since the previous frame.
@@ -80,7 +83,7 @@ RavenFrame RavenGetFrame()
 // One of the material's four texture slots (0 is the base color), sampled with that slot's sampler.
 float4 RavenMaterialTexture(RavenFragmentInput input, uint slot, float2 uv)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	const uint element = material.Textures[slot];
 	// A branch rather than an indexed sampler array, which would need another device feature.
 	if (material.Samplers[slot] == 1)
@@ -123,7 +126,7 @@ float4 RavenSample(RavenRepeatTexture parameter, float2 uv)
 	[[vk::binding(RAVEN_SCENE_MATERIAL_VALUES, 2)]] StructuredBuffer<Type> RavenParameterBlocks; \
 	Type RavenGetParametersOf(uint materialSlot) \
 	{ \
-		const MaterialData material = RavenMaterials[materialSlot]; \
+		const RavenMaterialData material = RavenMaterials[materialSlot]; \
 		return RavenParameterBlocks[material.ValueOffset / max(material.ValueCount, 1u)]; \
 	} \
 	Type RavenGetParameters(RavenFragmentInput input) \
@@ -139,8 +142,10 @@ float4 RavenSample(RavenRepeatTexture parameter, float2 uv)
 //
 // The engine runs it after the object transform, in world space, and clamps the result to the bound.
 // It may read the material's values with RavenGetParametersOf(input.Material), the time with
-// RavenGetFrame(), and textures with SampleLevel (the vertex stage has no implicit mip level). Normals are not re-derived; define RAVEN_OFFSET_NORMAL and
-// float3 RavenOffsetNormal(RavenOffsetInput input, float3 normal) to return new ones.
+// RavenGetFrame(), and textures with SampleLevel (the vertex stage has no implicit mip level). Normals are not
+// re-derived; define RAVEN_OFFSET_NORMAL and float3 RavenOffsetNormal(RavenOffsetInput input, float3 normal) to
+// return new ones. The offset's own motion is not tracked for temporal anti-aliasing (only the object's is), so
+// offsets that move fast, such as foliage in strong wind, look soft under it.
 struct RavenOffsetInput
 {
 	// The vertex in the mesh's own space.
@@ -158,7 +163,7 @@ struct RavenOffsetInput
 // One 16-byte member of the material's parameter block, in declaration order; zero past them.
 float4 RavenMaterialValue(RavenFragmentInput input, uint index)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	return index < material.ValueCount ? RavenMaterialValues[material.ValueOffset + index] : float4(0, 0, 0, 0);
 }
 
@@ -169,7 +174,7 @@ float4 RavenMaterialValue(RavenFragmentInput input, uint index)
 // The material's texture coordinates: the mesh's UV times the material's uv-scale plus its uv-offset.
 float2 RavenMaterialUV(RavenFragmentInput input)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	return input.UV * material.UvTransform.xy + material.UvTransform.zw;
 }
 
@@ -178,6 +183,13 @@ float4 RavenSampleBaseColor(RavenFragmentInput input)
 {
 	const float4 texel = RavenMaterialTexture(input, 0, RavenMaterialUV(input));
 	return float4(texel.rgb * input.Color, texel.a);
+}
+
+// The material's opacity alone: its base-color texture's alpha times the material's. The shadow pass's cut-out
+// program reads only this, without the normal, ORM and emissive maps RavenGetSurface samples.
+float RavenMaterialAlpha(RavenFragmentInput input)
+{
+	return RavenMaterialTexture(input, 0, RavenMaterialUV(input)).a * RavenMaterials[input.Material].BaseColor.a;
 }
 
 // A physically based surface in the glTF metallic-roughness model (docs/VisualQualityDesign.md, T6).
@@ -201,15 +213,17 @@ struct RavenSurface
 
 // The surface the material file describes: the base color, the normal map, the packed
 // occlusion-roughness-metallic map and the emissive map, each times the material's factors. A shader
-// may change any member before passing it to RavenShade.
+// may change any member before passing it to RavenShade. In a material with a shader line the four texture slots
+// hold the shader's named textures in declaration order instead, so a shader with named textures sets the members
+// those slots would feed (its first texture is read as the base color, the second as the normal map, and so on).
 RavenSurface RavenGetSurface(RavenFragmentInput input)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	const float2 uv = RavenMaterialUV(input);
 	RavenSurface surface;
 	const float4 base = RavenMaterialTexture(input, 0, uv);
 	surface.BaseColor = base.rgb * input.Color;
-	surface.Alpha = base.a * material.BaseColor.a;
+	surface.Alpha = RavenMaterialAlpha(input);
 	float3 normal = normalize(input.Normal);
 	if (material.Textures.y != 0)
 	{
@@ -237,8 +251,6 @@ void RavenClipAlpha(RavenFragmentInput input, float alpha)
 		clip(alpha - RavenMaterials[input.Material].AlphaCutoff);
 }
 
-static const float RavenPi = 3.14159265;
-
 // How far the surface moved on screen since the previous frame, in texture coordinates: this frame's
 // position without jitter less the previous frame's.
 float2 RavenMotion(RavenFragmentInput input)
@@ -257,28 +269,6 @@ RavenSceneOutput RavenOutput(RavenFragmentInput input, float4 color)
 	return output;
 }
 
-// GGX normal distribution.
-float RavenDistribution(float noh, float alpha)
-{
-	const float a2 = alpha * alpha;
-	const float d = noh * noh * (a2 - 1.0) + 1.0;
-	return a2 / (RavenPi * d * d);
-}
-
-// Height-correlated Smith visibility for GGX, which includes the 1 / (4 n.l n.v) of the BRDF.
-float RavenVisibility(float nov, float nol, float alpha)
-{
-	const float a2 = alpha * alpha;
-	const float lambdaV = nol * sqrt(nov * nov * (1.0 - a2) + a2);
-	const float lambdaL = nov * sqrt(nol * nol * (1.0 - a2) + a2);
-	return 0.5 / max(lambdaV + lambdaL, 1.0e-5);
-}
-
-float3 RavenFresnel(float3 f0, float voh)
-{
-	return f0 + (1.0 - f0) * pow(1.0 - voh, 5.0);
-}
-
 // The split-sum environment BRDF, analytic (Karis): the scale and bias applied to F0 for light arriving from
 // every direction. The precomputed table replaces it once the sky's maps exist (V4).
 float2 RavenEnvironmentBrdf(float nov, float roughness)
@@ -291,21 +281,15 @@ float2 RavenEnvironmentBrdf(float nov, float roughness)
 }
 
 // One of the sky's maps (docs/VisualQualityDesign.md, V4), an equirectangular image, in a world direction at a
-// level of detail: u = 0.5 looks along +X, v = 0 is the zenith (Raven/Renderer/SkyImage.hpp).
+// level of detail (Raven/Equirect.hlsli).
 float3 RavenSampleSky(uint element, float3 direction, float lod)
 {
-	float2 uv = float2(0.5 - atan2(direction.y, direction.x) / (2.0 * RavenPi), acos(clamp(direction.z, -1.0, 1.0)) / RavenPi);
-	uint width;
-	uint height;
-	uint levels;
-	RavenTextures[NonUniformResourceIndex(element)].GetDimensions(0, width, height, levels);
-	const float rows = max(float(height) * exp2(-lod), 1.0);
-	uv.y = clamp(uv.y, 0.5 / rows, 1.0 - 0.5 / rows);
-	return RavenTextures[NonUniformResourceIndex(element)].SampleLevel(RavenSamplers[1], uv, lod).rgb;
+	return RavenSampleEquirect(element, direction, lod);
 }
 
 #include "Shadows.hlsli"
 #include "LocalLights.hlsli"
+#include "Decals.hlsli"
 #include "Fog.hlsli"
 
 // A shaded color seen through the scene's height fog (docs/VisualQualityDesign.md, V7), from the camera to this surface.
@@ -315,6 +299,20 @@ float3 RavenFogSurface(RavenFragmentInput input, float3 color)
 	const float distance = length(toSurface);
 	return RavenApplyFog(RavenFrameData, color, RavenFrameData.CameraPosition.xyz, toSurface / max(distance, 1.0e-4),
 		distance);
+}
+
+// A shaded color under the game's screen mask (docs/VisualQualityDesign.md, V8): darkened and grayed where the mask
+// hides this surface's place on the ground, read by world X and Y and filtered between the grid's values.
+float3 RavenMaskSurface(RavenFragmentInput input, float3 color)
+{
+	const uint element = asuint(RavenFrameData.Mask.x);
+	if (element == 0u)
+		return color;
+	const float2 uv = (input.WorldPosition.xy - RavenFrameData.MaskArea.xy) * RavenFrameData.MaskArea.zw;
+	const float shown = RavenTextures[NonUniformResourceIndex(element)].SampleLevel(RavenSamplers[0], uv, 0.0).r;
+	const float3 gray = dot(color, float3(0.2126, 0.7152, 0.0722));
+	const float3 hidden = lerp(gray, color, RavenFrameData.Mask.z) * RavenFrameData.Mask.y;
+	return lerp(hidden, color, shown);
 }
 
 // The ambient occlusion this pixel receives (docs/VisualQualityDesign.md, V7), 0 closed to 1 open: the half-resolution
@@ -349,14 +347,16 @@ float RavenAmbientOcclusion(RavenFragmentInput input)
 
 // The surface lit by the sun and the sky in real-world units and exposed by the camera
 // (docs/VisualQualityDesign.md, V-D), with the sun's cascaded shadow (T8), the sky's reflections and diffuse
-// light (V4), the local lights (V6), ambient occlusion and height fog (V7): GGX specular with height-correlated Smith visibility and Schlick
-// Fresnel, Lambert diffuse, and multiple-scattering energy compensation, so rough metals do not darken.
+// light (V4), the local lights (V6), ambient occlusion and height fog (V7), over the surface's decals (V8): GGX specular with height-correlated
+// Smith visibility and Schlick Fresnel, Lambert diffuse, and multiple-scattering energy compensation, so rough
+// metals do not darken.
 // Unlit materials return their base color as it should appear on screen, without exposure.
 float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	if ((material.Flags & RAVEN_MATERIAL_LIT) == 0)
-		return RavenFogSurface(input, surface.BaseColor);
+		return RavenMaskSurface(input, RavenFogSurface(input, surface.BaseColor));
+	RavenApplyDecals(input, surface);
 	const float3 n = surface.Normal;
 	const float3 v = normalize(RavenFrameData.CameraPosition.xyz - input.WorldPosition);
 	const float3 l = -RavenFrameData.SunDirection.xyz;
@@ -365,7 +365,7 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	const float nol = saturate(dot(n, l));
 	const float noh = saturate(dot(n, h));
 	const float voh = saturate(dot(v, h));
-	const float roughness = clamp(surface.Roughness, 0.045, 1.0);
+	const float roughness = clamp(surface.Roughness, RavenMinRoughness, 1.0);
 	const float alpha = roughness * roughness;
 	const float3 f0 = lerp(float3(0.04, 0.04, 0.04), surface.BaseColor, surface.Metallic);
 	const float3 diffuseColor = surface.BaseColor * (1.0 - surface.Metallic);
@@ -401,7 +401,7 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	const float3 local = RavenLocalLights(input, surface, v, roughness, f0, diffuseColor, energy);
 	float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;
 	// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)
-	color = RavenFogSurface(input, color);
+	color = RavenMaskSurface(input, RavenFogSurface(input, color));
 	if (asuint(RavenFrameData.Debug.x) == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
 	// The ambient occlusion view shows the occlusion itself, unexposed (T14).
@@ -410,11 +410,12 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	return color;
 }
 
-// A plain surface of the given albedo with the material's own roughness, metallic and emission: what
-// version-2 shaders called; kept so they need no change.
+// Compatibility only: a plain surface of the given albedo with the material's own roughness, metallic and emission,
+// what version-2 shaders called, kept so they need no change. It skips the normal, ORM and emissive maps and the
+// material's UV transform; new shaders call RavenGetSurface and RavenShade.
 float3 RavenApplyLighting(RavenFragmentInput input, float3 albedo)
 {
-	const MaterialData material = RavenMaterials[input.Material];
+	const RavenMaterialData material = RavenMaterials[input.Material];
 	RavenSurface surface;
 	surface.BaseColor = albedo;
 	surface.Alpha = 1.0;

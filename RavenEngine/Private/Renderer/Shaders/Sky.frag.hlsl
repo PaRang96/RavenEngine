@@ -3,9 +3,10 @@
 // motion is the camera's. The scene's height fog lies over it (V7).
 #include "Environment.hlsli"
 #include "Fog.hlsli"
+#include "Raven/Common.hlsli"
 
 // The frame, for the fog between the camera and the sky (V7).
-[[vk::binding(0, 1)]] ConstantBuffer<FrameData> RavenFrameData;
+[[vk::binding(0, 1)]] ConstantBuffer<RavenFrameRecord> RavenFrameData;
 
 struct SkyConstants
 {
@@ -38,7 +39,7 @@ SkyOutput PSMain(float4 position : SV_Position)
 	const float c = Constants.Rotation.x;
 	const float s = Constants.Rotation.y;
 	const float3 turned = float3(c * direction.x - s * direction.y, s * direction.x + c * direction.y, direction.z);
-	float3 radiance = SampleEquirect(asuint(Constants.Source.x), turned, 0.0) * Constants.Source.y;
+	float3 radiance = RavenSampleEquirect(asuint(Constants.Source.x), turned, 0.0) * Constants.Source.y;
 	// The computed sky's sun: a disc, darker toward its rim.
 	const float cosine = dot(direction, Constants.Sun.xyz);
 	if (Constants.Rotation.w > 0.0 && cosine > Constants.Rotation.z)
@@ -50,6 +51,6 @@ SkyOutput PSMain(float4 position : SV_Position)
 	const float3 sky = RavenApplyFog(RavenFrameData, radiance * Constants.Source.w, RavenFrameData.CameraPosition.xyz, direction,
 		RavenFogSkyDistance);
 	output.Color = float4(sky, 1.0);
-	output.Motion = float2(65504.0, 65504.0);
+	output.Motion = RavenCameraMotion;
 	return output;
 }

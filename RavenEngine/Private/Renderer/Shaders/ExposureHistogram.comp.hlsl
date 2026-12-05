@@ -2,6 +2,7 @@
 // cd/m², RAVEN_EXPOSURE_BINS bins of log2 luminance from 2^-10 to 2^20, from one pixel in each block of
 // RAVEN_EXPOSURE_SAMPLE_STRIDE texels across. The scene holds
 // exposed values, so each is divided by the exposure the frame used.
+#include "Raven/Common.hlsli"
 #include "Raven/Limits.hlsli"
 
 [[vk::binding(0, 0)]] Texture2D<float4> RavenTextures[];
@@ -34,7 +35,7 @@ void CSMain(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
 	if (texel.x < Exposure.Width && texel.y < Exposure.Height)
 	{
 		const float3 color = RavenTextures[Exposure.Element].Load(int3(texel, 0)).rgb;
-		const float luminance = dot(color, float3(0.2126, 0.7152, 0.0722)) * Exposure.InverseExposure;
+		const float luminance = RavenLuminance(color) * Exposure.InverseExposure;
 		if (luminance > 0.0 && !isinf(luminance) && !isnan(luminance))
 		{
 			const float position = saturate((log2(luminance) - MinLog) / LogRange);

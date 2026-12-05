@@ -1,6 +1,5 @@
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 
-#include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -9,20 +8,16 @@
 
 namespace Raven
 {
-	VulkanBuffer::VulkanBuffer(const VulkanDevice& device,
-		const VulkanPhysicalDevice& physicalDevice,
-		std::span<const std::byte> data, VkBufferUsageFlags usage)
-		: VulkanBuffer(device, physicalDevice, static_cast<VkDeviceSize>(data.size()), usage)
+	VulkanBuffer::VulkanBuffer(const VulkanDevice& device, std::span<const std::byte> data, VkBufferUsageFlags usage)
+		: VulkanBuffer(device, static_cast<VkDeviceSize>(data.size()), usage)
 	{
 		Write(data);
 	}
 
-	VulkanBuffer::VulkanBuffer(const VulkanDevice& device,
-		const VulkanPhysicalDevice& physicalDevice, VkDeviceSize size, VkBufferUsageFlags usage, Mapping mapping)
+	VulkanBuffer::VulkanBuffer(const VulkanDevice& device, VkDeviceSize size, VkBufferUsageFlags usage, Mapping mapping)
 		: m_Memory(&device.GetMemory()), m_Size(size), m_DeviceLocal(mapping == Mapping::DeviceLocal)
 	{
-		if (device.Get() == VK_NULL_HANDLE || physicalDevice.Handle == VK_NULL_HANDLE ||
-			size == 0 || usage == 0)
+		if (device.Get() == VK_NULL_HANDLE || size == 0 || usage == 0)
 			throw std::runtime_error("Invalid Vulkan buffer parameters");
 		VkBufferCreateInfo bufferInfo{};
 		bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;

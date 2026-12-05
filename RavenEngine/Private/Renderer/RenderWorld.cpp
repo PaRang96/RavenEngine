@@ -4,6 +4,7 @@
 #include "Renderer/DrawChecks.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Raven/Core/Log.hpp"
+#include "Raven/Components/OutlineComponent.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
@@ -37,6 +38,21 @@ namespace Raven
 			static std::atomic<std::uint64_t> next{ 0 };
 			return next.fetch_add(1, std::memory_order_relaxed) + 1;
 		}
+
+		// An outline's record word (RAVEN_OUTLINE_* in Shaders/Raven/Limits.hlsli): the color as sRGB bytes, the width
+		// rounded to whole pixels from 1 to the most, and whether it shows through what stands in front.
+		std::uint32_t PackOutline(const ECS::OutlineComponent& outline) noexcept
+		{
+			const auto byte = [](float value)
+			{
+				return static_cast<std::uint32_t>(std::lround((std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f) * 255.0f));
+			};
+			const float width = std::isfinite(outline.WidthPixels) ? outline.WidthPixels : 1.0f;
+			const auto pixels = static_cast<std::uint32_t>(std::clamp(std::lround(width), 1l, long{ RAVEN_OUTLINE_MAX_WIDTH }));
+			return byte(outline.Color.X) | byte(outline.Color.Y) << 8 | byte(outline.Color.Z) << 16 |
+				(pixels - 1) << RAVEN_OUTLINE_WIDTH_SHIFT | RAVEN_OUTLINE_PRESENT |
+				(outline.Visibility == ECS::OutlineVisibility::Always ? std::uint32_t{ RAVEN_OUTLINE_ALWAYS } : 0u);
+		}
 	}
 
 	// Reads registry and scene internals as Scene does; every borrowed pool view is used only
@@ -53,6 +69,7 @@ namespace Raven
 			  m_Worlds(registry.GetPool(ECS::ComponentTraits<ECS::WorldTransformComponent>::Info)),
 			  m_Materials(registry.GetPool(ECS::ComponentTraits<ECS::MaterialComponent>::Info)),
 			  m_Sprites(registry.GetPool(ECS::ComponentTraits<ECS::SpriteComponent>::Info)),
+			  m_Outlines(registry.GetPool(ECS::ComponentTraits<ECS::OutlineComponent>::Info)),
 			  m_Owners(registry.GetIterationState().Owners)
 		{
 		}
@@ -67,6 +84,7 @@ namespace Raven
 			std::fill(state.SlotOfIndex.begin(), state.SlotOfIndex.end(), RenderWorld::State::NoSlot);
 			std::fill(state.SpriteSlotOfIndex.begin(), state.SpriteSlotOfIndex.end(), RenderWorld::State::NoSlot);
 			state.SpriteCount = 0;
+			state.OutlineCount = 0;
 			state.Blended.clear();
 			state.PendingMeshes.clear();
 			state.NextSequence = 0;
@@ -247,11 +265,15 @@ namespace Raven
 						const auto material = m_Materials.Find(entity);
 						const bool materialChanged = material != Pool::NoIndex && m_Materials.Ticks[material] > since;
 						const bool meshChanged = m_Meshes.Ticks[dense] > since;
-						if (!meshChanged && !materialChanged && !(world != Pool::NoIndex && m_Worlds.Ticks[world] > since))
+						const auto outline = m_Outlines.Find(entity);
+						const bool outlineChanged = outline != Pool::NoIndex && m_Outlines.Ticks[outline] > since;
+						if (!meshChanged && !materialChanged && !outlineChanged &&
+							!(world != Pool::NoIndex && m_Worlds.Ticks[world] > since))
 							continue;
-						// A hidden non-finite object reports itself when rewritten, so it takes the full write.
+						// A hidden non-finite object reports itself when rewritten, so it takes the full write; so does a
+						// changed outline, which the outline count follows.
 						auto& object = state.Objects[slot];
-						if (meshChanged || materialChanged || (object.Flags & GpuObjectNonFinite) != 0)
+						if (meshChanged || materialChanged || outlineChanged || (object.Flags & GpuObjectNonFinite) != 0)
 						{
 							followUp.Rewrites.push_back({ slot, materialChanged, meshChanged });
 							continue;
@@ -368,6 +390,8 @@ namespace Raven
 			auto& state = m_State;
 			ReleaseGroup(state.Objects[slot].Group);
 			ReleaseMaterial(state.Objects[slot].Material);
+			if (state.Objects[slot].Outline != 0)
+				--state.OutlineCount;
 			if (state.Sources[slot].Blended != RenderWorld::State::NoSlot)
 				RemoveBlended(slot);
 			if (state.Sources[slot].Sprite)
@@ -470,7 +494,6 @@ namespace Raven
 			return slot;
 		}
 
-		// Fills a slot's record from its file or inline values, leasing the textures it samples.
 		// Reports a material whose shader parameters cannot be used, once per material revision.
 		void ReportMaterial(const MaterialEntry& entry, const std::string& problem)
 		{
@@ -845,6 +868,11 @@ namespace Raven
 			object.Tint = mesh.Tint;
 			object.Flags = mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
 				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u;
+			// The outline (V8), which the count of outlined objects follows.
+			const auto outline = m_Outlines.Find(entity);
+			const auto outlineWord = outline == Pool::NoIndex ? 0u : PackOutline(m_Outlines.At<ECS::OutlineComponent>(outline));
+			state.OutlineCount = state.OutlineCount - (object.Outline != 0 ? 1u : 0u) + (outlineWord != 0 ? 1u : 0u);
+			object.Outline = outlineWord;
 			nonFinite = nonFinite || !IsFinite(mesh.Tint);
 			if (nonFinite)
 				ReportNonFinite(entity);
@@ -929,6 +957,7 @@ namespace Raven
 		const Pool m_Worlds;
 		const Pool m_Materials;
 		const Pool m_Sprites;
+		const Pool m_Outlines;
 		const std::uint32_t* m_Owners;
 	};
 
@@ -995,7 +1024,8 @@ namespace Raven
 				registry.SubscribeLifecycle<ECS::StaticMeshComponent>(),
 				registry.SubscribeLifecycle<ECS::WorldTransformComponent>(),
 				registry.SubscribeLifecycle<ECS::MaterialComponent>(),
-				registry.SubscribeLifecycle<ECS::SpriteComponent>() };
+				registry.SubscribeLifecycle<ECS::SpriteComponent>(),
+				registry.SubscribeLifecycle<ECS::OutlineComponent>() };
 			rebuild = true;
 		}
 		// Every sprite's group names the quad, so a different one rebuilds.
@@ -1005,7 +1035,7 @@ namespace Raven
 			rebuild = true;
 		}
 		// Batches from different subscriptions stay valid together: each read trims only its own type.
-		std::array<ECS::LifecycleBatch, 4> batches{};
+		std::array<ECS::LifecycleBatch, std::tuple_size_v<decltype(state.Subscriptions)>> batches{};
 		for (std::size_t index = 0; index < batches.size(); ++index)
 		{
 			batches[index] = registry.ReadLifecycle(state.Subscriptions[index]);

@@ -4,7 +4,7 @@
 
 float4 PSMain(float4 position : SV_Position) : SV_Target0
 {
-	const float3 normal = EnvironmentDirection(position.xy / Constants.Target.xy);
+	const float3 normal = RavenEquirectDirection(position.xy / Constants.Target.xy);
 	float width;
 	float height;
 	float levels;

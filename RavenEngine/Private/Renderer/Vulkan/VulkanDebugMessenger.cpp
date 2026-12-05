@@ -14,14 +14,21 @@ namespace Raven
 			VkDebugUtilsMessageSeverityFlagBitsEXT severity,
 			VkDebugUtilsMessageTypeFlagsEXT,
 			const VkDebugUtilsMessengerCallbackDataEXT* data,
-			void*)
+			void*) noexcept
 		{
-			if (data && data->pMessage)
+			// An exception must not unwind through the Vulkan loader; a message that cannot be logged is dropped.
+			try
 			{
-				const LogLevel level =
-					(severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
-					? LogLevel::Error : LogLevel::Warning;
-				Log(level, data->pMessage);
+				if (data && data->pMessage)
+				{
+					const LogLevel level =
+						(severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+						? LogLevel::Error : LogLevel::Warning;
+					Log(level, data->pMessage);
+				}
+			}
+			catch (...)
+			{
 			}
 			return VK_FALSE;
 		}

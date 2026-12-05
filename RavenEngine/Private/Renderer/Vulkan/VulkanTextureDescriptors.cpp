@@ -32,8 +32,9 @@ namespace Raven
 					BindlessCapacity,
 					// Compute reads render-graph images, such as the depth range (docs/VisualQualityDesign.md, T8).
 					VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-				VkDescriptorSetLayoutBinding{ 1, VK_DESCRIPTOR_TYPE_SAMPLER,
-					static_cast<std::uint32_t>(SamplerCount), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr }
+				// Compute filters through them too, such as bloom's chain (V8).
+				VkDescriptorSetLayoutBinding{ 1, VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<std::uint32_t>(SamplerCount),
+					VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr }
 			};
 			const std::array<VkDescriptorBindingFlags, 2> flags
 			{

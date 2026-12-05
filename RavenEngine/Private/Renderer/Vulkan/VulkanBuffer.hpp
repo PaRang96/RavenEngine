@@ -8,8 +8,6 @@
 
 namespace Raven
 {
-	struct VulkanPhysicalDevice;
-
 	class VulkanBuffer
 	{
 	public:
@@ -22,12 +20,8 @@ namespace Raven
 			DeviceLocal
 		};
 
-		VulkanBuffer(const VulkanDevice& device,
-			const VulkanPhysicalDevice& physicalDevice,
-			VkDeviceSize size, VkBufferUsageFlags usage, Mapping mapping = Mapping::PerWrite);
-		VulkanBuffer(const VulkanDevice& device,
-			const VulkanPhysicalDevice& physicalDevice,
-			std::span<const std::byte> data, VkBufferUsageFlags usage);
+		VulkanBuffer(const VulkanDevice& device, VkDeviceSize size, VkBufferUsageFlags usage, Mapping mapping = Mapping::PerWrite);
+		VulkanBuffer(const VulkanDevice& device, std::span<const std::byte> data, VkBufferUsageFlags usage);
 		~VulkanBuffer();
 
 		VkBuffer Get() const { return m_Buffer; }

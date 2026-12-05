@@ -119,7 +119,6 @@ namespace Raven
 		const ShadowSettings& settings, bool depthClamp, std::optional<ShadowFit> fit)
 	{
 		ShadowCascades result;
-		result.ClampsDepth = depthClamp;
 		const auto count = std::min(settings.Cascades, MaxShadowCascades);
 		if (count == 0 || settings.Resolution == 0 || !(settings.Distance > 0.0f) || !IsFinite(sunDirection) ||
 			Dot(sunDirection, sunDirection) < 1.0e-8f)

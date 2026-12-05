@@ -2,9 +2,8 @@
 
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Raven/Renderer/CameraView.hpp"
-#include "Renderer/Vulkan/LitShaderInterfaces.hpp"
+#include "Renderer/Vulkan/EngineShaderInterfaces.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
-#include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 #include "Renderer/Visibility.hpp"
 
@@ -13,13 +12,13 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace Raven
 {
 	namespace
 	{
-		constexpr float Pi = 3.14159265f;
 		// The shaders' shape numbers are the component's.
 		static_assert(static_cast<std::uint32_t>(ECS::LocalLightShape::Point) == RAVEN_LIGHT_POINT &&
 			static_cast<std::uint32_t>(ECS::LocalLightShape::Sphere) == RAVEN_LIGHT_SPHERE &&
@@ -52,8 +51,7 @@ namespace Raven
 		}
 	};
 
-	VulkanLights::VulkanLights(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanFrameTimeline& timeline, VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> words)
+	VulkanLights::VulkanLights(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> words)
 		: m_DeviceOwner(device), m_Timeline(timeline), m_Device(device.Get())
 	{
 		try
@@ -66,14 +64,16 @@ namespace Raven
 			CheckVulkanResult(vkCreatePipelineLayout(m_Device, &layout, nullptr, &m_Layout), "vkCreatePipelineLayout (light clusters)");
 			for (std::size_t slot = 0; slot < FrameSlots; ++slot)
 			{
-				m_Lights[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice, MaxLocalLights * sizeof(GpuLocalLight),
+				m_Lights[slot] = std::make_unique<VulkanBuffer>(device, MaxLocalLights * sizeof(GpuLocalLight),
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VulkanBuffer::Mapping::Persistent);
-				m_Ranges[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice, (ClusterCount + 1) * 2 * sizeof(std::uint32_t),
+				m_Decals[slot] = std::make_unique<VulkanBuffer>(device, MaxDecals * sizeof(GpuDecal),
+					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VulkanBuffer::Mapping::Persistent);
+				m_Ranges[slot] = std::make_unique<VulkanBuffer>(device, (ClusterCount + 1) * 4 * sizeof(std::uint32_t),
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanBuffer::Mapping::DeviceLocal);
-				m_Indices[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice,
-					ClusterCount * ClusterMaxLights * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+				m_Indices[slot] = std::make_unique<VulkanBuffer>(device,
+					ClusterCount * (ClusterMaxLights + ClusterMaxDecals) * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 					VulkanBuffer::Mapping::DeviceLocal);
-				m_Matrices[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice, MaxShadowTiles * sizeof(Mat4),
+				m_Matrices[slot] = std::make_unique<VulkanBuffer>(device, MaxShadowTiles * sizeof(Mat4),
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VulkanBuffer::Mapping::Persistent);
 			}
 			m_Pipeline = CreatePipeline(words);
@@ -96,6 +96,7 @@ namespace Raven
 		for (std::size_t slot = 0; slot < FrameSlots; ++slot)
 		{
 			m_Lights[slot].reset();
+			m_Decals[slot].reset();
 			m_Ranges[slot].reset();
 			m_Indices[slot].reset();
 			m_Matrices[slot].reset();
@@ -131,12 +132,13 @@ namespace Raven
 		m_Pipeline = std::move(next);
 	}
 
-	std::array<VkDescriptorBufferInfo, 4> VulkanLights::GetBuffers(std::size_t slot) const
+	std::array<VkDescriptorBufferInfo, VulkanLights::BufferCount> VulkanLights::GetBuffers(std::size_t slot) const
 	{
 		return { VkDescriptorBufferInfo{ m_Lights.at(slot)->Get(), 0, VK_WHOLE_SIZE },
 			VkDescriptorBufferInfo{ m_Ranges.at(slot)->Get(), 0, VK_WHOLE_SIZE },
 			VkDescriptorBufferInfo{ m_Indices.at(slot)->Get(), 0, VK_WHOLE_SIZE },
-			VkDescriptorBufferInfo{ m_Matrices.at(slot)->Get(), 0, VK_WHOLE_SIZE } };
+			VkDescriptorBufferInfo{ m_Matrices.at(slot)->Get(), 0, VK_WHOLE_SIZE },
+			VkDescriptorBufferInfo{ m_Decals.at(slot)->Get(), 0, VK_WHOLE_SIZE } };
 	}
 
 	std::span<const VulkanLights::ShadowLight> VulkanLights::GetShadows(std::size_t slot) const
@@ -144,8 +146,8 @@ namespace Raven
 		return std::span(m_Shadows.at(slot)).first(m_ShadowCounts.at(slot));
 	}
 
-	VulkanLights::Listed VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, const Mat4& view,
-		const Mat4& viewProjection, Vec3 cameraPosition)
+	VulkanLights::Listed VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals,
+		const Mat4& view, const Mat4& viewProjection, Vec3 cameraPosition)
 	{
 		// The lights whose reach touches the view, nearest first when there are more than the buffer holds.
 		const ViewFrustum frustum(viewProjection);
@@ -186,8 +188,8 @@ namespace Raven
 			// Point, sphere and spot: intensity in candela, as if the light shone everywhere, so a spot's cone does not
 			// change its brightness. Rect: the luminance in cd/m² of a panel shining from one side.
 			const bool rect = light.Shape == ECS::LocalLightShape::Rect;
-			const float strength = rect ? light.Lumens / (Pi * std::max(light.Width * light.Height, 1.0e-6f)) :
-				light.Lumens / (4.0f * Pi);
+			const float strength = rect ? light.Lumens / (std::numbers::pi_v<float> * std::max(light.Width * light.Height, 1.0e-6f)) :
+				light.Lumens / (4.0f * std::numbers::pi_v<float>);
 			record.Color = { light.Color.X * strength, light.Color.Y * strength, light.Color.Z * strength,
 				std::bit_cast<float>(static_cast<std::uint32_t>(light.Shape)) };
 			record.Forward = { light.Forward.X, light.Forward.Y, light.Forward.Z, rect ? light.Width * 0.5f : light.Radius };
@@ -270,14 +272,87 @@ namespace Raven
 			tile += tiles;
 		}
 		m_ShadowCounts.at(slot) = shadowCount;
+		listed.DecalCount = UploadDecals(slot, decals, frustum, view, cameraPosition, listed);
 		return listed;
+	}
+
+	// The decals whose boxes touch the view (V8), the nearest MaxDecals when there are more, written in their sort
+	// order so each cluster lists them lowest first and a higher order shades over a lower one.
+	std::uint32_t VulkanLights::UploadDecals(std::size_t slot, std::span<const Decal> decals, const ViewFrustum& frustum,
+		const Mat4& view, Vec3 cameraPosition, Listed& listed)
+	{
+		m_DecalBounds.clear();
+		m_DecalOrder.clear();
+		for (std::uint32_t index = 0; index < decals.size(); ++index)
+		{
+			const auto& world = decals[index].World;
+			const Vec3 center{ world(0, 3), world(1, 3), world(2, 3) };
+			const Vec3 x{ world(0, 0), world(1, 0), world(2, 0) };
+			const Vec3 y{ world(0, 1), world(1, 1), world(2, 1) };
+			const Vec3 z{ world(0, 2), world(1, 2), world(2, 2) };
+			// The farthest corner of the box from its center.
+			float radius = 0.0f;
+			for (const Vec3 corner : { x + y + z, x - y + z, y - x + z, z - x - y })
+				radius = std::max(radius, std::sqrt(Dot(corner, corner)) * 0.5f);
+			m_DecalBounds.push_back({ center.X, center.Y, center.Z, radius });
+			if (decals[index].Color.W <= 0.0f)
+				continue;
+			bool inside = true;
+			for (const auto& plane : frustum.GetPlanes())
+				if (plane[0] * center.X + plane[1] * center.Y + plane[2] * center.Z + plane[3] < -radius)
+					inside = false;
+			if (!inside)
+				continue;
+			const Vec3 offset = center - cameraPosition;
+			m_DecalOrder.emplace_back(Dot(offset, offset), index);
+		}
+		if (m_DecalOrder.size() > MaxDecals)
+		{
+			std::nth_element(m_DecalOrder.begin(), m_DecalOrder.begin() + MaxDecals, m_DecalOrder.end());
+			m_DecalOrder.resize(MaxDecals);
+		}
+		std::sort(m_DecalOrder.begin(), m_DecalOrder.end(), [decals](const auto& a, const auto& b)
+		{
+			const auto orderA = decals[a.second].SortOrder;
+			const auto orderB = decals[b.second].SortOrder;
+			return orderA != orderB ? orderA < orderB : a.second < b.second;
+		});
+		auto* records = reinterpret_cast<GpuDecal*>(m_Decals.at(slot)->GetMapped());
+		std::uint32_t written = 0;
+		for (const auto& [distance, index] : m_DecalOrder)
+		{
+			const auto& decal = decals[index];
+			const auto& world = decal.World;
+			// The inverse of the box's linear part is the transpose of its normal matrix; the gatherer rejected boxes
+			// without one.
+			Mat4 normal;
+			if (!TryNormalMatrix(world, normal))
+				continue;
+			GpuDecal record{};
+			for (std::size_t row = 0; row < 3; ++row)
+			{
+				const Vec3 axis{ normal(0, row), normal(1, row), normal(2, row) };
+				record.WorldToDecal[row] = { axis.X, axis.Y, axis.Z,
+					-(axis.X * world(0, 3) + axis.Y * world(1, 3) + axis.Z * world(2, 3)) };
+			}
+			record.Color = decal.Color;
+			record.Bounds = m_DecalBounds[index];
+			record.Picture = { std::bit_cast<float>(decal.Texture), decal.EmissiveLuminance, 0.0f, 0.0f };
+			std::memcpy(records + written, &record, sizeof(record));
+			++written;
+			const auto& bounds = record.Bounds;
+			const float depth = -(view(2, 0) * bounds.X + view(2, 1) * bounds.Y + view(2, 2) * bounds.Z + view(2, 3));
+			listed.NearDepth = std::min(listed.NearDepth, depth - bounds.W);
+			listed.FarDepth = std::max(listed.FarDepth, depth + bounds.W);
+		}
+		return written;
 	}
 
 	void VulkanLights::Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet frameSet) const
 	{
 		const auto& vk = m_DeviceOwner.GetCommands();
 		// The index counter starts at zero; earlier frames' shading has finished reading the slot's lists.
-		vkCmdFillBuffer(commands, m_Ranges.at(slot)->Get(), ClusterCount * 2 * sizeof(std::uint32_t), sizeof(std::uint32_t), 0u);
+		vkCmdFillBuffer(commands, m_Ranges.at(slot)->Get(), ClusterCount * 4 * sizeof(std::uint32_t), sizeof(std::uint32_t), 0u);
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_CLEAR_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);

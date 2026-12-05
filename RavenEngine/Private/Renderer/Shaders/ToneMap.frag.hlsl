@@ -1,7 +1,9 @@
 // The output pass (docs/VisualQualityDesign.md, T4, V5): turns the scene's exposed linear HDR image into
-// display colors. In order: white balance, contrast and saturation around middle grey, the camera's tone
-// curve (AgX, Khronos PBR Neutral or ACES), sRGB encoding, and an optional grading table on the encoded colors.
+// display colors. In order: bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
+// curve (AgX, Khronos PBR Neutral or ACES), an optional grading table on the encoded colors, outlines (V8), and sRGB
+// encoding.
 #include "Raven/Bindless.hlsli"
+#include "Raven/Common.hlsli"
 #include "Raven/Limits.hlsli"
 
 struct ToneMapConstants
@@ -17,25 +19,13 @@ struct ToneMapConstants
 	// RGB: white-balance gains; W: contrast.
 	float4 Balance;
 	float Saturation;
-	float3 Padding;
+	// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
+	uint Bloom;
+	float BloomStrength;
+	// The outline's spreading step (V8, OutlineRows.comp.hlsl), 0 for no outlines.
+	uint Outline;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
-
-static const float3 LuminanceWeights = float3(0.2126, 0.7152, 0.0722);
-
-float3 EncodeSrgb(float3 value)
-{
-	const float3 low = value * 12.92;
-	const float3 high = 1.055 * pow(value, 1.0 / 2.4) - 0.055;
-	return select(value <= 0.0031308, low, high);
-}
-
-float3 DecodeSrgb(float3 value)
-{
-	const float3 low = value / 12.92;
-	const float3 high = pow((value + 0.055) / 1.055, 2.4);
-	return select(value <= 0.04045, low, high);
-}
 
 // AgX (Troy Sobotka), the minimal fit by Benjamin Wrensch: into AgX's working space, a log encoding from
 // -12.47 to +4.03 EV around middle grey, a sigmoid, and back to linear display colors.
@@ -112,15 +102,56 @@ float3 Grade(float3 encoded)
 	return lerp(first, second, t);
 }
 
+// The outline over this pixel (V8): its display color in RGB and its coverage in A. The rows image holds each pixel's
+// nearest outlined pixel along its row; the nearest along this column's rows is the nearest in the plane. A pixel
+// covers an outline as far out as the outline's width, fading over the pixel beyond, and an outlined pixel has none:
+// the line runs around objects, not over them.
+float4 OutlineAt(int2 pixel)
+{
+	uint width;
+	uint height;
+	RavenTextures[Constants.Outline].GetDimensions(width, height);
+	const uint none = RAVEN_OUTLINE_MAX_WIDTH * (RAVEN_OUTLINE_MAX_WIDTH + 1);
+	float4 result = 0.0;
+	for (int offset = -RAVEN_OUTLINE_MAX_WIDTH; offset <= RAVEN_OUTLINE_MAX_WIDTH; ++offset)
+	{
+		const int y = pixel.y + offset;
+		if (y < 0 || y >= int(height))
+			continue;
+		const float4 texel = RavenTextures[Constants.Outline].Load(int3(pixel.x, y, 0));
+		const uint code = uint(round(texel.a * 255.0));
+		if (code >= none)
+			continue;
+		const float across = float(code / RAVEN_OUTLINE_MAX_WIDTH);
+		if (offset == 0 && across == 0.0)
+			return 0.0;
+		const float reach = float(code % RAVEN_OUTLINE_MAX_WIDTH + 1u);
+		const float coverage = saturate(reach + 1.0 - sqrt(across * across + float(offset * offset)));
+		if (coverage > result.a)
+			result = float4(texel.rgb, coverage);
+	}
+	return result;
+}
+
 float4 PSMain(float4 position : SV_Position) : SV_Target0
 {
 	float3 color = max(RavenTextures[Constants.Input].Load(int3(int2(position.xy), 0)).rgb, 0.0);
+	// The lens spreads a share of the light into a glow, the mean of bloom's levels, so the image keeps its light.
+	if (Constants.Bloom != 0u)
+	{
+		uint width;
+		uint height;
+		RavenTextures[Constants.Input].GetDimensions(width, height);
+		const float3 glow = RavenTextures[Constants.Bloom].SampleLevel(RavenSamplers[0], position.xy / float2(width, height),
+			0).rgb * (1.0 / RAVEN_BLOOM_LEVELS);
+		color = lerp(color, max(glow, 0.0), Constants.BloomStrength);
+	}
 	color *= Constants.Balance.rgb;
 	// Contrast in log space around middle grey; saturation against the luminance.
 	const float contrast = Constants.Balance.w;
 	if (contrast != 1.0)
 		color = 0.18 * pow(max(color, 1.0e-6) / 0.18, contrast);
-	const float luminance = dot(color, LuminanceWeights);
+	const float luminance = dot(color, RavenLuminanceWeights);
 	color = max(lerp(luminance.xxx, color, Constants.Saturation), 0.0);
 
 	if (Constants.Curve == RAVEN_TONE_MAPPER_NEUTRAL)
@@ -132,11 +163,14 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 	color = saturate(color);
 
 	if (Constants.Table != 0u)
+		color = RavenDecodeSrgb(Grade(RavenEncodeSrgb(color)));
+	// Outlines are display colors: drawn over the finished image, untouched by the look.
+	if (Constants.Outline != 0u)
 	{
-		color = Grade(EncodeSrgb(color));
-		return float4(Constants.EncodeSrgb != 0 ? color : DecodeSrgb(color), 1.0);
+		const float4 outline = OutlineAt(int2(position.xy));
+		color = lerp(color, RavenDecodeSrgb(outline.rgb), outline.a);
 	}
 	if (Constants.EncodeSrgb != 0)
-		color = EncodeSrgb(color);
+		color = RavenEncodeSrgb(color);
 	return float4(color, 1.0);
 }

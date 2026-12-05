@@ -42,6 +42,8 @@ namespace
 	const AssetId NightSky = AssetId::Parse("f1f6657d-26cc-4d57-b052-2e52705d173e");
 	// The sample color grade (Content/Grading, docs/VisualQualityDesign.md, V5).
 	const AssetId WarmEveningGrade = AssetId::Parse("f4ccc541-bee3-4576-9b3b-2d0bee5ee699");
+	// The sample selection circle (Content/Textures/Decals, scripts/MakeDecalTexture.py, V8).
+	const AssetId SelectionRing = AssetId::Parse("6c3d60fe-a1e4-4c88-8045-c393a6a10656");
 	const AssetId Sphere = AssetId::Parse("79607ed4-7591-4672-b47b-7107b21ac4ac");
 	const AssetRef<AudioAsset> Win{ AssetId::Parse("ef451c5a-02db-4d81-89a1-ec2ea98ed719") };
 
@@ -459,6 +461,8 @@ namespace
 		// Ten formations of 300 units facing each other across the crossroad.
 		constexpr int formationColumns = 20, formationRows = 15;
 		constexpr float unitSpacing = 1.25f;
+		// Where the near middle formation's units stand, for their selection circles.
+		std::vector<Vec3> selectedFeet;
 		for (int formation = 0; formation < 10; ++formation)
 		{
 			const int side = formation / 5;
@@ -471,10 +475,50 @@ namespace
 					const auto name = "unit-" + std::to_string(formation) + "-" + std::to_string(row * formationColumns + column);
 					const float x = centerX + (static_cast<float>(column) - .5f * (formationColumns - 1)) * unitSpacing;
 					const float y = centerY + (static_cast<float>(row) - .5f * (formationRows - 1)) * unitSpacing;
-					scene.Mesh(name, Sphere, Pose({ x + random.Next(-.15f, .15f), y + random.Next(-.15f, .15f), .7f }, { .7f, .7f, 1.4f }),
-						team, FileMaterial(ArmorMaterial));
+					const Vec3 position{ x + random.Next(-.15f, .15f), y + random.Next(-.15f, .15f), .7f };
+					scene.Mesh(name, Sphere, Pose(position, { .7f, .7f, 1.4f }), team, FileMaterial(ArmorMaterial));
+					if (formation == 2 && row >= 10 && column >= 6 && column < 12)
+						selectedFeet.push_back({ position.X, position.Y, 0.0f });
 				}
 		}
+		// A selection (docs/VisualQualityDesign.md, V8): a block of the near middle formation outlined where seen, and
+		// a few of the far one outlined through whatever stands in front of them.
+		ECS::OutlineComponent selected;
+		selected.Color = { 1.0f, .82f, .25f, 1 };
+		selected.WidthPixels = 2.0f;
+		for (int row = 10; row < 15; ++row)
+			for (int column = 6; column < 12; ++column)
+				scene.Outline("unit-2-" + std::to_string(row * formationColumns + column), selected);
+		// Each selected unit stands in a selection circle, a decal on the ground around its feet that glows so it reads
+		// in shade; a glowing rally ring marks the crossroad, drawn over the road (V8).
+		ECS::DecalComponent circle;
+		circle.Texture.Id = SelectionRing;
+		circle.Color = { .55f, 1.0f, .45f, 1 };
+		circle.EmissiveLuminance = 3000.0f;
+		for (std::size_t index = 0; index < selectedFeet.size(); ++index)
+			scene.Decal("selection-" + std::to_string(index), Pose(selectedFeet[index], { 1.6f, 1.6f, .6f }), circle);
+		ECS::DecalComponent rally;
+		rally.Texture.Id = SelectionRing;
+		rally.Color = { .35f, .75f, 1.0f, .9f };
+		rally.EmissiveLuminance = 3000.0f;
+		rally.SortOrder = 1;
+		scene.Decal("rally", Pose({ 0, 0, 0 }, { 8, 8, 1 }), rally);
+		// Fog of war (the screen mask, V8): the near base and the selected units see their ground, and so do the tracked
+		// scouts in the far formation; the rest of the field is explored ground, dimmed and grayed.
+		scene.FogOfWar("fog-of-war", Samples::FogOfWarComponent{});
+		scene.Group("near-camp", Pose({ 0, -62, 0 }));
+		scene.Vision("near-camp", 52.0f);
+		for (int row = 10; row < 15; ++row)
+			for (int column = 6; column < 12; ++column)
+				scene.Vision("unit-2-" + std::to_string(row * formationColumns + column), 14.0f);
+		for (int column = 8; column < 12; ++column)
+			scene.Vision("unit-7-" + std::to_string(12 * formationColumns + column), 7.0f);
+		ECS::OutlineComponent tracked;
+		tracked.Color = { .45f, .85f, 1.0f, 1 };
+		tracked.WidthPixels = 3.0f;
+		tracked.Visibility = ECS::OutlineVisibility::Always;
+		for (int column = 8; column < 12; ++column)
+			scene.Outline("unit-7-" + std::to_string(12 * formationColumns + column), tracked);
 		// Forest patches along the east and west edges: a trunk and a crown per tree.
 		for (int index = 0; index < 300; ++index)
 		{
@@ -636,6 +680,12 @@ namespace
 		lens.ExposureEv100 = 3.0f;
 		lens.ExposureMode = ECS::CameraExposureMode::Automatic;
 		scene.Camera("main", Pose({ 0, -8.5f, 1.7f }, { 1, 1, 1 }, { -.04f, 0, 0 }), lens, {});
+		// A faintly glowing ward circle painted across the end of the far rug and the floor past it (V8).
+		ECS::DecalComponent ward;
+		ward.Texture.Id = SelectionRing;
+		ward.Color = { 1.0f, .78f, .35f, .85f };
+		ward.EmissiveLuminance = 2.5f;
+		scene.Decal("ward", Pose({ 0, 7.2f, 0 }, { 3, 3, .6f }), ward);
 		// Full moonlight and a dark night sky.
 		ECS::LightingComponent moon;
 		moon.Direction = Normalize(Vec3{ .30f, .60f, -.75f });

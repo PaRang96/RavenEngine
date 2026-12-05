@@ -6,22 +6,26 @@ set(include_arguments)
 if(DEFINED INCLUDE)
     set(include_arguments -I "${INCLUDE}")
 endif()
+set(compile_command "${DXC}" -spirv -fspv-target-env=vulkan1.2 -WX "${OPTIMIZATION}" ${include_arguments}
+    -T "${PROFILE}" -E "${ENTRY}" "${SOURCE}" -Fo "${OUTPUT}")
 if(DEFINED DEPENDENCIES)
-    # -MF lists the dependencies without compiling, so it runs as its own pass.
+    # -MF lists the dependencies without compiling, so it is its own DXC process. A two-command
+    # execute_process starts both at once (as a pipeline whose output nobody reads), so the scan,
+    # about 55 ms, overlaps the compile instead of preceding it (CQ2-RRES-06).
     execute_process(
         COMMAND "${DXC}" -spirv -fspv-target-env=vulkan1.2 ${include_arguments}
             -T "${PROFILE}" -E "${ENTRY}" "${SOURCE}" -MF "${DEPENDENCIES}"
-        RESULT_VARIABLE dependency_result
+        COMMAND ${compile_command}
+        RESULTS_VARIABLE results
     )
+    list(GET results 0 dependency_result)
+    list(GET results 1 compile_result)
     if(NOT dependency_result STREQUAL "0")
         message(FATAL_ERROR "DXC dependency scan failed (${dependency_result})")
     endif()
+else()
+    execute_process(COMMAND ${compile_command} RESULT_VARIABLE compile_result)
 endif()
-execute_process(
-    COMMAND "${DXC}" -spirv -fspv-target-env=vulkan1.2 -WX "${OPTIMIZATION}" ${include_arguments}
-        -T "${PROFILE}" -E "${ENTRY}" "${SOURCE}" -Fo "${OUTPUT}"
-    RESULT_VARIABLE compile_result
-)
 if(NOT compile_result STREQUAL "0")
     message(FATAL_ERROR "DXC failed (${compile_result})")
 endif()

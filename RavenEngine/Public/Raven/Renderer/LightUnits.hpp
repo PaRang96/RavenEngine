@@ -44,6 +44,8 @@ namespace Raven
 		inline constexpr float MinFogHalvingHeight = 0.1f;
 		inline constexpr float MaxFogHalvingHeight = 1.0e5f;
 		inline constexpr float MaxFogSunScattering = 0.95f;
+		// Emitted luminance (cd/m²) of materials and decals: past the sun's disc.
+		inline constexpr float MaxEmissiveLuminance = 1.0e9f;
 	}
 
 	// The linear sRGB color of a black body at kelvin (LightLimits::MinKelvin to MaxKelvin), scaled to luminance 1, so

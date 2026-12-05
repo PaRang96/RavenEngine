@@ -454,8 +454,9 @@ def live(executable, source, directory, capture=True):
             material_image = screenshot("material-replaced", puzzle, True)
             measurements["material"] = (start, time.perf_counter_ns(),
                                         "observed changed screenshot" if capture else "observed publication")
-            striped = originals[stripes].replace(b"albedo = lerp(albedo, parameters.StripeColor.rgb, parameters.StripeColor.a);",
-                                                 b"albedo = lerp(albedo, float3(0.1, 0.2, 0.9), 0.8);")
+            striped = originals[stripes].replace(
+                b"surface.BaseColor = lerp(surface.BaseColor, parameters.StripeColor.rgb, parameters.StripeColor.a);",
+                b"surface.BaseColor = lerp(surface.BaseColor, float3(0.1, 0.2, 0.9), 0.8);")
             check(striped != originals[stripes], "Material shader fixture moved")
             count = app.count(b"Replaced shader ") + 1
             start = save(stripes, striped)
@@ -472,6 +473,19 @@ def live(executable, source, directory, capture=True):
             count = app.count(b"Replaced shader ") + 1
             save(stripes, originals[stripes])
             app.marker(b"Replaced shader ", count)
+            # Material shaders follow the engine headers they include (CQ2-RRES-06): the header tint reaches Stripes.
+            count = app.count(b"Replaced shader ") + 1
+            lit_count = app.count(shader_marker) + 1
+            start = save(header, header_green)
+            app.marker(b"Replaced shader ", count)
+            measurements["material-shader-header"] = (start, time.perf_counter_ns(), "observed publication")
+            app.marker(shader_marker, lit_count)
+            screenshot("material-shader-header", puzzle, True)
+            count = app.count(b"Replaced shader ") + 1
+            lit_count = app.count(shader_marker) + 1
+            save(header, originals[header])
+            app.marker(b"Replaced shader ", count)
+            app.marker(shader_marker, lit_count)
             count = app.count(b"Replaced material ") + 1
             save(paint, originals[paint])
             app.marker(b"Replaced material ", count)

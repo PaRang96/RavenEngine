@@ -31,6 +31,8 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Component<DemoComponent>();
 	systems.Component<OrderToggleComponent>();
 	systems.Component<PatrolComponent>();
+	systems.Component<FogOfWarComponent>();
+	systems.Component<VisionComponent>();
 
 	const auto key = [](Key value) { return InputBinding{ InputCode::FromKey(value) }; };
 	const InputBinding pause[]{ key(Key::Space) };
@@ -51,5 +53,6 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Add({ "MeshRotation", SystemPhase::Update, 10, &MeshRotationSystem });
 	systems.Add({ "Interaction", SystemPhase::Update, 20, &InteractionSystem });
 	systems.Add({ "Demo", SystemPhase::Update, 30, &DemoSystem });
+	systems.Add({ "FogOfWar", SystemPhase::Update, 40, &FogOfWarSystem });
 	systems.Add({ "Trace", SystemPhase::Update, 100, &TraceSystem });
 }

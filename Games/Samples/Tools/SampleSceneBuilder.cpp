@@ -25,6 +25,8 @@ namespace Samples
 		m_Registry.Register<DemoComponent>();
 		m_Registry.Register<OrderToggleComponent>();
 		m_Registry.Register<PatrolComponent>();
+		m_Registry.Register<FogOfWarComponent>();
+		m_Registry.Register<VisionComponent>();
 	}
 
 	ECS::Entity SampleSceneBuilder::Create(const std::string& name)
@@ -143,6 +145,31 @@ namespace Samples
 		const auto entity = Create(name);
 		m_Registry.Add(entity, transform);
 		m_Registry.Add(entity, light);
+	}
+
+	void SampleSceneBuilder::Outline(const std::string& name, const ECS::OutlineComponent& outline)
+	{
+		m_Registry.Add(Find(name), outline);
+	}
+
+	void SampleSceneBuilder::Decal(const std::string& name, const ECS::TransformComponent& transform,
+		const ECS::DecalComponent& decal)
+	{
+		const auto entity = Create(name);
+		m_Registry.Add(entity, transform);
+		m_Registry.Add(entity, decal);
+	}
+
+	void SampleSceneBuilder::FogOfWar(const std::string& name, const FogOfWarComponent& fog)
+	{
+		m_Registry.Add(Create(name), fog);
+	}
+
+	void SampleSceneBuilder::Vision(const std::string& name, float radius)
+	{
+		VisionComponent vision;
+		vision.Radius = radius;
+		m_Registry.Add(Find(name), vision);
 	}
 
 	void SampleSceneBuilder::ControlledMesh(const std::string& name)

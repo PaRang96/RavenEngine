@@ -32,8 +32,7 @@ namespace Raven
 			float Farthest = 0.0f;
 		};
 
-		VulkanDepthRange(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words);
+		VulkanDepthRange(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words);
 
 		static ShaderInterface GetInterface();
 		void ReplacePipeline(std::span<const std::uint32_t> words) { m_Pass.ReplacePipeline(words); }

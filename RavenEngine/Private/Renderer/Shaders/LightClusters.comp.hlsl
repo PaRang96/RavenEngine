@@ -1,13 +1,16 @@
 // The local lights' clusters (docs/VisualQualityDesign.md, V6): one thread per cell of the grid of screen tiles and
-// depth slices, listing the lights whose range reaches the cell's box in view space. Depth slices grow
-// geometrically from the near to the far depth, so cells stay about as deep as they are wide.
+// depth slices, listing the lights whose range reaches the cell's box in view space, then the decals (V8) whose boxes'
+// spheres reach it, in buffer order, which is their sort order. Depth slices grow geometrically from the near to the
+// far depth, so cells stay about as deep as they are wide.
 #include "Raven/Frame.hlsli"
 
-[[vk::binding(0, 0)]] ConstantBuffer<FrameData> Frame;
+[[vk::binding(0, 0)]] ConstantBuffer<RavenFrameRecord> Frame;
 [[vk::binding(1, 0)]] StructuredBuffer<RavenLightData> Lights;
-// Per cluster its first index and count; the element after the last cluster counts the indices written.
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint2> Ranges;
+// Per cluster its first light index and count, then its first decal index and count; the element after the last
+// cluster counts the indices written.
+[[vk::binding(2, 0)]] RWStructuredBuffer<uint4> Ranges;
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> Indices;
+[[vk::binding(5, 0)]] StructuredBuffer<RavenDecalData> Decals;
 
 static const uint ClusterCount = RAVEN_CLUSTER_TILES_X * RAVEN_CLUSTER_TILES_Y * RAVEN_CLUSTER_SLICES;
 
@@ -17,6 +20,18 @@ float3 ViewPoint(float2 ndc, float depth)
 	const bool perspective = asuint(Frame.LocalLights.y) != 0u;
 	const float scale = perspective ? depth : 1.0;
 	return float3(ndc.x * scale / Frame.ClusterProjection.x, ndc.y * scale / Frame.ClusterProjection.y, -depth);
+}
+
+// Whether a world-space sphere, center and radius, reaches the view-space box.
+bool Reaches(float4 sphere, float3 boxMin, float3 boxMax)
+{
+	const float4 world = float4(sphere.xyz, 1.0);
+	const float3 center = float3(dot(float4(Frame.View[0].x, Frame.View[1].x, Frame.View[2].x, Frame.View[3].x), world),
+		dot(float4(Frame.View[0].y, Frame.View[1].y, Frame.View[2].y, Frame.View[3].y), world),
+		dot(float4(Frame.View[0].z, Frame.View[1].z, Frame.View[2].z, Frame.View[3].z), world));
+	const float3 nearest = clamp(center, boxMin, boxMax);
+	const float3 offset = center - nearest;
+	return dot(offset, offset) <= sphere.w * sphere.w;
 }
 
 [numthreads(64, 1, 1)]
@@ -51,22 +66,24 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	uint count = 0;
 	const uint lights = asuint(Frame.LocalLights.x);
 	for (uint index = 0; index < lights && count < RAVEN_CLUSTER_MAX_LIGHTS; ++index)
-	{
-		const float4 positionRange = Lights[index].PositionRange;
-		const float4 world = float4(positionRange.xyz, 1.0);
-		const float3 center = float3(dot(float4(Frame.View[0].x, Frame.View[1].x, Frame.View[2].x, Frame.View[3].x), world),
-			dot(float4(Frame.View[0].y, Frame.View[1].y, Frame.View[2].y, Frame.View[3].y), world),
-			dot(float4(Frame.View[0].z, Frame.View[1].z, Frame.View[2].z, Frame.View[3].z), world));
-		// The light's sphere of reach against the cell's box.
-		const float3 nearest = clamp(center, boxMin, boxMax);
-		const float3 offset = center - nearest;
-		if (dot(offset, offset) <= positionRange.w * positionRange.w)
+		if (Reaches(Lights[index].PositionRange, boxMin, boxMax))
 			found[count++] = index;
-	}
 	uint first = 0;
 	if (count != 0)
 		InterlockedAdd(Ranges[ClusterCount].x, count, first);
 	for (uint i = 0; i < count; ++i)
 		Indices[first + i] = found[i];
-	Ranges[cluster] = uint2(first, count);
+
+	// The decals, into the same list after the lights; found is free again.
+	uint decalCount = 0;
+	const uint decals = asuint(Frame.LocalLights.z);
+	for (uint index = 0; index < decals && decalCount < RAVEN_CLUSTER_MAX_DECALS; ++index)
+		if (Reaches(Decals[index].Bounds, boxMin, boxMax))
+			found[decalCount++] = index;
+	uint decalFirst = 0;
+	if (decalCount != 0)
+		InterlockedAdd(Ranges[ClusterCount].x, decalCount, decalFirst);
+	for (uint i = 0; i < decalCount; ++i)
+		Indices[decalFirst + i] = found[i];
+	Ranges[cluster] = uint4(first, count, decalFirst, decalCount);
 }

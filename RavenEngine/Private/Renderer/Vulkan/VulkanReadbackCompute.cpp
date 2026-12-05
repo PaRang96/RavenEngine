@@ -2,7 +2,6 @@
 
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
-#include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 
 #include <cstring>
@@ -33,8 +32,7 @@ namespace Raven
 		}
 	};
 
-	VulkanReadbackCompute::VulkanReadbackCompute(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words,
+	VulkanReadbackCompute::VulkanReadbackCompute(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words,
 		Description description)
 		: m_DeviceOwner(device), m_Timeline(timeline), m_Device(device.Get()), m_Description(std::move(description))
 	{
@@ -86,15 +84,15 @@ namespace Raven
 				Label("vkAllocateDescriptorSets", m_Description.Name).c_str());
 
 			const auto bytes = m_Description.Initial.size() * sizeof(std::uint32_t);
-			m_Initial = std::make_unique<VulkanBuffer>(device, physicalDevice, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			m_Initial = std::make_unique<VulkanBuffer>(device, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 				VulkanBuffer::Mapping::Persistent);
 			std::memcpy(m_Initial->GetMapped(), m_Description.Initial.data(), bytes);
 			for (std::size_t slot = 0; slot < FrameSlots; ++slot)
 			{
-				m_Results[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice, bytes,
+				m_Results[slot] = std::make_unique<VulkanBuffer>(device, bytes,
 					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 					VulkanBuffer::Mapping::DeviceLocal);
-				m_Readbacks[slot] = std::make_unique<VulkanBuffer>(device, physicalDevice, bytes,
+				m_Readbacks[slot] = std::make_unique<VulkanBuffer>(device, bytes,
 					VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanBuffer::Mapping::Persistent);
 				const VkDescriptorBufferInfo buffer{ m_Results[slot]->Get(), 0, VK_WHOLE_SIZE };
 				VkWriteDescriptorSet write{};

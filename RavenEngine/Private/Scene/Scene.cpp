@@ -1,10 +1,12 @@
 #include "Raven/Scene/Scene.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
+#include "Raven/Components/DecalComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/FogComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
+#include "Raven/Components/OutlineComponent.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
@@ -47,6 +49,7 @@ namespace Raven
 				registry.Register<ECS::FogComponent>() &&
 				registry.Register<ECS::MaterialComponent>() &&
 				registry.Register<ECS::SpriteComponent>() && registry.Register<ECS::StaticMeshComponent>() &&
+				registry.Register<ECS::OutlineComponent>() && registry.Register<ECS::DecalComponent>() &&
 				registry.Register<ECS::InterpolateComponent>() && registry.Register<ECS::PresentationComponent>() &&
 				registry.Register<ECS::ColliderComponent>() &&
 				registry.Register<ECS::RigidBodyComponent>() &&

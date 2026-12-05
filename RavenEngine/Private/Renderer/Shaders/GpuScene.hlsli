@@ -5,7 +5,7 @@
 
 #include "Raven/Limits.hlsli"
 
-struct ObjectData
+struct RavenObjectData
 {
 	float4 World[3];
 	float4 Normal[3];
@@ -14,10 +14,11 @@ struct ObjectData
 	uint Material;
 	// RAVEN_OBJECT_* bits (Raven/Limits.hlsli).
 	uint Flags;
-	uint Padding;
+	// The outline word, 0 for none (RAVEN_OUTLINE_* in Raven/Limits.hlsli; docs/VisualQualityDesign.md, V8).
+	uint Outline;
 };
 
-struct MaterialData
+struct RavenMaterialData
 {
 	float4 BaseColor;
 	// Bindless elements; x is the base color.
@@ -37,7 +38,7 @@ struct MaterialData
 	float4 UvTransform;
 };
 
-struct MeshData
+struct RavenMeshData
 {
 	uint IndexCount;
 	uint FirstIndex;
@@ -49,7 +50,7 @@ struct MeshData
 };
 
 // VkDrawIndexedIndirectCommand.
-struct DrawCommand
+struct RavenDrawCommand
 {
 	uint IndexCount;
 	uint InstanceCount;

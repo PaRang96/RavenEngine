@@ -90,6 +90,12 @@ raven_add_shader("LightClusters.comp.hlsl" cs_6_0 CSMain)
 # Ambient occlusion, traced and blurred (docs/VisualQualityDesign.md, V7).
 raven_add_shader("AmbientTrace.comp.hlsl" cs_6_0 CSMain)
 raven_add_shader("AmbientBlur.comp.hlsl" cs_6_0 CSMain)
+# Bloom's downsample and upsample chain (docs/VisualQualityDesign.md, V8).
+raven_add_shader("BloomDown.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("BloomUp.comp.hlsl" cs_6_0 CSMain)
+# Outlines: the outline image and its spreading step (docs/VisualQualityDesign.md, V8).
+raven_add_shader("Outline.frag.hlsl" ps_6_0 PSMain)
+raven_add_shader("OutlineRows.comp.hlsl" cs_6_0 CSMain)
 foreach(include IN LISTS RAVEN_SHADER_INCLUDES)
     target_sources(RavenCore PRIVATE "${include}")
     set_source_files_properties("${include}" PROPERTIES HEADER_FILE_ONLY TRUE)

@@ -26,7 +26,7 @@ namespace Raven
 			std::uint32_t IndexCount = 0;
 		};
 
-		VulkanMeshPool(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice);
+		VulkanMeshPool(const VulkanDevice& device);
 
 		// Copies through a staging buffer, recorded into the per-frame upload batch with no submission or
 		// wait of its own (B0 contract 5; FD-22): a barrier orders the copy after earlier use of the pools,
@@ -62,7 +62,6 @@ namespace Raven
 
 	private:
 		const VulkanDevice& m_DeviceOwner;
-		const VulkanPhysicalDevice& m_PhysicalDevice;
 		Pool m_Vertices;
 		Pool m_Indices;
 	};

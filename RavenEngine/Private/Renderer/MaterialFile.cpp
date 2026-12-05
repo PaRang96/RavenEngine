@@ -181,6 +181,10 @@ namespace Raven
 			throw std::runtime_error(PathToUtf8(path) + ": a material needs its id line");
 		if (!material.Shader.IsValid() && (!material.NamedTextures.empty() || !material.Values.empty()))
 			throw std::runtime_error(PathToUtf8(path) + ": named textures and values need a shader line");
+		// Material shaders draw opaque in the depth prepass and the scene pass (docs/VisualQualityDesign.md, V2), so a
+		// cutoff would be silently ignored.
+		if (material.Shader.IsValid() && material.AlphaCutoff > 0.0f)
+			throw std::runtime_error(PathToUtf8(path) + ": alpha-cutoff applies only to materials without a shader line");
 		return material;
 	}
 
@@ -190,7 +194,8 @@ namespace Raven
 		return text.find("RAVEN_OFFSET_BOUND") != std::string_view::npos;
 	}
 
-	CompiledHlsl CompileMaterialFragment(const std::filesystem::path& source, const std::filesystem::path& scratch)
+	CompiledHlsl CompileMaterialFragment(const std::filesystem::path& source, const std::filesystem::path& scratch,
+		std::stop_token stop)
 	{
 		std::filesystem::create_directories(scratch);
 		const auto wrapper = scratch / "material-fragment.hlsl";
@@ -201,10 +206,11 @@ namespace Raven
 			std::string(reinterpret_cast<const char*>(path.data()), path.size()) + "\"\n#undef PSMain\n"
 			"RavenSceneOutput PSMain(RavenFragmentInput input)\n{\n\treturn RavenOutput(input, RavenMaterialColor(input));\n}\n";
 		Files::WriteAtomic(wrapper, std::as_bytes(std::span(text.data(), text.size())));
-		return CompileHlsl(wrapper, "ps_6_0", "PSMain", scratch / "compile");
+		return CompileHlsl(wrapper, "ps_6_0", "PSMain", scratch / "compile", stop);
 	}
 
-	CompiledHlsl CompileOffsetVertex(const std::filesystem::path& source, const std::filesystem::path& scratch)
+	CompiledHlsl CompileOffsetVertex(const std::filesystem::path& source, const std::filesystem::path& scratch,
+		std::stop_token stop)
 	{
 		std::filesystem::create_directories(scratch);
 		const auto wrapper = scratch / "offset-vertex.hlsl";
@@ -212,6 +218,6 @@ namespace Raven
 		const std::string text = "#include \"" + std::string(reinterpret_cast<const char*>(path.data()), path.size()) +
 			"\"\n#include \"Color.vert.hlsl\"\n";
 		Files::WriteAtomic(wrapper, std::as_bytes(std::span(text.data(), text.size())));
-		return CompileHlsl(wrapper, "vs_6_0", "VSMain", scratch / "compile");
+		return CompileHlsl(wrapper, "vs_6_0", "VSMain", scratch / "compile", stop);
 	}
 }
