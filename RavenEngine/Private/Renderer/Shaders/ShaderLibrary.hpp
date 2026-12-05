@@ -42,7 +42,7 @@ namespace Raven
 		SpriteVertex, SpriteFragment, Scatter, Cull, DebugLineVertex, DebugLineFragment, OverlayVertex,
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,
-		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineRows, Count
+		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineEdges, Count
 	};
 
 	// The pipelines a reloaded program replaces together (docs/HotReloadDesign.md, H2). Full-screen programs

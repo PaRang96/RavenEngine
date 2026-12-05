@@ -178,7 +178,8 @@ namespace Raven
 			using Constants = VulkanFrameRenderer::ToneMapConstants;
 			result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, EncodeSrgb), offsetof(Constants, Curve),
 				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
-				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, Outline) };
+				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, Outline),
+				offsetof(Constants, OutlineTiles) };
 			return result;
 		}
 
@@ -352,7 +353,7 @@ namespace Raven
 		case ShaderProgram::OutlineFragment:
 			CheckShaderInterface(words, OutlineFragmentInterface());
 			break;
-		case ShaderProgram::OutlineRows:
+		case ShaderProgram::OutlineEdges:
 			CheckShaderInterface(words, VulkanOutlines::GetInterface());
 			break;
 		default:

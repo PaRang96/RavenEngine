@@ -110,8 +110,9 @@ namespace Raven
 			// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
 			std::uint32_t Bloom = 0;
 			float BloomStrength = 0.0f;
-			// The outline's spreading step (V8), 0 for no outlines.
+			// The outline's lines and its tiles (V8, V10), 0 for no outlines.
 			std::uint32_t Outline = 0;
+			std::uint32_t OutlineTiles = 0;
 		};
 
 		struct SkyConstants
@@ -465,11 +466,12 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
 		// Bloom's levels, from half the output's size down (V8).
 		std::array<VulkanRenderGraph::ImageId, VulkanBloom::Levels> m_BloomLevels{};
-		// Outlines (V8): the outlined meshes' colors and widths with their own depth, and each pixel's nearest outlined
-		// pixel in its row.
+		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
+		// tiles have any line.
 		VulkanRenderGraph::ImageId m_Outline = 0;
 		VulkanRenderGraph::ImageId m_OutlineDepth = 0;
-		VulkanRenderGraph::ImageId m_OutlineRows = 0;
+		VulkanRenderGraph::ImageId m_OutlineEdges = 0;
+		VulkanRenderGraph::ImageId m_OutlineTiles = 0;
 		// Counts recorded frames, so ambient occlusion's noise turns from frame to frame under temporal anti-aliasing.
 		mutable std::uint32_t m_AmbientFrame = 0;
 		std::uint32_t m_ShadowResolution = 0;

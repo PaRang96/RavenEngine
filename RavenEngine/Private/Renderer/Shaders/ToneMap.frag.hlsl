@@ -22,8 +22,9 @@ struct ToneMapConstants
 	// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
 	uint Bloom;
 	float BloomStrength;
-	// The outline's spreading step (V8, OutlineRows.comp.hlsl), 0 for no outlines.
+	// The outline's lines and its tiles (V8, V10, OutlineEdges.comp.hlsl), 0 for no outlines.
 	uint Outline;
+	uint OutlineTiles;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
 
@@ -102,35 +103,13 @@ float3 Grade(float3 encoded)
 	return lerp(first, second, t);
 }
 
-// The outline over this pixel (V8): its display color in RGB and its coverage in A. The rows image holds each pixel's
-// nearest outlined pixel along its row; the nearest along this column's rows is the nearest in the plane. A pixel
-// covers an outline as far out as the outline's width, fading over the pixel beyond, and an outlined pixel has none:
-// the line runs around objects, not over them.
+// The outline over this pixel (V8, V10): its display color in RGB and its coverage in A, from the edge pass. The tiles
+// image says whether this pixel's tile has any line, so most pixels read one small texel and skip the lines image.
 float4 OutlineAt(int2 pixel)
 {
-	uint width;
-	uint height;
-	RavenTextures[Constants.Outline].GetDimensions(width, height);
-	const uint none = RAVEN_OUTLINE_MAX_WIDTH * (RAVEN_OUTLINE_MAX_WIDTH + 1);
-	float4 result = 0.0;
-	for (int offset = -RAVEN_OUTLINE_MAX_WIDTH; offset <= RAVEN_OUTLINE_MAX_WIDTH; ++offset)
-	{
-		const int y = pixel.y + offset;
-		if (y < 0 || y >= int(height))
-			continue;
-		const float4 texel = RavenTextures[Constants.Outline].Load(int3(pixel.x, y, 0));
-		const uint code = uint(round(texel.a * 255.0));
-		if (code >= none)
-			continue;
-		const float across = float(code / RAVEN_OUTLINE_MAX_WIDTH);
-		if (offset == 0 && across == 0.0)
-			return 0.0;
-		const float reach = float(code % RAVEN_OUTLINE_MAX_WIDTH + 1u);
-		const float coverage = saturate(reach + 1.0 - sqrt(across * across + float(offset * offset)));
-		if (coverage > result.a)
-			result = float4(texel.rgb, coverage);
-	}
-	return result;
+	if (RavenTextures[Constants.OutlineTiles].Load(int3(pixel / RAVEN_OUTLINE_TILE, 0)).r == 0.0)
+		return 0.0;
+	return RavenTextures[Constants.Outline].Load(int3(pixel, 0));
 }
 
 float4 PSMain(float4 position : SV_Position) : SV_Target0

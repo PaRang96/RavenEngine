@@ -306,7 +306,7 @@ namespace Raven
 			  m_Shaders.Get(ShaderProgram::AmbientBlur)),
 		  m_Bloom(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::BloomDown),
 			  m_Shaders.Get(ShaderProgram::BloomUp)),
-		  m_Outlines(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::OutlineRows))
+		  m_Outlines(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::OutlineEdges))
 	{
 		Log(LogLevel::Info,
 			std::string("Selected GPU: ") +
@@ -582,7 +582,7 @@ namespace Raven
 		});
 		publish("Outline", outlines, [&]
 		{
-			m_Outlines.ReplacePipeline(WordsOf(m_Shaders, outlines, ShaderProgram::OutlineRows));
+			m_Outlines.ReplacePipeline(WordsOf(m_Shaders, outlines, ShaderProgram::OutlineEdges));
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();

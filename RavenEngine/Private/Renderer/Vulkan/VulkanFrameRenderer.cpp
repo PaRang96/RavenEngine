@@ -451,7 +451,7 @@ namespace Raven
 			for (std::size_t level = 0; level < levels.size(); ++level)
 				levels[level] = graph.GetView(m_BloomLevels[level], slot);
 			m_Bloom.BindTargets(slot, levels);
-			m_Outlines.BindTarget(slot, graph.GetView(m_OutlineRows, slot));
+			m_Outlines.BindTargets(slot, graph.GetView(m_OutlineEdges, slot), graph.GetView(m_OutlineTiles, slot));
 		}
 	}
 
@@ -486,10 +486,12 @@ namespace Raven
 			const std::uint32_t divisor = 2u << level;
 			m_BloomLevels[level] = graph.AddImage({ "Bloom 1/" + std::to_string(divisor), BloomFormat, {}, divisor });
 		}
-		// Outlines (V8): the outlined meshes with their own depth, then each pixel's nearest one along its row.
+		// Outlines (V8, V10): the outlined meshes with their own depth, then each pixel's line and, one texel per tile,
+		// whether the tile has any.
 		m_Outline = graph.AddImage({ "Outline", OutlineFormat });
 		m_OutlineDepth = graph.AddImage({ "Outline depth", m_DepthFormat });
-		m_OutlineRows = graph.AddImage({ "Outline rows", OutlineFormat });
+		m_OutlineEdges = graph.AddImage({ "Outline edges", OutlineFormat });
+		m_OutlineTiles = graph.AddImage({ "Outline tiles", OutlineFormat, {}, VulkanOutlines::TileTexels });
 	}
 
 	// Uploads, culling, the local lights' clusters and the sky's maps: compute work before any drawing.
@@ -581,8 +583,8 @@ namespace Raven
 			} });
 	}
 
-	// Outlines (V8): the outlined meshes drawn alone into the outline image, nearest first, then the first step of
-	// spreading it into lines; the output pass finishes the spread and draws the lines over the display colors. The
+	// Outlines (V8, V10): the outlined meshes drawn alone into the outline image, nearest first, then the edge pass
+	// turns it into lines, tile by tile; the output pass draws them over the display colors where a tile has any. The
 	// images are not cleared unless a frame has outlines, so a world without any pays only for the empty passes.
 	void VulkanFrameRenderer::AddOutlinePasses()
 	{
@@ -591,14 +593,14 @@ namespace Raven
 		const VulkanRenderGraph::Attachment depth{ m_OutlineDepth, VK_ATTACHMENT_LOAD_OP_DONT_CARE, {} };
 		graph.AddPass({ "Outlines", { outline }, depth, false, { { m_SceneDepth, RenderImageRead::Fragment } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordOutlines(context); } });
-		graph.AddPass({ "Outline rows", {}, std::nullopt, false, { { m_Outline, RenderImageRead::Compute } },
+		graph.AddPass({ "Outline edges", {}, std::nullopt, false, { { m_Outline, RenderImageRead::Compute } },
 			[this](const VulkanRenderGraph::PassContext& context)
 			{
 				if (!UsesOutlines())
 					return;
 				m_Outlines.Record(context.Commands, context.Slot, m_Recording.Bindless,
 					{ m_Graph->GetBindlessElement(m_Outline, context.Slot), m_Extent.width, m_Extent.height, 0 });
-			}, { m_OutlineRows } });
+			}, { m_OutlineEdges, m_OutlineTiles } });
 	}
 
 	// The scene reaches the display through the anti-aliasing chosen (V-C).
@@ -610,8 +612,9 @@ namespace Raven
 		const VulkanRenderGraph::Attachment output{ VulkanRenderGraph::Output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, {} };
 		// Bloom glows from the image the output pass tone-maps: under TAA the resolved one, which does not shimmer.
 		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> bloom{ m_BloomLevels[0], RenderImageRead::Fragment };
-		// The output pass draws the outlines from their spreading step (V8), after the anti-aliasing resolve.
-		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> outlines{ m_OutlineRows, RenderImageRead::Fragment };
+		// The output pass draws the outlines' lines (V8, V10), after the anti-aliasing resolve.
+		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> edges{ m_OutlineEdges, RenderImageRead::Fragment };
+		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> tiles{ m_OutlineTiles, RenderImageRead::Fragment };
 		if (mode == AntiAliasing::Temporal)
 		{
 			// Temporal anti-aliasing resolves the scene with the previous frame's resolved image (V-C).
@@ -620,7 +623,7 @@ namespace Raven
 					{ m_SceneDepth, RenderImageRead::Fragment }, { m_Resolved, RenderImageRead::FragmentPrevious } },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordTemporal(context); } });
 			AddBloomPass(m_Resolved);
-			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_Resolved, RenderImageRead::Fragment }, bloom, outlines },
+			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_Resolved, RenderImageRead::Fragment }, bloom, edges, tiles },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordOutput(context); } });
 		}
 		else if (mode == AntiAliasing::Smaa)
@@ -629,7 +632,7 @@ namespace Raven
 			// without edges discard in the first pass, so its target starts cleared.
 			AddBloomPass(m_SceneColor);
 			graph.AddPass({ "Tone map", { { m_Display, VK_ATTACHMENT_LOAD_OP_DONT_CARE, {} } }, std::nullopt, false,
-				{ { m_SceneColor, RenderImageRead::Fragment }, bloom, outlines },
+				{ { m_SceneColor, RenderImageRead::Fragment }, bloom, edges, tiles },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordToneMap(context, m_SceneColor, true); } });
 			graph.AddPass({ "SMAA edges", { { m_SmaaEdges, VK_ATTACHMENT_LOAD_OP_CLEAR, {} } }, std::nullopt, false,
 				{ { m_Display, RenderImageRead::Fragment } },
@@ -652,7 +655,7 @@ namespace Raven
 		else
 		{
 			AddBloomPass(m_SceneColor);
-			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_SceneColor, RenderImageRead::Fragment }, bloom, outlines },
+			graph.AddPass({ "Output", { output }, std::nullopt, false, { { m_SceneColor, RenderImageRead::Fragment }, bloom, edges, tiles },
 				[this](const VulkanRenderGraph::PassContext& context) { RecordOutput(context); } });
 		}
 	}
@@ -709,7 +712,10 @@ namespace Raven
 			constants.BloomStrength = look.BloomStrength;
 		}
 		if (UsesOutlines())
-			constants.Outline = m_Graph->GetBindlessElement(m_OutlineRows, context.Slot);
+		{
+			constants.Outline = m_Graph->GetBindlessElement(m_OutlineEdges, context.Slot);
+			constants.OutlineTiles = m_Graph->GetBindlessElement(m_OutlineTiles, context.Slot);
+		}
 		m_Pipelines.ToneMap->Record(context.Commands, m_Recording.Bindless, constants);
 	}
 

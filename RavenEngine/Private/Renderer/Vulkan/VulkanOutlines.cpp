@@ -9,26 +9,31 @@ namespace Raven
 	struct VulkanOutlines::Pipeline
 	{
 		VkDevice Device = VK_NULL_HANDLE;
-		VkPipeline Rows = VK_NULL_HANDLE;
+		VkPipeline Edges = VK_NULL_HANDLE;
 
 		~Pipeline()
 		{
-			if (Rows != VK_NULL_HANDLE)
-				vkDestroyPipeline(Device, Rows, nullptr);
+			if (Edges != VK_NULL_HANDLE)
+				vkDestroyPipeline(Device, Edges, nullptr);
 		}
 	};
 
 	VulkanOutlines::VulkanOutlines(const VulkanDevice& device, VulkanFrameTimeline& timeline,
-		VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> rowsWords)
+		VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> edgesWords)
 		: m_DeviceOwner(device), m_Timeline(timeline), m_Device(device.Get())
 	{
 		try
 		{
-			const VkDescriptorSetLayoutBinding target{ 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+			// The lines image, then the tiles image.
+			const std::array<VkDescriptorSetLayoutBinding, TargetCount> targets
+			{
+				VkDescriptorSetLayoutBinding{ 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+				VkDescriptorSetLayoutBinding{ 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr }
+			};
 			VkDescriptorSetLayoutCreateInfo layout{};
 			layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-			layout.bindingCount = 1;
-			layout.pBindings = &target;
+			layout.bindingCount = TargetCount;
+			layout.pBindings = targets.data();
 			CheckCreation(vkCreateDescriptorSetLayout(m_Device, &layout, nullptr, &m_TargetLayout), m_TargetLayout,
 				"vkCreateDescriptorSetLayout (outlines)");
 
@@ -44,7 +49,7 @@ namespace Raven
 				"vkCreatePipelineLayout (outlines)");
 
 			constexpr auto SetCount = static_cast<std::uint32_t>(FrameSlots);
-			const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SetCount };
+			const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SetCount * TargetCount };
 			VkDescriptorPoolCreateInfo pool{};
 			pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 			pool.maxSets = SetCount;
@@ -60,7 +65,7 @@ namespace Raven
 			allocation.pSetLayouts = layouts.data();
 			CheckVulkanResult(vkAllocateDescriptorSets(m_Device, &allocation, m_Targets.data()),
 				"vkAllocateDescriptorSets (outlines)");
-			m_Pipeline = CreatePipeline(rowsWords);
+			m_Pipeline = CreatePipeline(edgesWords);
 		}
 		catch (...)
 		{
@@ -93,50 +98,58 @@ namespace Raven
 		ShaderInterface result;
 		result.Kind = ShaderInterface::Stage::Compute;
 		using Kind = ShaderImageBinding::Kind;
-		result.Images = { { 0, 0, Kind::TextureArray }, { 1, 0, Kind::StorageImage } };
+		result.Images = { { 0, 0, Kind::TextureArray }, { 1, 0, Kind::StorageImage }, { 1, 1, Kind::StorageImage } };
 		result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, Width), offsetof(Constants, Height),
 			offsetof(Constants, Padding) };
-		result.LocalSize = { GroupTexels, GroupTexels, 1 };
+		result.LocalSize = { TileTexels, TileTexels, 1 };
 		return result;
 	}
 
-	std::shared_ptr<const VulkanOutlines::Pipeline> VulkanOutlines::CreatePipeline(std::span<const std::uint32_t> rowsWords) const
+	std::shared_ptr<const VulkanOutlines::Pipeline> VulkanOutlines::CreatePipeline(std::span<const std::uint32_t> edgesWords) const
 	{
 		auto pipeline = std::make_shared<Pipeline>();
 		pipeline->Device = m_Device;
-		pipeline->Rows = CreateComputePipeline(m_DeviceOwner, m_Layout, rowsWords, "vkCreateComputePipelines (outline rows)");
+		pipeline->Edges = CreateComputePipeline(m_DeviceOwner, m_Layout, edgesWords, "vkCreateComputePipelines (outline edges)");
 		return pipeline;
 	}
 
-	void VulkanOutlines::ReplacePipeline(std::span<const std::uint32_t> rowsWords)
+	void VulkanOutlines::ReplacePipeline(std::span<const std::uint32_t> edgesWords)
 	{
-		auto next = CreatePipeline(rowsWords);
+		auto next = CreatePipeline(edgesWords);
 		m_Timeline.Retire(std::move(m_Pipeline));
 		m_Pipeline = std::move(next);
 	}
 
-	void VulkanOutlines::BindTarget(std::size_t slot, VkImageView rows)
+	void VulkanOutlines::BindTargets(std::size_t slot, VkImageView edges, VkImageView tiles)
 	{
-		// The slot's previous frame has completed before the graph that owns the image is rebuilt.
-		const VkDescriptorImageInfo image{ VK_NULL_HANDLE, rows, VK_IMAGE_LAYOUT_GENERAL };
-		VkWriteDescriptorSet write{};
-		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		write.dstSet = m_Targets.at(slot);
-		write.descriptorCount = 1;
-		write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-		write.pImageInfo = &image;
-		vkUpdateDescriptorSets(m_Device, 1, &write, 0, nullptr);
+		// The slot's previous frame has completed before the graph that owns the images is rebuilt.
+		const std::array<VkDescriptorImageInfo, TargetCount> images
+		{
+			VkDescriptorImageInfo{ VK_NULL_HANDLE, edges, VK_IMAGE_LAYOUT_GENERAL },
+			VkDescriptorImageInfo{ VK_NULL_HANDLE, tiles, VK_IMAGE_LAYOUT_GENERAL }
+		};
+		std::array<VkWriteDescriptorSet, TargetCount> writes{};
+		for (std::uint32_t binding = 0; binding < TargetCount; ++binding)
+		{
+			writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[binding].dstSet = m_Targets.at(slot);
+			writes[binding].dstBinding = binding;
+			writes[binding].descriptorCount = 1;
+			writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			writes[binding].pImageInfo = &images[binding];
+		}
+		vkUpdateDescriptorSets(m_Device, TargetCount, writes.data(), 0, nullptr);
 	}
 
 	void VulkanOutlines::Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless,
 		const Constants& constants) const
 	{
 		const std::array<VkDescriptorSet, 2> sets{ bindless, m_Targets.at(slot) };
-		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipeline->Rows);
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipeline->Edges);
 		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Layout, 0, static_cast<std::uint32_t>(sets.size()),
 			sets.data(), 0, nullptr);
 		vkCmdPushConstants(commands, m_Layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Constants), &constants);
-		vkCmdDispatch(commands, (constants.Width + GroupTexels - 1) / GroupTexels,
-			(constants.Height + GroupTexels - 1) / GroupTexels, 1);
+		// One group per tile, so every texel of the tiles image is written.
+		vkCmdDispatch(commands, (constants.Width + TileTexels - 1) / TileTexels, (constants.Height + TileTexels - 1) / TileTexels, 1);
 	}
 }

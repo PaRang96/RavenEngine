@@ -78,7 +78,7 @@ namespace Raven
 			{ ShaderProgram::BloomDown, "BloomDown.comp.hlsl", "cs_6_0", "CSMain", Group::Bloom },
 			{ ShaderProgram::BloomUp, "BloomUp.comp.hlsl", "cs_6_0", "CSMain", Group::Bloom },
 			{ ShaderProgram::OutlineFragment, "Outline.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
-			{ ShaderProgram::OutlineRows, "OutlineRows.comp.hlsl", "cs_6_0", "CSMain", Group::Outline },
+			{ ShaderProgram::OutlineEdges, "OutlineEdges.comp.hlsl", "cs_6_0", "CSMain", Group::Outline },
 		} };
 
 		consteval bool ProgramsInOrder()
