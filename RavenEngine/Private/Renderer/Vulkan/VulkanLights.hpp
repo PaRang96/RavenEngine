@@ -33,7 +33,8 @@ namespace Raven
 	// Decals (V8): the boxes touching the view, at most MaxDecals and the nearest first, go to the slot's mapped decal
 	// buffer (binding 5) in their sort order, and the same pass lists each cluster's decals after its lights.
 	//
-	// Shadows (V6b): the nearest MaxShadowedLights of the listed lights that cast shadows get tiles of the local
+	// Shadows (V6b): the nearest of the listed lights that cast shadows, as many as the quality tier allows (V10) and at
+	// most MaxShadowedLights, get tiles of the local
 	// shadow atlas, six cube faces for a point or sphere light and one view for a spot or rect, whose world-to-clip
 	// matrices are the frame set's binding 4. A light's record names its first tile.
 	class VulkanLights
@@ -72,9 +73,10 @@ namespace Raven
 			float FarDepth = 0.0f;
 		};
 		// Writes the lights and decals that reach the camera's frustum into the slot's buffers, and the shadow tiles of
-		// the nearest lights that cast shadows. The slot's previous frame has completed.
+		// the nearest lights that cast shadows: at most shadowedLights of them (up to MaxShadowedLights) in at most
+		// shadowTiles tiles. The slot's previous frame has completed.
 		Listed Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals, const Mat4& view,
-			const Mat4& viewProjection, Vec3 cameraPosition);
+			const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles);
 		// The lights whose shadows the slot's frame draws, after its Upload.
 		std::span<const ShadowLight> GetShadows(std::size_t slot) const;
 		// Outside rendering, before the scene pass: lists each cluster's lights and decals. frameSet is the slot's frame

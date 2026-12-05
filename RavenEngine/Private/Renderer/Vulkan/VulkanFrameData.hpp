@@ -60,13 +60,15 @@ namespace Raven
 		Vec4 Clusters;
 		// The projection's X and Y scales (rows 0 and 1, columns 0 and 1), and the clusters' near and far depth.
 		Vec4 ClusterProjection;
-		// X: the local light count, Y: 1 for a perspective camera, both as bits.
+		// X: the local light count, Y: 1 for a perspective camera, Z: the decal count, W: 1 for the soft local shadow
+		// filter and 0 for the hard one (V10), all as bits.
 		Vec4 LocalLights;
 		// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element as bits, Y its
 		// tiles per row as bits, Z and W one over its width and height in texels.
 		Vec4 LocalShadows;
-		// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred half-resolution image's bindless element
-		// as bits, 0 for none; Z, W its width and height in texels.
+		// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred image's bindless element as bits, 0 for
+		// none; Y how many output pixels one of its texels covers along each side (V10); Z, W its width and height in
+		// texels.
 		Vec4 AmbientOcclusion;
 		// Height fog (V7): X the extinction at the base height in 1/m, 0 for no fog; Y how fast it thins with height,
 		// in 1/m; Z the base height in metres; W the sun's forward scattering (Henyey-Greenstein g).
@@ -95,7 +97,8 @@ namespace Raven
 	inline constexpr std::uint32_t ClusterMaxDecals = RAVEN_CLUSTER_MAX_DECALS;
 	inline constexpr std::uint32_t MaxDecals = 1024;
 	// Local lights' shadows (V6b): the nearest shadow-casting lights in view, each a tile of the atlas per view it
-	// needs (six for point and sphere lights, one for spot and rect), so eight point lights fill the atlas's 8 x 6.
+	// needs (six for point and sphere lights, one for spot and rect), so eight point lights fill the atlas's 8 x 6. These
+	// are the most; the quality tier draws fewer lights and sizes the atlas's rows to them (V10).
 	inline constexpr std::uint32_t MaxShadowedLights = 8;
 	inline constexpr std::uint32_t LocalShadowTile = RAVEN_LOCAL_SHADOW_TILE;
 	inline constexpr std::uint32_t LocalShadowTilesPerRow = 8;

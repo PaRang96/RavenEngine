@@ -312,17 +312,22 @@ namespace Raven
 		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 		VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
-		VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
+		VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 		const Pipelines* reuse)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
 		  m_Extent(swapchain.GetExtent()),
-		  m_ShadowResolution(shadowResolution), m_AntiAliasing(antiAliasing)
+		  m_Quality(quality), m_AntiAliasing(antiAliasing)
 	{
 		if (m_Device == VK_NULL_HANDLE || swapchain.Get() == VK_NULL_HANDLE ||
-			swapchain.GetImageViews().empty() || m_Extent.width == 0 || m_Extent.height == 0 || shadowResolution == 0)
+			swapchain.GetImageViews().empty() || m_Extent.width == 0 || m_Extent.height == 0)
 			throw std::runtime_error("A drawable swapchain is required for the frame renderer");
+		if (quality.Sun.Resolution == 0 || quality.AmbientDivisor == 0 || quality.BloomLevels == 0 ||
+			quality.BloomLevels > VulkanBloom::MaxLevels || quality.ShadowedLights > MaxShadowedLights)
+			throw std::invalid_argument("The quality tier's sizes and counts are out of range");
+		// Each shadowed light may be a point light, six tiles.
+		m_LocalShadowRows = std::max((quality.ShadowedLights * 6 + LocalShadowTilesPerRow - 1) / LocalShadowTilesPerRow, 1u);
 
 		try
 		{
@@ -447,10 +452,10 @@ namespace Raven
 		for (std::size_t slot = 0; slot < VulkanRenderGraph::FrameSlots; ++slot)
 		{
 			m_Ambient.BindTargets(slot, graph.GetView(m_AmbientTraced, slot), graph.GetView(m_AmbientBlurred, slot));
-			std::array<VkImageView, VulkanBloom::Levels> levels{};
-			for (std::size_t level = 0; level < levels.size(); ++level)
+			std::array<VkImageView, VulkanBloom::MaxLevels> levels{};
+			for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 				levels[level] = graph.GetView(m_BloomLevels[level], slot);
-			m_Bloom.BindTargets(slot, levels);
+			m_Bloom.BindTargets(slot, std::span(levels).first(m_BloomLevels.size()));
 			m_Outlines.BindTargets(slot, graph.GetView(m_OutlineEdges, slot), graph.GetView(m_OutlineTiles, slot));
 		}
 	}
@@ -473,14 +478,16 @@ namespace Raven
 		m_SceneDepth = graph.AddImage({ "Scene depth", m_DepthFormat });
 		// The shadow atlases are written and read within their frame, so every frame slot shares one of each
 		// (CQ2-RRES-12): about 117 MB less at the default sun shadow, more at higher shadow quality.
-		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_ShadowResolution * 2, m_ShadowResolution * 2 }, 1,
+		m_ShadowAtlas = graph.AddImage({ "Shadow atlas", m_DepthFormat, { m_Quality.Sun.Resolution * 2, m_Quality.Sun.Resolution * 2 }, 1,
 			true });
 		m_LocalShadowAtlas = graph.AddImage({ "Local shadow atlas", m_DepthFormat,
-			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * LocalShadowTileRows }, 1, true });
-		// Ambient occlusion at half resolution, traced then blurred (docs/VisualQualityDesign.md, V7).
-		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, 2 });
-		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, 2 });
-		// Bloom's chain, each level half the size of the one before (V8).
+			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * m_LocalShadowRows }, 1, true });
+		// Ambient occlusion at a fraction of the output's size, half at high quality, traced then blurred
+		// (docs/VisualQualityDesign.md, V7, V10).
+		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, m_Quality.AmbientDivisor });
+		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, m_Quality.AmbientDivisor });
+		// Bloom's chain, each level half the size of the one before (V8), as many levels as the tier has (V10).
+		m_BloomLevels.resize(m_Quality.BloomLevels);
 		for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 		{
 			const std::uint32_t divisor = 2u << level;
@@ -668,12 +675,13 @@ namespace Raven
 			{
 				if (!UsesBloom())
 					return;
-				std::array<VulkanBloom::Level, VulkanBloom::Levels> levels{};
-				for (std::size_t level = 0; level < levels.size(); ++level)
+				std::array<VulkanBloom::Level, VulkanBloom::MaxLevels> levels{};
+				for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 					levels[level] = { m_Graph->GetGeneralBindlessElement(m_BloomLevels[level], context.Slot),
 						m_Graph->GetExtent(m_BloomLevels[level]) };
 				m_Bloom.Record(context.Commands, context.Slot, m_Recording.Bindless,
-					m_Graph->GetBindlessElement(input, context.Slot), m_Graph->GetExtent(input), levels);
+					m_Graph->GetBindlessElement(input, context.Slot), m_Graph->GetExtent(input),
+					std::span(levels).first(m_BloomLevels.size()));
 			}, std::move(levels) });
 	}
 
@@ -710,6 +718,7 @@ namespace Raven
 		{
 			constants.Bloom = m_Graph->GetBindlessElement(m_BloomLevels[0], context.Slot);
 			constants.BloomStrength = look.BloomStrength;
+			constants.BloomLevels = static_cast<std::uint32_t>(m_BloomLevels.size());
 		}
 		if (UsesOutlines())
 		{
@@ -784,14 +793,15 @@ namespace Raven
 		// The local lights and decals that reach the view (V6, V8).
 		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
 		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Decals, queue.Frame.View,
-			queue.UnjitteredViewProjection, viewer);
+			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows);
 		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
 		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
 		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
+		frameData.LocalLights.W = std::bit_cast<float>(m_Quality.SoftLocalShadows ? 1u : 0u);
 		// Ambient occlusion where the view has the depth prepass it is traced from (V7).
 		const auto ambientExtent = m_Graph->GetExtent(m_AmbientBlurred);
 		frameData.AmbientOcclusion = { std::bit_cast<float>(UsesDepthPrepass(view) ?
-			m_Graph->GetBindlessElement(m_AmbientBlurred, m_FrameIndex) : 0u), 0.0f,
+			m_Graph->GetBindlessElement(m_AmbientBlurred, m_FrameIndex) : 0u), static_cast<float>(m_Quality.AmbientDivisor),
 			static_cast<float>(ambientExtent.width), static_cast<float>(ambientExtent.height) };
 		if (listed.Count + listed.DecalCount != 0)
 		{
@@ -805,7 +815,7 @@ namespace Raven
 		}
 		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
 			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
-			1.0f / static_cast<float>(LocalShadowTile * LocalShadowTileRows) };
+			1.0f / static_cast<float>(LocalShadowTile * m_LocalShadowRows) };
 		// The scene's depth, which Visible outlines are tested against (V8).
 		frameData.Outline.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_SceneDepth, m_FrameIndex));
 		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
@@ -969,11 +979,12 @@ namespace Raven
 		for (std::uint32_t cascade = 0; cascade < shadows.Count; ++cascade)
 		{
 			// Each cascade draws into its quarter of the atlas.
-			const VkViewport viewport{ static_cast<float>((cascade & 1u) * m_ShadowResolution),
-				static_cast<float>((cascade >> 1u) * m_ShadowResolution), static_cast<float>(m_ShadowResolution),
-				static_cast<float>(m_ShadowResolution), 0.0f, 1.0f };
+			const auto resolution = m_Quality.Sun.Resolution;
+			const VkViewport viewport{ static_cast<float>((cascade & 1u) * resolution),
+				static_cast<float>((cascade >> 1u) * resolution), static_cast<float>(resolution),
+				static_cast<float>(resolution), 0.0f, 1.0f };
 			const VkRect2D scissor{ { static_cast<std::int32_t>(viewport.x), static_cast<std::int32_t>(viewport.y) },
-				{ m_ShadowResolution, m_ShadowResolution } };
+				{ resolution, resolution } };
 			vkCmdSetViewport(commands, 0, 1, &viewport);
 			vkCmdSetScissor(commands, 0, 1, &scissor);
 			m_Scene.RecordDraw(commands, context.Slot, 1 + cascade, casterFor, recording.Bindless, recording.Slot->FrameSet,

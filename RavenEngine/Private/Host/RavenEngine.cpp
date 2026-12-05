@@ -33,6 +33,9 @@ namespace
 	struct PresentationOptions
 	{
 		RendererConfig Renderer;
+		// Named on the command line, so the player's saved graphics settings do not replace them (V10).
+		bool QualityGiven = false;
+		bool AntiAliasingGiven = false;
 		double MaxFrameRate = 0.0;
 		std::optional<WindowPosition> Position;
 		std::optional<std::pair<std::uint32_t, std::uint32_t>> BorderlessSize;
@@ -89,13 +92,27 @@ namespace
 		{
 			const auto mode = next("taa, smaa or none");
 			if (mode == "taa")
-				result.Renderer.Smoothing = AntiAliasing::Temporal;
+				result.Renderer.Graphics.Smoothing = AntiAliasing::Temporal;
 			else if (mode == "smaa")
-				result.Renderer.Smoothing = AntiAliasing::Smaa;
+				result.Renderer.Graphics.Smoothing = AntiAliasing::Smaa;
 			else if (mode == "none")
-				result.Renderer.Smoothing = AntiAliasing::None;
+				result.Renderer.Graphics.Smoothing = AntiAliasing::None;
 			else
 				throw std::invalid_argument("--anti-aliasing expects taa, smaa or none");
+			result.AntiAliasingGiven = true;
+		}
+		else if (option == "--quality")
+		{
+			const auto quality = next("low, medium or high");
+			if (quality == "low")
+				result.Renderer.Graphics.Quality = GraphicsQuality::Low;
+			else if (quality == "medium")
+				result.Renderer.Graphics.Quality = GraphicsQuality::Medium;
+			else if (quality == "high")
+				result.Renderer.Graphics.Quality = GraphicsQuality::High;
+			else
+				throw std::invalid_argument("--quality expects low, medium or high");
+			result.QualityGiven = true;
 		}
 		else if (option == "--gpu")
 		{
@@ -187,7 +204,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--borderless <x> <y> <width> <height>] [--<game option>...]";
+		"[--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -289,6 +306,8 @@ int main(int argc, char* argv[])
 				config.SimulationSeed = 1;
 		}
 		config.Renderer = presentation.Renderer;
+		config.QualityFromCommandLine = presentation.QualityGiven;
+		config.AntiAliasingFromCommandLine = presentation.AntiAliasingGiven;
 		config.MaxFrameRate = presentation.MaxFrameRate;
 
 		WindowDesc description;
@@ -317,8 +336,9 @@ int main(int argc, char* argv[])
 		Log(LogLevel::Info, "Game " + game + (develop ? ": edit Games/" + game + "/Source, the module rebuilds on save" :
 			(noWatch ? ": watching disabled, using staged content" : "")));
 		if (config.DeveloperInput)
-			Log(LogLevel::Info, "Engine keys: F3 restart scene, F4 next scene, F5 reload game module, F7 render view, F8 pause, "
-				"Shift+F8 restart play, F9 step while paused, F10 colliders, Ctrl+F5 quick-save, Ctrl+F9 quick-load");
+			Log(LogLevel::Info, "Engine keys: F3 restart scene, F4 next scene, F5 reload game module, F7 render view, "
+				"Shift+F7 quality, F8 pause, Shift+F8 restart play, F9 step while paused, F10 colliders, Ctrl+F5 quick-save, "
+				"Ctrl+F9 quick-load");
 		Application app;
 		app.Run(description, config);
 		return 0;

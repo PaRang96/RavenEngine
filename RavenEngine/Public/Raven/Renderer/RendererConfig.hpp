@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace Raven
 {
 	// How finished frames reach the display. Fifo waits for vertical blank and is always
@@ -24,10 +26,29 @@ namespace Raven
 		Temporal, Smaa, None,
 	};
 
+	// The quality tiers players choose (docs/VisualQualityDesign.md, T15, V10): they set the sun's shadow detail and
+	// distance, the ambient occlusion resolution, bloom's steps and how many local lights cast shadows and how soft
+	// those are. High is every effect at full quality, the 60 FPS target at 2560 x 1440 on the minimum-spec laptop;
+	// Medium is the 120 FPS target.
+	enum class GraphicsQuality : std::uint8_t
+	{
+		Low, Medium, High,
+	};
+
+	// What a game's settings menu reads and sets (GameServices::SetGraphicsSettings): the quality tier and, apart
+	// from it, the anti-aliasing.
+	struct GraphicsSettings
+	{
+		GraphicsQuality Quality = GraphicsQuality::High;
+		AntiAliasing Smoothing = AntiAliasing::Temporal;
+
+		friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
+	};
+
 	struct RendererConfig
 	{
 		PresentMode Present = PresentMode::Fifo;
 		GpuPreference Gpu = GpuPreference::Discrete;
-		AntiAliasing Smoothing = AntiAliasing::Temporal;
+		GraphicsSettings Graphics;
 	};
 }

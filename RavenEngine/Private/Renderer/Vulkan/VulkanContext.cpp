@@ -27,6 +27,7 @@
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
+#include "Renderer/QualityTiers.hpp"
 #include "Renderer/RenderWorldState.hpp"
 
 #include "Raven/Core/Log.hpp"
@@ -118,6 +119,8 @@ namespace Raven
 
 		bool PrepareSwapchain();
 		void ResetSwapchain();
+		// Drops the frame renderer, keeping the swapchain; the next PrepareSwapchain builds it again (V10).
+		void ResetRenderer();
 		void ApplyShaderReloads();
 		void UpdateLitBuild();
 		VulkanFrameRenderer::LitShaders GetLitShaders() const;
@@ -137,7 +140,8 @@ namespace Raven
 
 		const std::uint64_t m_MeshContextId = AllocateMeshContextId();
 		const Window& m_Window;
-		const RendererConfig m_Config;
+		// The graphics settings change at runtime (V10); the rest is fixed.
+		RendererConfig m_Config;
 		const std::filesystem::path m_ShaderDirectory;
 		// Every engine program's SPIR-V; watched compiles replace it (docs/HotReloadDesign.md, H2).
 		ShaderLibrary m_Shaders;
@@ -152,15 +156,15 @@ namespace Raven
 		};
 		std::vector<ShaderReloadReport> m_ShaderReports;
 		RenderView m_View = RenderView::Shaded;
-		// The sun's shadow at high quality until the quality settings choose it (docs/VisualQualityDesign.md, T15).
-		ShadowSettings m_ShadowSettings;
+		// What the quality tier draws (docs/VisualQualityDesign.md, T15, V10).
+		QualityTier m_Tier = GetQualityTier(m_Config.Graphics.Quality);
 		// SMAA's precomputed textures, uploaded once when SMAA is chosen (T18).
 		const VulkanTexture* m_SmaaArea = nullptr;
 		const VulkanTexture* m_SmaaSearch = nullptr;
 		VulkanFrameRenderer::AntiAliasingSetup GetAntiAliasingSetup()
 		{
 			VulkanFrameRenderer::AntiAliasingSetup setup;
-			setup.Mode = m_Config.Smoothing;
+			setup.Mode = m_Config.Graphics.Smoothing;
 			if (setup.Mode == AntiAliasing::Smaa)
 			{
 				if (!m_SmaaArea)
@@ -337,19 +341,21 @@ namespace Raven
 		const auto framebuffer = m_Window.GetFramebufferState();
 		if (!framebuffer.IsDrawable())
 			return false;
-		if (m_Swapchain.has_value())
-		{
-			if (m_FramebufferRevision == framebuffer.Revision)
-				return m_Renderer.has_value();
+		if (m_Swapchain.has_value() && m_FramebufferRevision != framebuffer.Revision)
 			ResetSwapchain();
-		}
-
-		m_Swapchain.emplace(m_Device, m_PhysicalDevice, m_Surface.Get(), framebuffer, m_Config.Present);
-		if (m_Swapchain->Get() == VK_NULL_HANDLE)
+		const bool created = !m_Swapchain.has_value();
+		if (created)
 		{
-			m_Swapchain.reset();
-			return false;
+			m_Swapchain.emplace(m_Device, m_PhysicalDevice, m_Surface.Get(), framebuffer, m_Config.Present);
+			if (m_Swapchain->Get() == VK_NULL_HANDLE)
+			{
+				m_Swapchain.reset();
+				return false;
+			}
 		}
+		// A changed quality tier or anti-aliasing drops only the frame renderer (V10).
+		else if (m_Renderer.has_value())
+			return true;
 		try
 		{
 			const VulkanFrameRenderer::Shaders shaders{ GetLitShaders(),
@@ -364,7 +370,7 @@ namespace Raven
 				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
 				m_Bloom, m_Outlines, shaders,
 				m_Timeline,
-				m_ShadowSettings.Resolution, GetAntiAliasingSetup(),
+				m_Tier, GetAntiAliasingSetup(),
 				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
 			m_RetainedPipelines.reset();
 		}
@@ -376,11 +382,10 @@ namespace Raven
 		m_FramebufferRevision = framebuffer.Revision;
 
 		const auto extent = m_Swapchain->GetExtent();
-		Log(LogLevel::Info,
-			"Swapchain created: " + std::to_string(extent.width) + " x " +
-			std::to_string(extent.height) + ", images=" +
-			std::to_string(m_Swapchain->GetImages().size()) + ", format=" +
-			std::to_string(m_Swapchain->GetFormat()) + ", present=" + PresentModeName(m_Swapchain->GetPresentMode()));
+		if (created)
+			Log(LogLevel::Info, "Swapchain created: " + std::to_string(extent.width) + " x " + std::to_string(extent.height) +
+				", images=" + std::to_string(m_Swapchain->GetImages().size()) + ", format=" +
+				std::to_string(m_Swapchain->GetFormat()) + ", present=" + PresentModeName(m_Swapchain->GetPresentMode()));
 		// The frame trace's gpu_pass_<n>_ns columns follow this order (docs/VisualQualityDesign.md, T2).
 		std::string passes;
 		for (const auto& pass : m_Renderer->GetPassNames())
@@ -733,11 +738,16 @@ namespace Raven
 
 	void VulkanContext::Impl::ResetSwapchain()
 	{
-		CheckVulkanResult(vkDeviceWaitIdle(m_Device.Get()), "vkDeviceWaitIdle (swapchain recreation)");
+		ResetRenderer();
+		m_Swapchain.reset();
+	}
+
+	void VulkanContext::Impl::ResetRenderer()
+	{
+		CheckVulkanResult(vkDeviceWaitIdle(m_Device.Get()), "vkDeviceWaitIdle (frame renderer rebuild)");
 		if (m_Renderer)
 			m_RetainedPipelines = m_Renderer->GetPipelines();
 		m_Renderer.reset();
-		m_Swapchain.reset();
 		m_Timeline.Collect();
 	}
 
@@ -820,7 +830,7 @@ namespace Raven
 		VulkanTemporalView temporal;
 		temporal.Width = extent.width;
 		temporal.Height = extent.height;
-		if (m_Config.Smoothing == AntiAliasing::Temporal)
+		if (m_Config.Graphics.Smoothing == AntiAliasing::Temporal)
 		{
 			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
 			temporal.JitterX = Halton(step, 2) - 0.5f;
@@ -874,7 +884,7 @@ namespace Raven
 		// The cascades fit the depth range of the last frame whose reduction was read (T8).
 		const auto drawn = m_Renderer->GetDrawnDepthRange();
 		const auto temporal = NextTemporalView(extent);
-		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_ShadowSettings,
+		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
 			m_PhysicalDevice.DepthClamp, drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) :
 			std::nullopt, temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
@@ -1137,6 +1147,30 @@ namespace Raven
 	RenderView VulkanContext::GetRenderView() const noexcept
 	{
 		return m_Impl->m_View;
+	}
+
+	void VulkanContext::SetGraphicsSettings(const GraphicsSettings& settings)
+	{
+		auto& impl = *m_Impl;
+		if (settings == impl.m_Config.Graphics)
+			return;
+		const auto tier = GetQualityTier(settings.Quality);
+		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
+			throw std::invalid_argument("Unknown graphics quality");
+		// The frames in flight finish with the old renderer; the next frame builds the new one.
+		impl.ResetRenderer();
+		impl.m_Config.Graphics = settings;
+		impl.m_Tier = tier;
+		// A new anti-aliasing mode starts without jitter steps or history.
+		impl.m_TemporalFrame = 0;
+		impl.m_PreviousViewProjection.reset();
+		Log(LogLevel::Info, "Graphics quality " + std::string(GetQualityName(settings.Quality)) + ", anti-aliasing " +
+			std::string(GetAntiAliasingName(settings.Smoothing)));
+	}
+
+	GraphicsSettings VulkanContext::GetGraphicsSettings() const noexcept
+	{
+		return m_Impl->m_Config.Graphics;
 	}
 
 	std::optional<VulkanContext::RenderedCameraView> VulkanContext::DrawFrame(

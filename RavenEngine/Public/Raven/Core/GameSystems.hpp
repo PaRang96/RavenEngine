@@ -8,6 +8,7 @@
 #include "Raven/Input/InputMap.hpp"
 #include "Raven/Input/InputStream.hpp"
 #include "Raven/Physics/PhysicsQueries.hpp"
+#include "Raven/Renderer/RendererConfig.hpp"
 #include "Raven/Renderer/ScreenMask.hpp"
 #include "Raven/Scene/SceneAccess.hpp"
 #include "Raven/Scene/ScenePicking.hpp"
@@ -108,6 +109,13 @@ namespace Raven
 		// until ClearScreenMask or the scene changes.
 		virtual void SetScreenMask(const ScreenMask& mask) = 0;
 		virtual void ClearScreenMask() noexcept = 0;
+		// Graphics settings for the game's settings menu (docs/VisualQualityDesign.md, T15, V10): the quality tier
+		// and the anti-aliasing. A change applies from the next frame, which rebuilds the renderer's frame graph
+		// (expect one slow frame), and is saved in the player's profile, which the engine reads at start-up;
+		// `--quality` and `--anti-aliasing` on the command line win over the saved settings for that run. Call it
+		// from Control or Update, when the player confirms a choice rather than while they browse.
+		virtual GraphicsSettings GetGraphicsSettings() const noexcept = 0;
+		virtual void SetGraphicsSettings(const GraphicsSettings& settings) = 0;
 
 	protected:
 		~GameServices() = default;

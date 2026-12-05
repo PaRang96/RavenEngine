@@ -3,6 +3,7 @@
 #include "Raven/Renderer/RenderView.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
 
+#include "Renderer/QualityTiers.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanMesh.hpp"
@@ -110,6 +111,8 @@ namespace Raven
 			// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
 			std::uint32_t Bloom = 0;
 			float BloomStrength = 0.0f;
+			// The chain's level count (V10), which the glow is the mean of.
+			std::uint32_t BloomLevels = 0;
 			// The outline's lines and its tiles (V8, V10), 0 for no outlines.
 			std::uint32_t Outline = 0;
 			std::uint32_t OutlineTiles = 0;
@@ -274,13 +277,13 @@ namespace Raven
 			std::span<const std::uint32_t> SkyFragment;
 		};
 
-		// shadowResolution is one cascade's side in texels; the atlas holds four.
+		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
-			VulkanFrameTimeline& timeline, std::uint32_t shadowResolution, const AntiAliasingSetup& antiAliasing,
+			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
 		Pipelines GetPipelines() const;
@@ -464,8 +467,8 @@ namespace Raven
 		// Ambient occlusion, traced and blurred (V7).
 		VulkanRenderGraph::ImageId m_AmbientTraced = 0;
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
-		// Bloom's levels, from half the output's size down (V8).
-		std::array<VulkanRenderGraph::ImageId, VulkanBloom::Levels> m_BloomLevels{};
+		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
+		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
 		// tiles have any line.
 		VulkanRenderGraph::ImageId m_Outline = 0;
@@ -474,7 +477,9 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_OutlineTiles = 0;
 		// Counts recorded frames, so ambient occlusion's noise turns from frame to frame under temporal anti-aliasing.
 		mutable std::uint32_t m_AmbientFrame = 0;
-		std::uint32_t m_ShadowResolution = 0;
+		const QualityTier m_Quality;
+		// Rows of local shadow tiles the atlas holds: enough for the tier's shadowed lights as point lights.
+		std::uint32_t m_LocalShadowRows = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
 		std::vector<double> m_PassTimes;

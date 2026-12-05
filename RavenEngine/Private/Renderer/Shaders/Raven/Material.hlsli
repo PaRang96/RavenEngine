@@ -315,8 +315,8 @@ float3 RavenMaskSurface(RavenFragmentInput input, float3 color)
 	return lerp(hidden, color, shown);
 }
 
-// The ambient occlusion this pixel receives (docs/VisualQualityDesign.md, V7), 0 closed to 1 open: the half-resolution
-// image upsampled by depth, so a near surface's occlusion does not spill onto the far one beside it. 1 where there is
+// The ambient occlusion this pixel receives (docs/VisualQualityDesign.md, V7), 0 closed to 1 open: the reduced
+// image (half resolution at high quality, V10) upsampled by depth, so a near surface's occlusion does not spill onto the far one beside it. 1 where there is
 // none (views without the depth prepass, transparent surfaces drawn after it).
 float RavenAmbientOcclusion(RavenFragmentInput input)
 {
@@ -325,8 +325,8 @@ float RavenAmbientOcclusion(RavenFragmentInput input)
 		return 1.0;
 	const float depth = RavenViewDepth(input.WorldPosition);
 	const float2 size = RavenFrameData.AmbientOcclusion.zw;
-	// The half-resolution texels around this pixel, and how far between them it sits.
-	const float2 position = input.Position.xy * 0.5 - 0.5;
+	// The reduced image's texels around this pixel, and how far between them it sits.
+	const float2 position = input.Position.xy / RavenFrameData.AmbientOcclusion.y - 0.5;
 	const float2 base = floor(position);
 	const float2 f = position - base;
 	float sum = 0.0;

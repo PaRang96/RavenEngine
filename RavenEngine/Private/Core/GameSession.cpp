@@ -1,4 +1,6 @@
 #include "Core/GameSession.hpp"
+#include "Core/GraphicsSettingsFile.hpp"
+#include "Raven/Core/UserData.hpp"
 #include "Renderer/SceneLightingBuild.hpp"
 #include "Assets/AssetDependencies.hpp"
 #include "Renderer/MaterialFile.hpp"
@@ -79,6 +81,8 @@ namespace Raven
 		: m_Renderer(renderer),
 		  m_Game(game),
 		  m_Options(config.GameOptions),
+		  m_QualityFromCommandLine(config.QualityFromCommandLine),
+		  m_AntiAliasingFromCommandLine(config.AntiAliasingFromCommandLine),
 		  m_Project(renderer, ResolveContentRoot(config.ContentRoot), config.WatchContent, config.WatchContent,
 			  config.WatchContent),
 		  m_Session(std::make_unique<SceneSession>(m_Project,
@@ -148,6 +152,14 @@ namespace Raven
 				index = (index + 1) % views.size();
 			while (!m_Renderer.SetRenderView(views[index].first));
 			Log(LogLevel::Info, std::string("Render view: ") + views[index].second);
+		}
+		// Cycles the quality tiers for testing (V10): the change is not saved.
+		if (requests.CycleQuality)
+		{
+			auto settings = m_Renderer.GetGraphicsSettings();
+			settings.Quality = settings.Quality == GraphicsQuality::High ? GraphicsQuality::Low :
+				static_cast<GraphicsQuality>(static_cast<std::uint8_t>(settings.Quality) + 1);
+			m_Renderer.SetGraphicsSettings(settings);
 		}
 		const bool replaced = Advance(requests.RestartScene || requests.RestartPlay, requests.NextScene);
 		if (replaced)
@@ -312,6 +324,48 @@ namespace Raven
 	SceneTransition GameSession::GetSceneTransition() const noexcept
 	{
 		return m_Transition;
+	}
+
+	void GameSession::SetUserData(UserDataStore* store)
+	{
+		m_UserData = store;
+		if (!store)
+			return;
+		store->SetFormat(GraphicsSettingsFile, UserDataFormat::Text);
+		if (!store->Has<GraphicsSettingsRecord>(GraphicsSettingsFile))
+			return;
+		const auto saved = store->Get<GraphicsSettingsRecord>(GraphicsSettingsFile);
+		auto settings = m_Renderer.GetGraphicsSettings();
+		if (!m_QualityFromCommandLine)
+			settings.Quality = saved.Quality;
+		if (!m_AntiAliasingFromCommandLine)
+			settings.Smoothing = saved.Smoothing;
+		// A value from a newer engine or a hand edit keeps the current setting.
+		if (settings.Quality > GraphicsQuality::High || settings.Smoothing > AntiAliasing::None)
+		{
+			Log(LogLevel::Warning, "The saved graphics settings are not known values; keeping the current ones");
+			return;
+		}
+		m_Renderer.SetGraphicsSettings(settings);
+	}
+
+	GraphicsSettings GameSession::GetGraphicsSettings() const noexcept
+	{
+		return m_Renderer.GetGraphicsSettings();
+	}
+
+	void GameSession::SetGraphicsSettings(const GraphicsSettings& settings)
+	{
+		if (settings.Quality > GraphicsQuality::High || settings.Smoothing > AntiAliasing::None)
+			throw std::invalid_argument("Unknown graphics quality or anti-aliasing");
+		m_Renderer.SetGraphicsSettings(settings);
+		if (!m_UserData)
+			return;
+		GraphicsSettingsRecord record;
+		record.Quality = settings.Quality;
+		record.Smoothing = settings.Smoothing;
+		m_UserData->Set(GraphicsSettingsFile, record);
+		m_UserData->Save(GraphicsSettingsFile);
 	}
 
 	UserDataStore& GameSession::GetUserData()

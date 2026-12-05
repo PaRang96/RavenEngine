@@ -89,11 +89,15 @@ float RavenLocalShadow(RavenLightData light, float3 position, float3 geometricNo
 		return 1.0;
 	const uint perRow = asuint(RavenFrameData.LocalShadows.y);
 	const float2 corner = float2(tile % perRow, tile / perRow) * RAVEN_LOCAL_SHADOW_TILE;
-	// The filter's texels stay inside the tile.
-	const float2 inside = clamp(local * RAVEN_LOCAL_SHADOW_TILE, RAVEN_SHADOW_FILTER_REACH - 0.5,
-		RAVEN_LOCAL_SHADOW_TILE - RAVEN_SHADOW_FILTER_REACH);
-	return RavenShadowFilter(asuint(RavenFrameData.LocalShadows.x), corner + inside - 0.5, RavenFrameData.LocalShadows.zw,
-		min(projected.z, 1.0));
+	// The filter's texels stay inside the tile; the quality tier chooses the soft filter or the hard one (V10).
+	const bool soft = asuint(RavenFrameData.LocalLights.w) != 0u;
+	const float reach = soft ? RAVEN_SHADOW_FILTER_REACH : RAVEN_SHADOW_HARD_FILTER_REACH;
+	const float2 inside = clamp(local * RAVEN_LOCAL_SHADOW_TILE, reach - 0.5, RAVEN_LOCAL_SHADOW_TILE - reach);
+	const uint atlas = asuint(RavenFrameData.LocalShadows.x);
+	const float depth = min(projected.z, 1.0);
+	if (soft)
+		return RavenShadowFilter(atlas, corner + inside - 0.5, RavenFrameData.LocalShadows.zw, depth);
+	return RavenShadowFilterHard(atlas, corner + inside - 0.5, RavenFrameData.LocalShadows.zw, depth);
 }
 
 // This pixel's cell of the clusters' grid (docs/VisualQualityDesign.md, V6), its index into RavenClusterRanges.

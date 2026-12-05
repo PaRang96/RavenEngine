@@ -99,6 +99,12 @@ namespace Raven
 		RAVEN_API RenderView GetRenderView() const noexcept;
 		RAVEN_API bool IsRenderViewAvailable(RenderView view) const noexcept;
 
+		// The quality tier and anti-aliasing (docs/VisualQualityDesign.md, T15, V10). A change applies from the next
+		// frame: the frame renderer and its render graph are built again, after the GPU has finished the frames in
+		// flight; a change of anti-aliasing also builds its pipelines again. Call it between frames.
+		RAVEN_API void SetGraphicsSettings(const GraphicsSettings& settings);
+		RAVEN_API GraphicsSettings GetGraphicsSettings() const noexcept;
+
 		using CameraViewBuilder = std::function<std::optional<CameraView>(
 			std::uint32_t width, std::uint32_t height)>;
 

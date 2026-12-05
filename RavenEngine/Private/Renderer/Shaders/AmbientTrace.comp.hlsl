@@ -1,9 +1,10 @@
 // Ambient occlusion (docs/VisualQualityDesign.md, V7, T10): ground-truth ambient occlusion (Jimenez et al. 2016,
-// "Practical Realtime Strategies for Accurate Indirect Occlusion", in the form of Intel's XeGTAO). For each
-// half-resolution texel it reconstructs the surface from the depth prepass, finds the highest horizon on either side
-// along a few screen-space slices, and integrates the cosine-weighted visible arc around the surface normal. The
-// slice angle and step offsets turn every frame, so temporal anti-aliasing averages the noise; the blur pass that
-// follows removes most of it without temporal anti-aliasing.
+// "Practical Realtime Strategies for Accurate Indirect Occlusion", in the form of Intel's XeGTAO). For each texel
+// of the reduced image (half resolution at high quality, a quarter at low, V10) it reconstructs the surface from the
+// depth prepass, finds the highest horizon on either side along a few screen-space slices, and integrates the
+// cosine-weighted visible arc around the surface normal. The slice angle and step offsets turn every frame, so
+// temporal anti-aliasing averages the noise; the blur pass that follows removes most of it without temporal
+// anti-aliasing.
 #include "Raven/Limits.hlsli"
 
 [[vk::binding(0, 0)]] Texture2D<float4> RavenTextures[];
@@ -71,8 +72,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const uint2 size = uint2(Ao.Settings.zw);
 	if (id.x >= size.x || id.y >= size.y)
 		return;
-	// The half-resolution texel stands for the top-left pixel of its 2 x 2 block.
-	const float2 pixel = float2(id.xy * 2u) + 0.5;
+	// The texel stands for the top-left pixel of its block: 2 x 2 at half resolution, 4 x 4 at a quarter (V10).
+	const uint block = (Ao.Width + size.x - 1u) / size.x;
+	const float2 pixel = float2(id.xy * block) + 0.5;
 	const float raw = RavenTextures[Ao.Depth].Load(int3(int2(pixel), 0)).r;
 	const float3 position = ViewPosition(pixel);
 	const float depth = -position.z;

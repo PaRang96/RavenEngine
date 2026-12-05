@@ -38,6 +38,15 @@ USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 # Current validation layers leave the message ID out of the text, so every line the engine's debug messenger
 # logs counts, not only those naming a VUID or SYNC-HAZARD.
 DIAGNOSTIC = rb"\[ERROR\]|VUID-|SYNC-HAZARD|Validation (?:Error|Warning)|VulkanDebugMessenger\.cpp|Cannot play audio"
+# In validated runs, which break nothing on purpose, engine warnings count too (a full texture table once hid in
+# a passing SMAA run, V10), except the fixed-step drop, which says only that a Debug frame under validation was
+# slow. The main run's reload checks warn on purpose, so it scans only the lines above.
+EXPECTED_WARNING = rb"Fixed step dropped"
+
+
+def diagnostics(text, warnings):
+    return [line for line in text.splitlines() if re.search(DIAGNOSTIC, line)
+            or (warnings and b"[WARNING]" in line and not re.search(EXPECTED_WARNING, line))]
 
 
 def check(condition, message):
@@ -217,7 +226,9 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
             yield sample
             sample.post(0x10)
             check(process.wait(timeout=10) == 0, f"Sample did not exit cleanly. See {sample.log}")
-            check(not re.search(DIAGNOSTIC, sample.log.read_bytes()), f"Native diagnostics in {sample.log}")
+            problems = diagnostics(sample.log.read_bytes(), validate)
+            check(not problems, f"Native diagnostics in {sample.log}, first: "
+                                f"{problems[0].decode(errors='replace')[:300] if problems else ''}")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -643,7 +654,7 @@ HALL = "3c98e81c-66cb-472d-96a2-cf97d1bf1e36"
 
 def validated_graph(executable, directory, anti_aliasing):
     # The graphs players see, under synchronization validation: the main live run has no anti-aliasing, so its
-    # screenshots can match exactly (CQ2-BLD-13). run_sample fails on any SYNC-HAZARD or VUID line.
+    # screenshots can match exactly (CQ2-BLD-13). run_sample fails on any diagnostic or engine warning.
     with run_sample(executable, directory, ["--scene", HALL, "--anti-aliasing", anti_aliasing], validate=True) as app:
         app.marker(b"Loaded level 'Hall.ravenscene'", timeout=60)
         # Long enough for automatic exposure to measure and adapt over many frames.

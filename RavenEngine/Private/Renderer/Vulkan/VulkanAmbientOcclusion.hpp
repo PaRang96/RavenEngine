@@ -13,15 +13,16 @@
 namespace Raven
 {
 	// Ambient occlusion (docs/VisualQualityDesign.md, V7, T10): ground-truth ambient occlusion (GTAO, Jimenez 2016,
-	// in the form of Intel's XeGTAO) at half resolution from the depth prepass, then a depth-aware blur. Two compute
-	// passes, each writing a half-resolution rgba16f image the render graph owns: x the occlusion's visibility
+	// in the form of Intel's XeGTAO) at a reduced resolution from the depth prepass, then a depth-aware blur: half the
+	// output's size at high quality, a quarter at low (V10). Two compute passes, each writing a reduced rgba16f image
+	// the render graph owns: x the occlusion's visibility
 	// (1 open, 0 closed), y the view depth in metres, which the blur and the shading's upsampling weigh by. Set 0
 	// is the bindless array the depth and the first image are read through; set 1 binding 0 is the image written.
 	class VulkanAmbientOcclusion
 	{
 	public:
 		static constexpr std::size_t FrameSlots = FramesInFlight;
-		// Each group covers 8 x 8 half-resolution texels.
+		// Each group covers 8 x 8 texels of the reduced image.
 		static constexpr std::uint32_t GroupTexels = 8;
 
 		// AmbientTrace.comp.hlsl's push constants.
@@ -35,8 +36,8 @@ namespace Raven
 			std::uint32_t Frame = 0;
 			// The camera projection's (0, 0), (1, 1), (2, 2) and (2, 3): view positions from depth.
 			Vec4 Projection;
-			// X the world radius in metres, Y 1 for a perspective camera, Z the image's half-resolution width, W
-			// its height.
+			// X the world radius in metres, Y 1 for a perspective camera, Z the reduced image's width, W its height;
+			// the shader divides the depth image's size by them for the block each texel stands for.
 			Vec4 Settings;
 		};
 		static_assert(sizeof(TraceConstants) == 48);

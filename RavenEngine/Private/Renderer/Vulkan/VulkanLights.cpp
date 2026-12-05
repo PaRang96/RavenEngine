@@ -147,7 +147,7 @@ namespace Raven
 	}
 
 	VulkanLights::Listed VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals,
-		const Mat4& view, const Mat4& viewProjection, Vec3 cameraPosition)
+		const Mat4& view, const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles)
 	{
 		// The lights whose reach touches the view, nearest first when there are more than the buffer holds.
 		const ViewFrustum frustum(viewProjection);
@@ -208,7 +208,7 @@ namespace Raven
 			if (light.CastShadows && light.Range > 2.0f * ShadowNear)
 				m_Casters.emplace_back(m_Order[written].first, written);
 		}
-		const auto casters = std::min<std::size_t>(m_Casters.size(), MaxShadowedLights);
+		const auto casters = std::min<std::size_t>(m_Casters.size(), std::min(shadowedLights, MaxShadowedLights));
 		std::partial_sort(m_Casters.begin(), m_Casters.begin() + casters, m_Casters.end());
 		auto* matrices = reinterpret_cast<Mat4*>(m_Matrices.at(slot)->GetMapped());
 		auto& shadows = m_Shadows.at(slot);
@@ -220,7 +220,7 @@ namespace Raven
 			const auto& light = lights[m_Order[written].second];
 			const bool cube = light.Shape == ECS::LocalLightShape::Point || light.Shape == ECS::LocalLightShape::Sphere;
 			const std::uint32_t tiles = cube ? 6 : 1;
-			if (tile + tiles > MaxShadowTiles)
+			if (tile + tiles > std::min(shadowTiles, MaxShadowTiles))
 				break;
 			// A sphere's own ball casts no shadow: its view starts at its surface.
 			const float nearPlane = std::min(light.Shape == ECS::LocalLightShape::Sphere ? std::max(light.Radius, ShadowNear) : ShadowNear,

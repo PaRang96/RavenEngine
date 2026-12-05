@@ -22,6 +22,8 @@ struct ToneMapConstants
 	// Bloom's largest level (V8, T11), 0 for none, and the share of light it spreads.
 	uint Bloom;
 	float BloomStrength;
+	// The chain's level count (V10), which the glow is the mean of.
+	uint BloomLevels;
 	// The outline's lines and its tiles (V8, V10, OutlineEdges.comp.hlsl), 0 for no outlines.
 	uint Outline;
 	uint OutlineTiles;
@@ -122,7 +124,7 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 		uint height;
 		RavenTextures[Constants.Input].GetDimensions(width, height);
 		const float3 glow = RavenTextures[Constants.Bloom].SampleLevel(RavenSamplers[0], position.xy / float2(width, height),
-			0).rgb * (1.0 / RAVEN_BLOOM_LEVELS);
+			0).rgb / float(Constants.BloomLevels);
 		color = lerp(color, max(glow, 0.0), Constants.BloomStrength);
 	}
 	color *= Constants.Balance.rgb;

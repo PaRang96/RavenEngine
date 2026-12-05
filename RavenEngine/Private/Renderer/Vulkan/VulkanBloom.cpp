@@ -3,6 +3,8 @@
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 
 #include <cstddef>
+#include <stdexcept>
+#include <string>
 
 namespace Raven
 {
@@ -44,7 +46,7 @@ namespace Raven
 			info.pPushConstantRanges = &range;
 			CheckCreation(vkCreatePipelineLayout(m_Device, &info, nullptr, &m_Layout), m_Layout, "vkCreatePipelineLayout (bloom)");
 
-			constexpr std::uint32_t SetCount = static_cast<std::uint32_t>(FrameSlots * Levels);
+			constexpr std::uint32_t SetCount = static_cast<std::uint32_t>(FrameSlots * MaxLevels);
 			const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SetCount };
 			VkDescriptorPoolCreateInfo pool{};
 			pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -62,8 +64,8 @@ namespace Raven
 			allocation.pSetLayouts = layouts.data();
 			CheckVulkanResult(vkAllocateDescriptorSets(m_Device, &allocation, allocated.data()), "vkAllocateDescriptorSets (bloom)");
 			for (std::size_t slot = 0; slot < FrameSlots; ++slot)
-				for (std::size_t level = 0; level < Levels; ++level)
-					m_Targets[slot][level] = allocated[slot * Levels + level];
+				for (std::size_t level = 0; level < MaxLevels; ++level)
+					m_Targets[slot][level] = allocated[slot * MaxLevels + level];
 			m_Pipelines = CreatePipelines(downWords, upWords);
 		}
 		catch (...)
@@ -121,12 +123,14 @@ namespace Raven
 		m_Pipelines = std::move(next);
 	}
 
-	void VulkanBloom::BindTargets(std::size_t slot, std::span<const VkImageView, Levels> levels)
+	void VulkanBloom::BindTargets(std::size_t slot, std::span<const VkImageView> levels)
 	{
 		// The slot's previous frame has completed before the graph that owns these images is rebuilt.
-		std::array<VkDescriptorImageInfo, Levels> images{};
-		std::array<VkWriteDescriptorSet, Levels> writes{};
-		for (std::size_t level = 0; level < Levels; ++level)
+		if (levels.empty() || levels.size() > MaxLevels)
+			throw std::invalid_argument("Bloom has 1 to " + std::to_string(MaxLevels) + " levels");
+		std::array<VkDescriptorImageInfo, MaxLevels> images{};
+		std::array<VkWriteDescriptorSet, MaxLevels> writes{};
+		for (std::size_t level = 0; level < levels.size(); ++level)
 		{
 			images[level] = { VK_NULL_HANDLE, levels[level], VK_IMAGE_LAYOUT_GENERAL };
 			writes[level].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -135,7 +139,7 @@ namespace Raven
 			writes[level].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 			writes[level].pImageInfo = &images[level];
 		}
-		vkUpdateDescriptorSets(m_Device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+		vkUpdateDescriptorSets(m_Device, static_cast<std::uint32_t>(levels.size()), writes.data(), 0, nullptr);
 	}
 
 	void VulkanBloom::Dispatch(VkCommandBuffer commands, VkDescriptorSet target, const Constants& constants) const
@@ -147,7 +151,7 @@ namespace Raven
 	}
 
 	void VulkanBloom::Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, std::uint32_t input,
-		VkExtent2D inputExtent, std::span<const Level, Levels> levels) const
+		VkExtent2D inputExtent, std::span<const Level> levels) const
 	{
 		const auto& vk = m_DeviceOwner.GetCommands();
 		const auto& targets = m_Targets.at(slot);
@@ -171,7 +175,7 @@ namespace Raven
 		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Layout, 0, 1, &bindless, 0, nullptr);
 		// Down: the scene into the largest level, then each level into the next smaller one.
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Down);
-		for (std::size_t level = 0; level < Levels; ++level)
+		for (std::size_t level = 0; level < levels.size(); ++level)
 		{
 			auto constants = level == 0 ? constantsFor(input, inputExtent, levels[0].Extent) :
 				constantsFor(levels[level - 1].Element, levels[level - 1].Extent, levels[level].Extent);
@@ -182,7 +186,7 @@ namespace Raven
 		}
 		// Up: each level gains the smaller one below it, ending in the largest.
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Up);
-		for (std::size_t level = Levels - 1; level-- > 0;)
+		for (std::size_t level = levels.size() - 1; level-- > 0;)
 		{
 			ordered();
 			Dispatch(commands, targets[level], constantsFor(levels[level + 1].Element, levels[level + 1].Extent,

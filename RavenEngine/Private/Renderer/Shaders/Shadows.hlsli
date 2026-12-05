@@ -33,6 +33,20 @@ float RavenShadowFilter(uint element, float2 texelPosition, float2 texel, float 
 	return dot(rows, float4(1.0 - f.y, 1.0, 1.0, f.y)) / 9.0;
 }
 
+// One bilinear percentage-closer lookup (V10): the share of the 2 x 2 texels around texelPosition (in texels, less half
+// a texel) whose stored depth is not nearer the light than depth, weighted by where the position sits between them.
+// Harder edges than RavenShadowFilter at a quarter of its reads; it reads at most RAVEN_SHADOW_HARD_FILTER_REACH
+// texels away.
+float RavenShadowFilterHard(uint element, float2 texelPosition, float2 texel, float depth)
+{
+	const float2 base = floor(texelPosition);
+	const float2 f = texelPosition - base;
+	// Gather order: (0, 1), (1, 1), (1, 0), (0, 0).
+	const float4 g = step(RavenTextures[NonUniformResourceIndex(element)].GatherRed(RavenSamplers[0],
+		(base + 1.0) * texel), depth);
+	return lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
+}
+
 // Shadow texels a receiver moves along its geometric normal: more at grazing light (0 facing the light, 1 edge-on).
 float RavenShadowNormalOffset(float grazing)
 {
@@ -112,13 +126,14 @@ float RavenSunShadow(float3 position, float3 geometricNormal)
 	return lerp(lit, next, t);
 }
 
-// The cascade debug view's tint (Debug.x 1): red, green, blue and yellow, white beyond the last cascade.
+// The cascade debug view's tint (Debug.x 1): red, green, blue and yellow, white beyond the last cascade, however
+// many the quality tier draws.
 float3 RavenShadowCascadeTint(float3 position)
 {
 	const uint cascade = RavenShadowCascadeAt(RavenViewDepth(position));
-	const float3 tints[5] = { float3(1.0, 0.35, 0.35), float3(0.35, 1.0, 0.35), float3(0.4, 0.55, 1.0),
-		float3(1.0, 0.9, 0.3), float3(1.0, 1.0, 1.0) };
-	return tints[min(cascade, 4u)];
+	const float3 tints[4] = { float3(1.0, 0.35, 0.35), float3(0.35, 1.0, 0.35), float3(0.4, 0.55, 1.0),
+		float3(1.0, 0.9, 0.3) };
+	return cascade >= asuint(RavenFrameData.Shadow.y) ? float3(1.0, 1.0, 1.0) : tints[min(cascade, 3u)];
 }
 
 #endif

@@ -77,7 +77,7 @@ def wait_for_frame(path, process, timeout):
     raise RuntimeError(f"Timed out waiting for {path}")
 
 
-def capture(directory, preset, timeout, scenes=SCENES):
+def capture(directory, preset, timeout, scenes=SCENES, quality="high"):
     executable = ROOT / "out/build" / preset / "RavenEngine/RavenEngine.exe"
     if not executable.is_file():
         raise SystemExit(f"Build {preset} first: {executable} is missing")
@@ -99,7 +99,10 @@ def capture(directory, preset, timeout, scenes=SCENES):
         env["VK_SCREENSHOT_DIR"] = str(frames)
         frame = frames / "0.ppm"
         with (directory / f"{name}.log").open("wb") as log:
-            process = subprocess.Popen([str(executable), "--no-watch", "--no-warning-panel", "--scene", ids[name]],
+            process = subprocess.Popen([str(executable), "--no-watch", "--no-warning-panel", "--scene", ids[name],
+                                        # The chosen tier with TAA, whatever this build's saved graphics settings say;
+                                        # the references are high.
+                                        "--quality", quality, "--anti-aliasing", "taa"],
                                        cwd=executable.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 wait_for_frame(frame, process, timeout)
@@ -176,6 +179,7 @@ def main():
     capture_mode.add_argument("directory", type=Path)
     capture_mode.add_argument("--preset", default="x64-release", choices=("x64-debug", "x64-release"))
     capture_mode.add_argument("--timeout", type=float, default=60)
+    capture_mode.add_argument("--quality", choices=("low", "medium", "high"), default="high")
     capture_mode.add_argument("--scenes", nargs="+", default=list(SCENES),
                               help="scene names under Games/Samples/Content/Levels (default: the six reference scenes)")
     compare_mode = modes.add_parser("compare", help="compare candidate captures with references")
@@ -185,7 +189,7 @@ def main():
     compare_mode.add_argument("--max-delta", type=int, default=2)
     args = parser.parse_args()
     if args.mode == "capture":
-        capture(args.directory, args.preset, args.timeout, args.scenes)
+        capture(args.directory, args.preset, args.timeout, args.scenes, args.quality)
         return 0
     return 1 if compare(args.reference, args.candidate, args.max_fraction, args.max_delta) else 0
 

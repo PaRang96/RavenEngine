@@ -33,12 +33,14 @@ namespace Raven
 	struct FrameTime;
 
 	// Developer actions pressed this frame, from the engine's developer input context
-	// (docs/GameServicesDesign.md, FD-29). Default bindings: F3, F4, F7, F8 and Shift+F8.
+	// (docs/GameServicesDesign.md, FD-29). Default bindings: F3, F4, F7, Shift+F7, F8 and Shift+F8.
 	struct DeveloperRequests
 	{
 		bool RestartScene = false;
 		bool NextScene = false;
 		bool CycleRenderView = false;
+		// Cycle the quality tiers for testing, without saving (V10; Shift+F7).
+		bool CycleQuality = false;
 		bool TogglePlay = false;
 		// Restart the scene from its file and play (FD-32 iteration set).
 		bool RestartPlay = false;
@@ -97,8 +99,9 @@ namespace Raven
 		// there is none, it belongs to another scene or it no longer loads.
 		std::optional<std::uint64_t> QuickLoad();
 		bool IsSimulationPaused() const noexcept override { return m_SimulationPaused; }
-		// The host's user-data store; systems reach it through GameServices::GetUserData.
-		void SetUserData(UserDataStore* store) noexcept { m_UserData = store; }
+		// The host's user-data store; systems reach it through GameServices::GetUserData. The player's saved graphics
+		// settings apply from it, except those the command line names (V10).
+		void SetUserData(UserDataStore* store);
 		// The host's physics world, which systems query through SystemContext::Physics.
 		void SetPhysics(const PhysicsQueries* physics) noexcept { m_Physics = physics; }
 		// The host's text stack and UI contexts (docs/UIDesign.md): the game's, which systems declare into,
@@ -130,6 +133,8 @@ namespace Raven
 		void SetSimulationPaused(bool paused) noexcept override;
 		void SetScreenMask(const ScreenMask& mask) override;
 		void ClearScreenMask() noexcept override;
+		GraphicsSettings GetGraphicsSettings() const noexcept override;
+		void SetGraphicsSettings(const GraphicsSettings& settings) override;
 		void RequestScene(AssetRef<SceneAsset> scene) noexcept override;
 		void RequestNextScene() noexcept override;
 		void RequestRestart() noexcept override;
@@ -141,6 +146,9 @@ namespace Raven
 		VulkanContext& m_Renderer;
 		GameInstance& m_Game;
 		std::vector<std::string> m_Options;
+		// Graphics settings the command line names, which the saved ones do not replace (V10).
+		bool m_QualityFromCommandLine = false;
+		bool m_AntiAliasingFromCommandLine = false;
 		SceneProject m_Project;
 		AudioPlayer m_Audio;
 		std::unique_ptr<SceneSession> m_Session;

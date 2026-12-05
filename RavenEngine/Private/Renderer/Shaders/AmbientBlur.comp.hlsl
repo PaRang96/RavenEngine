@@ -1,4 +1,4 @@
-// Ambient occlusion's blur (docs/VisualQualityDesign.md, V7, T10): a 5 x 5 average of the traced half-resolution
+// Ambient occlusion's blur (docs/VisualQualityDesign.md, V7, T10): a 5 x 5 average of the traced reduced-resolution
 // visibility, weighted by how close each texel's view depth is to the centre's, so occlusion does not bleed across
 // edges between near and far surfaces. It keeps the depth beside the result for the shading's upsampling.
 #include "Raven/Limits.hlsli"

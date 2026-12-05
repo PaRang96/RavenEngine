@@ -178,8 +178,8 @@ namespace Raven
 			using Constants = VulkanFrameRenderer::ToneMapConstants;
 			result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, EncodeSrgb), offsetof(Constants, Curve),
 				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
-				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, Outline),
-				offsetof(Constants, OutlineTiles) };
+				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, BloomLevels),
+				offsetof(Constants, Outline), offsetof(Constants, OutlineTiles) };
 			return result;
 		}
 

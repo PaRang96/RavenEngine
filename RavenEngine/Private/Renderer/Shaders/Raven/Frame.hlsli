@@ -49,13 +49,15 @@ struct RavenFrameRecord
 	float4 Clusters;
 	// The projection's X and Y scales, and the clusters' near and far depth.
 	float4 ClusterProjection;
-	// X: the local light count, Y: 1 for a perspective camera, Z: the decal count (V8) (asuint).
+	// X: the local light count, Y: 1 for a perspective camera, Z: the decal count (V8), W: 1 for the soft shadow filter,
+	// 0 for the hard one (V10) (asuint).
 	float4 LocalLights;
 	// The local lights' shadow atlas (docs/VisualQualityDesign.md, V6b): X its bindless element and Y its tiles per row
 	// (asuint), Z and W one over its width and height in texels.
 	float4 LocalShadows;
-	// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred half-resolution image's bindless element
-	// (asuint), 0 for none; Z, W its width and height in texels.
+	// Ambient occlusion (docs/VisualQualityDesign.md, V7): X the blurred image's bindless element (asuint), 0 for none;
+	// Y how many output pixels one of its texels covers along each side, 2 at high quality (V10); Z, W its width and
+	// height in texels.
 	float4 AmbientOcclusion;
 	// Height fog (V7): X the extinction at the base height in 1/m, 0 for no fog; Y how fast it thins with height, in
 	// 1/m; Z the base height in metres; W the sun's forward scattering (Henyey-Greenstein g).

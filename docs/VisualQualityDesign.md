@@ -234,7 +234,7 @@ Exit checklist:
 - [ ] Every new shader, the scene's lighting and camera components and skies reload live with last-good recovery.
 - [ ] Each part has a debug view; GPU time per pass is visible.
 - [ ] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner.
-- [ ] Quality settings switch at runtime and are saved.
+- [ ] Quality settings switch at runtime and are saved. *Built in V10 step 3 ([record](#v10--quality-settings-2026-12-05)); checked again at the exit check.*
 - [ ] Docs: a lighting guide for designers (real-world units, typical values, the components).
 
 ## 10. After M8: global illumination
@@ -666,3 +666,54 @@ Checks (Windows, laptop):
 - Debug and Release build with no warnings; all nine tests pass.
 - Debug Overlook under validation, synchronization included, with TAA, SMAA and no anti-aliasing: no message beyond the known location-6 notice.
 - Not checked: live reload of `OutlineEdges.comp.hlsl` while running (it compiles and passes the interface check at start-up); step 8 checks every new shader's live reload.
+
+### V10 — Quality settings (2026-12-05)
+
+Step 3 of the plan, as decided in V10 Q1 and Q2 (T15).
+
+- **The tiers** (`Private/Renderer/QualityTiers.hpp`). *Delegated:* the values; the owner chose what the tiers change.
+
+  | Setting | High | Medium | Low |
+  | --- | --- | --- | --- |
+  | Sun cascades | 4 | 4 | 2 |
+  | Texels per cascade | 2048 | 1024 | 1024 |
+  | Sun shadow distance | 150 m | 100 m | 100 m |
+  | Ambient occlusion size | half | half | quarter |
+  | Bloom levels | 6 | 5 | 4 |
+  | Local lights with shadows | 8 | 4 | 2 |
+  | Local shadow edges | soft (3 × 3) | soft (3 × 3) | hard (one bilinear lookup) |
+
+  High is the look of every record before this one. The local shadow atlas holds only as many rows as the tier's shadowed lights need; anti-aliasing stays a separate setting.
+- **How games use it.** `GameServices::GetGraphicsSettings` and `SetGraphicsSettings` read and set `GraphicsSettings { Quality, Smoothing }` (`Raven/Renderer/RendererConfig.hpp`). Setting it applies it at once and saves it in the player's profile, in the user-data file `Graphics` (`GraphicsSettingsRecord`, text form, FD-33). At start-up the saved settings apply, except a value the command line names: `--quality low|medium|high` and `--anti-aliasing taa|smaa|none` win for that run and are not saved. Shift+F7 cycles low, medium and high for testing and does not save. The benchmark script takes `--quality` for both modes; the comparison captures pin `--quality high --anti-aliasing taa`, so a saved profile cannot change them.
+- **Switching at runtime.** A change waits for the device to go idle and rebuilds the frame renderer (its render graph and targets) on the next frame, keeping the pipelines and the swapchain. Only an anti-aliasing change also rebuilds the pipelines, because the output pipelines differ by it. TAA's history restarts after a switch.
+- **Shadow margins (CQ2-RLOOK-09 step 4).** *Delegated:* the margins stay sized for the wider, soft filter, so they hold for both. The hard filter clamps with its own reach, `RAVEN_SHADOW_HARD_FILTER_REACH` (one texel).
+- **Not done: CQ2-CORE-11 steps 0-3.** `Application::Run` gained only a record registration and a key. *Delegated:* its restructure waits for the next substantive change to `Run`, as TODO's "next edit" row says.
+
+Cost (Release, minimum-spec laptop, 2560 × 1440, TAA, three runs per tier; GPU time in a typical frame (p50) / on slow frames (p95)):
+
+| Tier | Overlook | Hall |
+| --- | --- | --- |
+| High | 4.26–4.59 / 5.00–5.59 ms | 4.84–5.25 / 6.11–6.30 ms |
+| Medium | 4.04–4.29 / 4.63–4.85 ms | 4.46–4.67 / 5.63–5.78 ms |
+| Low | 3.10–3.24 / 3.35–3.44 ms | 3.15–3.27 / 3.25–3.52 ms |
+
+Medium holds its 8.3 ms budget and high its 16.6 ms. Low runs at the display's 165 FPS limit, where the GPU may lower its clocks, so its numbers are an upper bound. Per pass, high to medium to low: Overlook's sun shadows 0.39, 0.14, 0.09 ms; its ambient occlusion (trace and blur) 0.33, 0.33, 0.09 ms; Hall's local shadows 0.13, 0.08, 0.04 ms; Hall's scene pass 3.1, 2.8, 2.1 ms. Bloom reads 0.27, 0.27, 0.25 ms: fewer levels save almost nothing, because most of bloom's cost is its first, half-size level. Evidence: `out/benchmark-showcase-xefbe6n2` (high), `-ko5hckuc` (medium), `-eb29ho07` (low, with the 100 m reach).
+
+Look (captures of Hall and Overlook per tier, `out/captures/v10-quality-*`; `Compare-Captures.py capture --quality` takes the tier):
+
+- High: all 8 captures identical to step 2's (0 pixels differ).
+- Medium: shadows a little softer; in Hall, the walls behind the far pillars catch light from the lights that no longer cast shadows.
+- Low: at first, with a 60 m shadow distance, Overlook's sun shadows almost disappeared, because the ground is farther than that from its raised camera. A tier must keep the sun's shadows for the target genres' raised cameras, so low now reaches 100 m like medium, with two cascades at 1024 texels (fixed on the owner's yes, 2026-12-05). The low captures now show the towers' and buildings' shadows; the measurements above are with the fix. The cascade debug view tinted the ground beyond the last of two cascades like a third cascade; it now shows white beyond the last cascade, however many the tier draws.
+
+Checks (Windows, laptop):
+
+- Debug and Release build with no warnings; all nine tests pass.
+- Debug Overlook under validation, synchronization included, four runs:
+  - a saved medium-and-SMAA profile applied at start-up, then Shift+F7 through high, low and medium, rebuilding each time;
+  - `--quality low --anti-aliasing taa` ignored the saved profile;
+  - `--quality high` alone kept the saved SMAA;
+  - no anti-aliasing with Shift+F7.
+
+  No message beyond the known location-6 notice, the Debug fixed-step drop, and the bindless overflow below.
+- **Found and fixed (pre-existing since V8 at the latest; fixed on the owner's yes, 2026-12-05):** with SMAA on, from start-up, the log warned that the bindless engine textures were full (64 elements), so later engine textures drew white. The render graph's images (a sampled and a storage element each), SMAA's lookup textures, the environment maps and the glyph pages share `VulkanTextureDescriptors::EngineReserve`. Step 2's tiles image likely tipped SMAA over; it already showed in step 2's SMAA validation log, which the check script missed because it did not scan warnings. The reserve is now 256 of the 4,096 elements, and a validated Debug Overlook run with SMAA through low, medium and high logs no warning beyond the Debug fixed-step drop. The live check (`Test-Windows3DLive.py`) now fails on any engine warning except the fixed-step drop, and the 3D smoke (`Test-Windows3D.ps1`) on any error or warning line. The 3D smoke kept its scan, because its probe warns on purpose about a parent without a transform; the live check's main run also warns on purpose (shader reload failures), so only its validated runs fail on warnings. Both checks pass except for the known location-6 notice, which still stops the live check's main run until step 8.
+- Not checked: saving through a game's own menu (no sample has one; the profile path was exercised by a written file); live reload of the changed shaders (step 8).

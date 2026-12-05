@@ -12,8 +12,9 @@
 #define RAVEN_CLUSTER_MAX_LIGHTS 64
 #define RAVEN_CLUSTER_MAX_DECALS 32
 
-// Bloom's chain (docs/VisualQualityDesign.md, V8, T11): levels from half the output's size down to 1/64, each half
-// the one before. The glow sums every level, so it is divided by this count to keep the light it spreads.
+// Bloom's chain (docs/VisualQualityDesign.md, V8, T11): at most this many levels, from half the output's size down to
+// 1/64, each half the one before; the quality tier draws this many or fewer (V10). The glow is the mean of the levels
+// drawn, so it keeps the light it spreads.
 #define RAVEN_BLOOM_LEVELS 6
 
 // Outlines (docs/VisualQualityDesign.md, V8). An object record's outline word holds the display color's sRGB bytes in
@@ -51,6 +52,9 @@
 // The shadow filter (RavenShadowFilter) reads texels up to this many from the receiver's position, rounded up: its
 // 3 x 3 bilinear tent spans 1.5 texels each way.
 #define RAVEN_SHADOW_FILTER_REACH 2
+// The hard filter (RavenShadowFilterHard), one bilinear lookup that low quality uses for local lights (V10), reads
+// texels up to this many away. The margins below are sized for the wider filter, so they hold for both.
+#define RAVEN_SHADOW_HARD_FILTER_REACH 1
 // A receiver moves along its normal by this many shadow texels, and by as many more again at grazing light, so a
 // surface does not shadow itself.
 #define RAVEN_SHADOW_NORMAL_OFFSET 1.5

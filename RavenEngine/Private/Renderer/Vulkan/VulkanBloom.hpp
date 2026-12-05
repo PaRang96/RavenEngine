@@ -22,7 +22,8 @@ namespace Raven
 	{
 	public:
 		static constexpr std::size_t FrameSlots = FramesInFlight;
-		static constexpr std::size_t Levels = RAVEN_BLOOM_LEVELS;
+		// The most levels a chain has; the quality tier chooses how many (V10).
+		static constexpr std::size_t MaxLevels = RAVEN_BLOOM_LEVELS;
 		// Each group covers 8 x 8 texels of the level written.
 		static constexpr std::uint32_t GroupTexels = 8;
 
@@ -58,11 +59,12 @@ namespace Raven
 		// Both programs publish together; frames in flight keep the previous pipelines (R3).
 		void ReplacePipelines(std::span<const std::uint32_t> downWords, std::span<const std::uint32_t> upWords);
 
-		// After the render graph compiles, and whenever it is rebuilt: the levels each slot's pass writes.
-		void BindTargets(std::size_t slot, std::span<const VkImageView, Levels> levels);
+		// After the render graph compiles, and whenever it is rebuilt: the levels each slot's pass writes, at most
+		// MaxLevels.
+		void BindTargets(std::size_t slot, std::span<const VkImageView> levels);
 		// Outside rendering: the whole chain from the HDR image input (its bindless element and size) into levels.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, std::uint32_t input,
-			VkExtent2D inputExtent, std::span<const Level, Levels> levels) const;
+			VkExtent2D inputExtent, std::span<const Level> levels) const;
 
 		VulkanBloom(const VulkanBloom&) = delete;
 		VulkanBloom& operator=(const VulkanBloom&) = delete;
@@ -81,7 +83,7 @@ namespace Raven
 		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
 		VkDescriptorPool m_Pool = VK_NULL_HANDLE;
 		// Per slot, per level: the set that writes the level.
-		std::array<std::array<VkDescriptorSet, Levels>, FrameSlots> m_Targets{};
+		std::array<std::array<VkDescriptorSet, MaxLevels>, FrameSlots> m_Targets{};
 		std::shared_ptr<const Pipelines> m_Pipelines;
 	};
 }

@@ -20,9 +20,11 @@ namespace Raven
 	public:
 		// Elements of the bindless array; the first texture created (the context's white) is element 0.
 		static constexpr std::uint32_t BindlessCapacity = BindlessTextureCapacity;
-		// Elements 1 to EngineReserve belong to engine textures (glyph pages, UI), so content can
-		// never starve them; content takes the rest (B0 contract 8). Element 0 stays white.
-		static constexpr std::uint32_t EngineReserve = 64;
+		// Elements 1 to EngineReserve belong to engine textures (glyph pages, UI, the render graph's
+		// images with a sampled and a storage element each, SMAA's lookups, environment maps), so content
+		// can never starve them; content takes the rest (B0 contract 8). Element 0 stays white. 64 ran
+		// out with SMAA on in V10 (docs/VisualQualityDesign.md); 256 leaves room for M8's later passes.
+		static constexpr std::uint32_t EngineReserve = 256;
 
 		// maxAnisotropy above 1 filters both samplers anisotropically (docs/VisualQualityDesign.md, T13).
 		VulkanTextureDescriptors(const VulkanDevice& device, float maxAnisotropy);

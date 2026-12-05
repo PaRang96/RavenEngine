@@ -8,6 +8,7 @@
 #include "Core/Paths.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
+#include "Core/GraphicsSettingsFile.hpp"
 #include "Input/InputBindingsFile.hpp"
 #include "Input/InputRouter.hpp"
 #include "Core/JobSystem.hpp"
@@ -410,6 +411,7 @@ namespace Raven
 		if (!config.UserDataRoot.empty())
 		{
 			instance.GetRegistry().Register<InputBindingRecord>();
+			instance.GetRegistry().Register<GraphicsSettingsRecord>();
 			userData.emplace(instance.GetRegistry(), config.UserDataRoot);
 			userData->SetFormat(BindingsFile, UserDataFormat::Text);
 			// Game saves are written after the frame, never inside a fixed step (AA2-GP-05).
@@ -553,6 +555,7 @@ namespace Raven
 					router.WasDeveloperPressed(DeveloperInput::RestartScene) || determinism.TakeRestart(),
 					router.WasDeveloperPressed(DeveloperInput::NextScene),
 					router.WasDeveloperPressed(DeveloperInput::CycleRenderView),
+					router.WasDeveloperPressed(DeveloperInput::CycleQuality),
 					router.WasDeveloperPressed(DeveloperInput::TogglePlay),
 					router.WasDeveloperPressed(DeveloperInput::RestartPlay) };
 				if (router.WasDeveloperPressed(DeveloperInput::ToggleColliders))
