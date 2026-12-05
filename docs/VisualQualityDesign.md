@@ -609,3 +609,17 @@ Built as T17 and step 9 say, with the details delegated and recorded here.
   - Eight captured scenes in Release (`out/captures/v8-outline`, `v8-decal-all`, `v8-mask-all`): each step leaves the scenes it does not touch identical to the one before (0 of 921,600 pixels differ). Outlines change only Overlook's outlined units (1,971 pixels, 0.21%); decals change Overlook and Hall only at the decals, plus their glow's bloom within 2/255; the fog of war changes Overlook only. Outlines also checked with SMAA and with no anti-aliasing (`out/captures/v8-outline-aa`).
   - Debug validation (`out/captures/v8-decal`, `v8-mask`): no errors. One informational message appears twice at start-up, that the lit vertex program writes an output the lit fragment program does not read; it predates V8 (logs of 2026-11-30 show it) and is listed in TODO's open row.
   - Not checked: live shader reload of `Outline.frag.hlsl`, `OutlineRows.comp.hlsl` and the new `Decals.hlsli` include while running (they compile and pass the interface checks at start-up).
+
+### V10 — Plan (2026-12-05)
+
+Owner decisions for V10 (TODO.md, V10 Q1–Q3): the quality tiers set the sun's shadow resolution and distance, the ambient occlusion resolution, the bloom steps and the local lights' shadow count and softness, with anti-aliasing a separate setting (Q1); the engine reads, sets and saves them, games build their menus, and Shift+F7 cycles tiers for testing (Q2); Nsight Graphics is downloaded for GPU traces (Q3). Steps, in order:
+
+1. **Code quality batch D** from TODO's V10 row, before the features, as in V7 and V8.
+2. **Outline trim.** The row pass and the column search load each group's texels once into shared memory and run only over the outlined objects' screen rectangle; target about 0.1 ms in Overlook (0.5 ms now), with captures within tolerance of V8's.
+3. **Quality settings (T15).** Low, medium and high as decided; switched at runtime by rebuilding the render graph; saved in the player's profile (FD-33); `--quality` for benchmarks; anti-aliasing (TAA, SMAA, none) as its own setting. Medium within 8.3 ms on slow frames.
+4. **Debug views and timing (T14).** F7 adds roughness, metallic and overdraw; GPU time per pass on screen in the developer overlay.
+5. **V9's open items.** The sharpening slider and a history reset on camera cuts.
+6. **Lighting guide** for designers: real-world units, typical values and every component's range.
+7. **Measurements.** The second-queue trial for the compute passes (kept only if it measures), the CPU preparation time split by stage (CQ2-RFRAME-04), and the Nsight trace of the depth pass (CQ2-RLOOK-03 step 2).
+8. **Exit check (section 9).** Every budget and the 50k benchmark; the live reload of every new shader; Debug validation clean, the informational location-6 message removed; the glTF samples against their reference renders; the captures rebaselined for the owner's review.
+9. **Joint review** (V-G).
