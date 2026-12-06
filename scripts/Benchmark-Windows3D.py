@@ -156,6 +156,8 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
         "other_scene_gather": lambda row: row["scene_gather_ns"] - row["world_ns"],
         "renderer_prepare": lambda row: row["render_prepare_ns"],
         "record_submit": lambda row: row["record_submit_ns"],
+        # The part of record_submit that copies the frame's records into the upload ring (CQ2-RFRAME-04).
+        "record_upload": lambda row: row["record_upload_ns"],
         "frame_fence": lambda row: row["fence_wait_ns"],
         "image_acquire": lambda row: row["acquire_wait_ns"],
         "queue_present": lambda row: row["present_wait_ns"],

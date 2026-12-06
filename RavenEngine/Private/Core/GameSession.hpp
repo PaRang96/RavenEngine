@@ -163,6 +163,9 @@ namespace Raven
 		bool m_QualityFromCommandLine = false;
 		bool m_AntiAliasingFromCommandLine = false;
 		bool m_SharpeningFromCommandLine = false;
+		// True while the start scene loads: a broken asset is skipped there instead of ending the start (FD-06).
+		// Declared before m_Session, whose constructor loads that scene.
+		bool m_LoadingStartScene = true;
 		SceneProject m_Project;
 		AudioPlayer m_Audio;
 		std::unique_ptr<SceneSession> m_Session;

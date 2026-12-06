@@ -39,27 +39,22 @@ namespace Samples
 			return;
 		const auto& scene = context.World;
 		const float delta = Delta(context);
-		// Read through const views and write only a rotor that moves, so rotors at rest stamp no change ticks.
-		scene.View<const RotatorComponent, const ECS::TransformComponent>().Each(
-			[&](ECS::Entity entity, const RotatorComponent& rotor, const ECS::TransformComponent&)
+		// One mutable view marks every rotor changed. Only turning objects carry a rotor, so the only ones marked at rest
+		// are switch-driven arms (two in the Puzzle). Writing only what moved took two lookups per moving rotor: 1.66 ms
+		// at the 50k benchmark's 50,000 rotors against 0.43 ms this way (docs/VisualQualityDesign.md, V10 step 7).
+		scene.View<RotatorComponent, ECS::TransformComponent>().Each(
+			[&](ECS::Entity, RotatorComponent& rotor, ECS::TransformComponent& transform)
 			{
 				if (rotor.Switch.IsNull())
 				{
 					const auto offset = rotor.OffsetRotation + rotor.Rotation * (delta * ContinuousRotationSpeed);
-					const Vec3 wrapped{ WrapAngle(offset.X), WrapAngle(offset.Y), WrapAngle(offset.Z) };
-					if (wrapped.X == rotor.OffsetRotation.X && wrapped.Y == rotor.OffsetRotation.Y &&
-						wrapped.Z == rotor.OffsetRotation.Z)
-						return;
-					scene.TryGet<RotatorComponent>(entity)->OffsetRotation = wrapped;
-					scene.TryGet<ECS::TransformComponent>(entity)->Rotation = rotor.BaseRotation + wrapped;
+					rotor.OffsetRotation = { WrapAngle(offset.X), WrapAngle(offset.Y), WrapAngle(offset.Z) };
+					transform.Rotation = rotor.BaseRotation + rotor.OffsetRotation;
 					return;
 				}
 				const auto* state = scene.TryGet<const SwitchComponent>(scene.Resolve(rotor.Switch));
-				const float progress = Approach(rotor.Progress, state && state->Active, delta, rotor.Duration);
-				if (progress == rotor.Progress)
-					return;
-				scene.TryGet<RotatorComponent>(entity)->Progress = progress;
-				scene.TryGet<ECS::TransformComponent>(entity)->Rotation = rotor.BaseRotation + rotor.Rotation * progress;
+				rotor.Progress = Approach(rotor.Progress, state && state->Active, delta, rotor.Duration);
+				transform.Rotation = rotor.BaseRotation + rotor.Rotation * rotor.Progress;
 			});
 	}
 }

@@ -1,6 +1,7 @@
 #include "Core/JobSystem.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
@@ -10,8 +11,13 @@ namespace Raven
 {
 	namespace
 	{
-		// About 10-20 microseconds on the laptop's cores.
-		constexpr int SpinLimit = 4000;
+		// How long an idle worker spins before it sleeps. A count of PAUSE instructions varied with the core: 4,000
+		// took about 160 us on the laptop's performance cores and 75 us on its efficiency cores. Spinning that long
+		// cost 0.7-0.9 cores on the 50k field and slowed the main thread sharing a core with a spinning worker, with no
+		// frame-time gain over this (docs/JobSystemDesign.md, CQ2-CORE-05 step 4).
+		constexpr std::chrono::microseconds SpinTime{ 20 };
+		// PAUSE instructions between clock reads, so reading the clock stays a small part of the spin.
+		constexpr int PausesPerCheck = 8;
 
 		void Pause() noexcept
 		{
@@ -145,9 +151,11 @@ namespace Raven
 			bool background = false;
 			// Physics and layout submit many short jobs in bursts. Spinning briefly before sleeping
 			// catches the next one without an operating-system wake-up (about 20 us on Windows).
-			for (int spin = 0; spin < SpinLimit && m_FrameQueued.load(std::memory_order_acquire) == 0 &&
-				!stop.stop_requested(); ++spin)
-				Pause();
+			for (const auto until = std::chrono::steady_clock::now() + SpinTime;
+				m_FrameQueued.load(std::memory_order_acquire) == 0 && !stop.stop_requested() &&
+				std::chrono::steady_clock::now() < until;)
+				for (int pause = 0; pause < PausesPerCheck; ++pause)
+					Pause();
 			{
 				std::unique_lock lock(m_Mutex);
 				++m_Sleeping;

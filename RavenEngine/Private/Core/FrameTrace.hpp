@@ -65,6 +65,9 @@ namespace Raven
 		// memory allocated (docs/RenderingContentDesign.md, measurement 6).
 		std::int64_t UploadGpu = 0;
 		std::uint64_t GpuMemory = 0;
+		// The part of RecordSubmit that writes the frame's uniform, object records and instances into the mapped ring
+		// (CQ2-RFRAME-04): the copy the CPU makes each frame for the GPU.
+		std::int64_t RecordUpload = 0;
 	};
 
 	// The metrics of the frame in progress on this thread, or null when the frame is not timed.

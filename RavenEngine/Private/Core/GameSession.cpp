@@ -54,27 +54,30 @@ namespace Raven
 			return root.is_absolute() ? root : Paths::GetExecutableDirectory() / root;
 		}
 
-		// Leases every asset the file references, so a scene that names a missing file is rejected
-		// before it replaces the active one, and drawing never loads synchronously.
-		void LeaseAssets(const SceneFile& file, Scene& scene, const AssetCatalog& catalog)
+		// Leases every asset the file references, so a scene that names a missing or broken file is rejected
+		// before it replaces the active one, and drawing never loads synchronously. The start scene has no
+		// active one to keep, so there a broken asset is logged once and skipped instead (FD-06).
+		void LeaseAssets(const SceneFile& file, Scene& scene, const AssetCatalog& catalog, bool skipBroken)
 		{
+			const auto use = [&](AssetId id, AssetKind kind)
+			{
+				return skipBroken ? scene.TryUseAssetNow(catalog, id, kind) : &scene.UseAsset(catalog, id, kind);
+			};
 			ForEachAssetRef(file, [&](AssetId id, AssetKind kind)
 			{
-				scene.UseAsset(catalog, id, kind);
+				const auto* lease = use(id, kind);
 				// A sound event's clips are leased with it, so playing it never loads a file.
-				if (kind == AssetKind::Sound)
-					if (const auto* lease = scene.FindAsset(id); lease && lease->GetSoundEvent())
-						ExpandSoundClips(*lease->GetSoundEvent(), [&](AssetId clip, AssetKind clipKind)
-						{
-							scene.UseAsset(catalog, clip, clipKind);
-						});
+				if (kind == AssetKind::Sound && lease && lease->GetSoundEvent())
+					ExpandSoundClips(*lease->GetSoundEvent(), [&](AssetId clip, AssetKind clipKind)
+					{
+						use(clip, clipKind);
+					});
 				// A material's shader and textures too, so drawing it never loads one.
-				if (kind == AssetKind::Material)
-					if (const auto* lease = scene.FindAsset(id); lease && lease->GetMaterial())
-						ExpandMaterialDependencies(*lease->GetMaterial(), [&](AssetId texture, AssetKind textureKind)
-						{
-							scene.UseAsset(catalog, texture, textureKind);
-						});
+				if (kind == AssetKind::Material && lease && lease->GetMaterial())
+					ExpandMaterialDependencies(*lease->GetMaterial(), [&](AssetId texture, AssetKind textureKind)
+					{
+						use(texture, textureKind);
+					});
 			});
 		}
 	}
@@ -96,12 +99,13 @@ namespace Raven
 				  const auto file = SceneFile::Decode(bytes);
 				  auto scene = std::make_unique<Scene>(m_Game.GetRegistry(), m_Project.GetAssets());
 				  // Leased first, so a missing or broken asset fails before the costly instantiation.
-				  LeaseAssets(file, *scene, catalog);
+				  LeaseAssets(file, *scene, catalog, m_LoadingStartScene);
 				  InstantiateScene(file, *scene);
 				  return scene;
 			  }, config.StartScene)),
 		  m_Commands(m_Session->GetActive())
 	{
+		m_LoadingStartScene = false;
 		if (config.WatchShaders)
 			renderer.WatchShaders();
 		if (config.SimulationSeed)

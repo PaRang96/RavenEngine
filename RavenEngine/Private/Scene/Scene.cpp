@@ -715,6 +715,23 @@ namespace Raven
 		return m_Assets.emplace(id, m_Store->Acquire(catalog, id, kind)).first->second;
 	}
 
+	const AssetLease* Scene::TryUseAssetNow(const AssetCatalog& catalog, AssetId id, AssetKind kind)
+	{
+		if (m_ReportedAssets.contains(id))
+			return nullptr;
+		try
+		{
+			return &UseAsset(catalog, id, kind);
+		}
+		catch (const std::exception& failure)
+		{
+			m_ReportedAssets.insert(id);
+			Log(LogLevel::Warning, "Scene asset could not be loaded and is skipped until the scene reloads: " +
+				id.ToString() + ": " + failure.what());
+			return nullptr;
+		}
+	}
+
 	const AssetLease* Scene::TryUseAsset(const AssetCatalog& catalog, AssetId id, AssetKind kind)
 	{
 		const auto found = m_Assets.find(id);

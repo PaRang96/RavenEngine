@@ -1292,7 +1292,9 @@ namespace Raven
 			metrics->VisibleMeshes = m_Scene.ReadVisible(m_FrameIndex);
 		}
 		// Write the frame's uniform and instances before acquiring the image.
+		FrameSection copying(metrics ? &metrics->RecordUpload : nullptr);
 		const auto offsets = Upload(frame, queue, view);
+		copying.End();
 		upload.End();
 
 		std::uint32_t imageIndex = 0;
