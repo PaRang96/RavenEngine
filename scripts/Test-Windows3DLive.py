@@ -203,14 +203,19 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
     directory.mkdir()
     env = os.environ.copy()
     for name in ("VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_KHRONOS_VALIDATION_VALIDATE_SYNC",
-                 "VK_SCREENSHOT_FRAMES", "VK_SCREENSHOT_DIR"):
+                 "VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC", "VK_SCREENSHOT_FRAMES", "VK_SCREENSHOT_DIR"):
         env.pop(name, None)
     env["RAVEN_FRAME_TRACE"] = str(directory / "frames.csv")
     # Capture runs are validated too, synchronization included; validate alone takes no screenshots.
     if capture or validate:
         env["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
-        # The layer's current setting name; the layer's start-up report lists Synchronization with it on.
+        # The layer's current setting name. A build with a deliberate hazard (graph transitions that do not wait
+        # for the previous use) reports SYNC-HAZARD with it and nothing without it (docs/VisualQualityDesign.md,
+        # V10 exit check, CQ2-BLD-13).
         env["VK_KHRONOS_VALIDATION_VALIDATE_SYNC"] = "true"
+        # Hazards are judged by what each shader reads and writes instead of by its descriptor types alone; it
+        # found the bloom chain's missing write access.
+        env["VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC"] = "true"
     if capture:
         env["VK_INSTANCE_LAYERS"] = "VK_LAYER_LUNARG_screenshot;VK_LAYER_KHRONOS_validation"
         env["VK_SCREENSHOT_FRAMES"] = "0-16000-20"

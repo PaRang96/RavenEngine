@@ -5,6 +5,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace Raven
 {
@@ -21,10 +22,19 @@ namespace Raven
 			{
 				if (data && data->pMessage)
 				{
+					const std::string_view id = data->pMessageIdName ? data->pMessageIdName : "";
+					// A vertex output that no fragment program reads is valid Vulkan: the value is discarded. The lit
+					// vertex program writes the base-color element at location 6 for the outline view and for game
+					// material shaders (RavenFragmentInput::Texture, a stable field); the engine's own fragment
+					// programs that do not need it would report it at start-up (docs/VisualQualityDesign.md, V10
+					// exit check). A fragment input that no vertex program writes is a different message and stays.
+					if (id == "WARNING-Shader-OutputNotConsumed" || id == "Undefined-Value-ShaderOutputNotConsumed")
+						return VK_FALSE;
 					const LogLevel level =
 						(severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
 						? LogLevel::Error : LogLevel::Warning;
-					Log(level, data->pMessage);
+					// The message's ID first, so a known one can be found and named.
+					Log(level, id.empty() ? std::string(data->pMessage) : "[" + std::string(id) + "] " + data->pMessage);
 				}
 			}
 			catch (...)

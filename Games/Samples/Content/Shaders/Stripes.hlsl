@@ -16,8 +16,7 @@ RAVEN_MATERIAL_PARAMETERS(StripesMaterial)
 float4 PSMain(RavenFragmentInput input) : SV_Target0
 {
 	const StripesMaterial parameters = RavenGetParameters(input);
-	// The surface the material file describes. Its texture slots hold this shader's named textures, so the base
-	// color is set here from the pattern, then the stripes go over it.
+	// The surface the material file describes; its base color becomes the pattern, then the stripes go over it.
 	RavenSurface surface = RavenGetSurface(input);
 	const float width = max(parameters.Width.x, 0.01);
 	const float band = frac((input.WorldPosition.x + input.WorldPosition.y) / (2.0 * width));

@@ -23,7 +23,7 @@ namespace Raven
 	//   raven-material 1
 	//   id 2f6b0c1e-...                 the material's own asset ID
 	//   base-color 0.9 0.55 0.18 1      a linear multiplier: red, green, blue, alpha, each 0 to 64
-	//   texture base-color 7a590cee-... the base-color texture of a material without a shader
+	//   texture base-color 7a590cee-... the base-color texture, also kept by a material with a shader
 	//   texture normal 3b1f... repeat   a tangent-space normal map (OpenGL convention, +Y up)
 	//   texture orm 9c2a...             occlusion (red), roughness (green), metallic (blue), as glTF packs them
 	//   texture emissive 0d4e...        the emissive color; repeat or clamp after any texture's ID
@@ -46,7 +46,7 @@ namespace Raven
 	{
 		static constexpr std::size_t TextureSlots = 4;
 
-		// The texture slots of materials without a shader (docs/VisualQualityDesign.md, T6).
+		// The material's maps (docs/VisualQualityDesign.md, T6), which a material shader keeps beside its named textures.
 		enum Slot : std::size_t { BaseColorSlot = 0, NormalSlot = 1, OrmSlot = 2, EmissiveSlot = 3 };
 
 		AssetId Id;

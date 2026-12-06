@@ -114,10 +114,14 @@ namespace Raven
 		InlineMaterialKey Inline;
 		Vec4 InlineColor;
 		AssetLease Lease;
-		std::array<AssetLease, 4> Textures;
+		// The material file's four maps (base color, normal, ORM, emissive), then a material shader's named
+		// textures in declaration order: at most four, which ShaderInterface checks (MaxMaterialTextures).
+		static constexpr std::size_t MapLeases = 4;
+		static constexpr std::size_t TextureLeases = MapLeases + 4;
+		std::array<AssetLease, TextureLeases> Textures;
 		// The texture leases' revisions the record was built from; a texture loaded in the background
 		// arriving, or reloading, changes one (FD-22).
-		std::array<std::uint64_t, 4> TextureRevisions{};
+		std::array<std::uint64_t, TextureLeases> TextureRevisions{};
 		// The material lease's revision the record was built from; a reload changes it.
 		std::uint64_t Revision = 0;
 		// The material shader and the revision its parameters were packed from (B0 contract 7).

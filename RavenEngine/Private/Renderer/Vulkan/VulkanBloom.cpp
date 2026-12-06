@@ -155,12 +155,14 @@ namespace Raven
 	{
 		const auto& vk = m_DeviceOwner.GetCommands();
 		const auto& targets = m_Targets.at(slot);
-		// Each dispatch reads what the one before it wrote.
+		// Each dispatch reads what the one before it wrote, and the upward passes also write levels the downward
+		// passes wrote, so the barrier covers writes too (found by the layer's shader-access analysis, V10 exit check).
 		const auto ordered = [&]
 		{
 			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR,
 				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
-				VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR | VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR);
+				VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR | VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR |
+					VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR);
 		};
 		const auto constantsFor = [](std::uint32_t source, VkExtent2D sourceExtent, VkExtent2D written)
 		{

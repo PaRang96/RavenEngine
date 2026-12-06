@@ -253,18 +253,21 @@ namespace Raven
 				Reject(where + " must be a sampled float Texture2D");
 		}
 
-		// A float, 2D, non-arrayed image written without a sampler, with the rgba16f format the render graph
-		// creates: [[vk::image_format("rgba16f")]] RWTexture2D<float4>.
-		void CheckStorageImage(const Module& module, std::uint32_t id, const std::string& where)
+		// A float, 2D, non-arrayed image written without a sampler, with the format the render graph creates:
+		// [[vk::image_format("rgba16f")]] RWTexture2D<float4>, or rgba8 where the binding says so (the outline images).
+		void CheckStorageImage(const Module& module, std::uint32_t id, const std::string& where,
+			ShaderImageBinding::Format format)
 		{
-			constexpr std::uint32_t FormatRgba16f = 2;
+			// SPIR-V's ImageFormat values.
+			const bool rgba8 = format == ShaderImageBinding::Format::Rgba8;
+			const std::uint32_t wanted = rgba8 ? 4u : 2u;
 			const auto image = module.Type(id);
 			if ((image[0] & 0xffff) != OpTypeImage || image.size() < 9)
 				Reject(where + " must be a RWTexture2D");
 			const auto sample = module.Type(image[2]);
 			if ((sample[0] & 0xffff) != OpTypeFloat || sample[2] != 32 || image[3] != 1 || image[5] != 0 || image[6] != 0 ||
-				image[7] != 2 || image[8] != FormatRgba16f)
-				Reject(where + " must be a [[vk::image_format(\"rgba16f\")]] RWTexture2D<float4>");
+				image[7] != 2 || image[8] != wanted)
+				Reject(where + " must be a [[vk::image_format(\"" + (rgba8 ? "rgba8" : "rgba16f") + "\")]] RWTexture2D<float4>");
 		}
 
 		void CheckImage(const Module& module, const Module::Variable& variable, const ShaderInterface& expected)
@@ -296,7 +299,7 @@ namespace Raven
 					Reject(where + " must be a SamplerState");
 				break;
 			case Kind::StorageImage:
-				CheckStorageImage(module, type[1], where);
+				CheckStorageImage(module, type[1], where, found->StorageFormat);
 				break;
 			case Kind::SamplerArray:
 			{

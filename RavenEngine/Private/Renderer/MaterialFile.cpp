@@ -92,7 +92,7 @@ namespace Raven
 					}
 					else if (key == "texture")
 					{
-						// base-color, normal, orm and emissive are the slots of materials without a shader;
+						// base-color, normal, orm and emissive are the material's maps, with or without a shader;
 						// other names are the shader's.
 						constexpr std::array<std::string_view, MaterialDefinition::TextureSlots> slots{
 							"base-color", "normal", "orm", "emissive" };

@@ -86,7 +86,7 @@ Since M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-ba
   - **Sun and sky:** `LightingComponent` sets the sun's direction, illuminance in lux and color temperature in kelvin, and the sky's luminance in cd/m² and temperature. Typical values are listed on `SceneLighting`.
   - **Exposure:** `CameraComponent::ExposureEv100` sets the exposure: about 15 in sunlight, 12 overcast, 7 indoors and 0 on a moonlit night.
 - **Shading:** `Raven/Material.hlsli` (version 3) provides:
-  - `RavenGetSurface`, which reads the material;
+  - `RavenGetSurface`, which reads the material, its maps included. A material with a shader line keeps its base-color, normal, ORM and emissive maps; the shader's named textures are separate and read with `RavenSample` (since V10's exit check: before, they took the maps' places);
   - `RavenShade`, which lights it (GGX with height-correlated Smith visibility, Schlick Fresnel, Lambert diffuse and multiple-scattering compensation);
   - `RavenClipAlpha`.
 

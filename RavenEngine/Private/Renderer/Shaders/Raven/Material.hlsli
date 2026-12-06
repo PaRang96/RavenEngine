@@ -80,7 +80,9 @@ RavenFrame RavenGetFrame()
 	return frame;
 }
 
-// One of the material's four texture slots (0 is the base color), sampled with that slot's sampler.
+// One of the material file's four maps (0 base color, 1 normal, 2 occlusion-roughness-metallic, 3 emissive), sampled
+// with that map's sampler; white where the file names none. A material shader's named textures are parameters,
+// read with RavenSample.
 float4 RavenMaterialTexture(RavenFragmentInput input, uint slot, float2 uv)
 {
 	const RavenMaterialData material = RavenMaterials[input.Material];
@@ -213,9 +215,8 @@ struct RavenSurface
 
 // The surface the material file describes: the base color, the normal map, the packed
 // occlusion-roughness-metallic map and the emissive map, each times the material's factors. A shader
-// may change any member before passing it to RavenShade. In a material with a shader line the four texture slots
-// hold the shader's named textures in declaration order instead, so a shader with named textures sets the members
-// those slots would feed (its first texture is read as the base color, the second as the normal map, and so on).
+// may change any member before passing it to RavenShade. A material with a shader line keeps these maps beside the
+// shader's named textures, so a shader can start from the file's surface and add its own textures to it.
 RavenSurface RavenGetSurface(RavenFragmentInput input)
 {
 	const RavenMaterialData material = RavenMaterials[input.Material];

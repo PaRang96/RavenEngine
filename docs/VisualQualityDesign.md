@@ -228,14 +228,14 @@ Budgets follow V-B; with the recommended (a):
 
 Exit checklist:
 
-- [ ] Both showcase scenes show shadows, PBR materials with normal maps, the sky with IBL, AO, bloom, fog, tone mapping and anti-aliasing, within budget.
-- [ ] glTF sample models (if V-E) match their published reference renders in look.
-- [ ] The 50k benchmark within budget, with no CPU regression.
-- [ ] Every new shader, the scene's lighting and camera components and skies reload live with last-good recovery.
-- [ ] Each part has a debug view; GPU time per pass is visible.
-- [ ] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner.
-- [ ] Quality settings switch at runtime and are saved. *Built in V10 step 3 ([record](#v10--quality-settings-2026-12-05)); checked again at the exit check.*
-- [ ] Docs: a lighting guide for designers (real-world units, typical values, the components).
+- [x] Both showcase scenes show shadows, PBR materials with normal maps, the sky with IBL, AO, bloom, fog, tone mapping and anti-aliasing, within budget. *V10 exit check ([record](#v10--exit-check-2026-12-06)).*
+- [ ] glTF sample models (if V-E) match their published reference renders in look. *Open: the reference images wait for the owner's yes to the download.*
+- [x] The 50k benchmark within budget, with no CPU regression. *V10 exit check.*
+- [x] Every new shader, the scene's lighting and camera components and skies reload live with last-good recovery. *V10 exit check: all 50 shader files; the outline shader's reload fixed.*
+- [x] Each part has a debug view; GPU time per pass is visible. *V10 step 4.*
+- [ ] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner. *Validation clean and captures rebaselined in the V10 exit check; the owner's review is at the joint review.*
+- [x] Quality settings switch at runtime and are saved. *Built in V10 step 3 ([record](#v10--quality-settings-2026-12-05)); all three tiers measured again at the exit check.*
+- [x] Docs: a lighting guide for designers (real-world units, typical values, the components). *V10 step 6, [LightingGuide.md](LightingGuide.md).*
 
 ## 10. After M8: global illumination
 
@@ -797,3 +797,38 @@ Checks (Windows, laptop):
 - Debug and Release build with no warnings; all nine tests pass, the determinism check included; the smoke passes, including the Puzzle, whose gate opens only once the switch-driven arms have turned.
 - Hall started with its night sky replaced by a 16,384-wide file (refused, "16 to 8192 wide"): one warning naming the file, the level loads and draws (frame 300 captured), and the original sky loads with no warning afterwards.
 - Not checked: F3's restart of a start scene that holds a broken asset (the strict path keeps the running scene, unchanged code).
+
+### V10 — Exit check (2026-12-06)
+
+Step 8 of the plan: section 9's checklist on the minimum-spec laptop. Everything that failed and could be fixed now was fixed (owner, 2026-12-06: fix what need not wait for a later goal, then report). Probes were ignored scripts; the only tracked script change is the live check's environment.
+
+- **Synchronization validation catches a deliberate hazard (CQ2-BLD-13 step 1, closed).** With `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`, the setting the live check already used, a snapshot with the render graph's waits on earlier use deliberately removed reported 20 `SYNC-HAZARD` errors, none without the setting, and the real build none. So the setting works. Why V7's probe (2026-12-02), which removed other barriers, stayed silent is not known; with the layer now shown to catch a hazard, its clean runs count (rule 13). `VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC=true` judges hazards by what each shader actually reads and writes rather than by descriptor types, and found two real ones (below). `scripts/Test-Windows3DLive.py` sets both for its validated runs and clears them for the others.
+- **Fixed: the bloom chain's upward passes** wrote mip levels the downward passes had written, behind a barrier that ordered only reads. It now orders writes too (`VulkanBloom::Record`).
+- **Fixed: the GPU scene's upload barriers left out fragment programs**, which read the material records and parameter values: the barrier after the copies made them visible only to compute and vertex programs, and the barrier before them did not wait for the previous frame's fragment reads. Both include the fragment stage (`VulkanGpuScene::RecordCull`). Only the Puzzle showed it, whose switches change material values at runtime.
+- **The location-6 notice is gone.** The lit vertex program writes the base-color element at location 6 (`RavenFragmentInput::Texture`, a stable field that the outline view and game material shaders read); the engine's own fragment programs that do not read it made the layer report that the output is not consumed, which Vulkan allows. DXC's `-fspv-preserve-interface` does not keep unread struct members, so the debug messenger drops that one message ID (`WARNING-Shader-OutputNotConsumed`, and its older name); an input that no vertex program writes is a different message and still reports. The messenger now prefixes each line with its message ID.
+- **Fixed: a material with a shader line keeps its own maps** (found in V8). Its base-color, normal, ORM and emissive maps stay in the record's four texture slots, so `RavenGetSurface` and `RavenMaterialTexture` read the file's surface; the shader's named textures reach it only through its parameter block, as `RavenSample` always read them, and the render world keeps their leases in four slots of their own (`MaterialEntry::Textures` holds eight).
+  - *Delegated:* no larger GPU record. The named textures were already in the parameter block; they only borrowed the map slots to stay resident. A shader that read its named textures through `RavenMaterialTexture` would now read the maps instead; no shader in the repository did, and the header documents the change.
+  - Checked: the Puzzle floor (Stripes) with an emissive luminance alone glows evenly; with the UV grid as its emissive map the glow takes the grid's colors (256,651 of 921,600 pixels differ), where before the map was dropped and the two looked the same. Stripes and Wave name no maps, so they look as before.
+- **Fixed: the outline shader could not reload.** V10 step 2 made the outline images rgba8, but the shared storage-image check still required rgba16f, so every save of `OutlineEdges.comp.hlsl` was refused as incompatible. A storage-image binding now names its format (`ShaderImageBinding::StorageFormat`), and the outline interface asks for rgba8. The live check's validated runs, which fail on any engine warning, would have caught it at start-up, but they had waited since V8 for the location-6 notice to go.
+- **Every engine shader reloads live with last-good recovery** (an ignored probe in a disposable snapshot, Release): each of the 50 shader files under `Renderer/Shaders` (35 programs and every include) took a harmless edit, which published; a syntax error, which every dependent program rejected while the last good program kept drawing; and the original again, which published. Seven files needed a second pass with an edit that changes the compiled program, because the engine rightly publishes nothing when a save compiles to the same program (`ShaderLibrary::TakeReady`).
+- **Validation is clean.** Release with synchronization validation and the shader-access analysis: all seven Samples scenes with TAA, SMAA and none, 20 s each, no message. Debug (the engine enables the layer): the same 21 runs through every F7 view and Ctrl+F7's timing overlay, no message. Only the fixed-step drop warning appears, which says that a validated frame was slow.
+- **The live check passes in full** (Debug, `out/live3d-x64-debug-86c174d`): every reload and rejection case, then the validated TAA and SMAA runs, the first time those ran since V8.
+- **Budgets (section 9; Release, minimum-spec laptop, 2560 × 1440, TAA with sharpening 0.5, three runs each).** Evidence: `out/benchmark-step7-4_r565iu` (the 50k field and both showcases at high), `out/benchmark-showcase-7anr4237`, `-yh25qdal` and `-9pum_uvg` (high, medium, low). An earlier field batch (`-obi3dtez`) ran beside a stray text search of mine that took a whole core, so its CPU numbers are left out; its GPU numbers agree.
+
+  | Measure | Budget | Measured (slow frames, p95) |
+  | --- | --- | --- |
+  | Showcases, high | GPU ≤ 16.6 ms | Overlook 3.67–4.14 ms, Hall 4.43–5.27 ms |
+  | Showcases, medium | GPU ≤ 8.3 ms | Overlook 3.60–3.78 ms, Hall 4.27–4.48 ms |
+  | Showcases, low | (none) | Overlook 3.11–3.25 ms, Hall 3.31–3.47 ms |
+  | 50k field, every object moving, 256 lights (8 shadowed), high | GPU ≤ 16.6 ms | 9.86–10.41 ms (typical 9.08–9.42) |
+  | The same without lights | GPU ≤ 16.6 ms | 9.57–9.82 ms |
+  | 50k field, CPU preparation | ≤ 3.5 ms; M7 2.59–2.65 | 2.97–3.06 ms with the lights, 2.80–2.81 ms without (typical 2.61–2.65 / 2.51–2.52); one in five moving 1.68–1.75 ms |
+  | Shadows (sun cascades and local tiles) at 50k | ≤ 2.0 ms | 1.16–1.22 ms |
+  | Ambient occlusion and its blur, TAA, bloom and output together | ≤ 2.0 ms | 1.13–1.19 ms in the field, 1.06–1.36 ms in Overlook, 1.17–1.26 ms in Hall |
+  | A lighting, camera or sky edit visible | ≤ 1 s | 0.64 s for a scene edit, Debug, in the live check |
+
+  The CPU budget's comparison with M7 is close rather than like for like (M7 measured the wall layout, step 7). Frame rates are held at the display's 165 Hz in both showcases at medium and low.
+- **Captures rebaselined** (`out/captures/m8-v10-reference`, nine scenes at frame 0, 1280 × 720, high, TAA, sharpening 0.5; a second capture repeats every pixel). Against `v8-reference`, taken before V8's features, they gain bloom, decals, outlines, the screen mask and V10's sharpening. Against the last commit before this step (captured from a worktree, with the ignored `Content/External` models copied in), all nine are identical: today's fixes change no pixel. Side-by-side sheets for the owner's review are in `out/captures/m8-v10-review`.
+- **Not done:**
+  - The glTF sample models against their published reference renders: the reference images are a download that waits for the owner's yes. For the joint review.
+  - The Nsight trace of the depth pass (CQ2-RLOOK-03 steps 2-4): Nsight is downloaded but not installed; installing it needs the owner at the laptop.

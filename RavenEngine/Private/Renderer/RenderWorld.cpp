@@ -552,10 +552,9 @@ namespace Raven
 		}
 
 		// Packs a shader material's parameters in the shader's order, checking the file's names against
-		// the shader's. Returns the problem, or an empty string.
+		// the shader's, and lists its named textures in declaration order. Returns the problem, or an empty string.
 		std::string PackParameters(const MaterialDefinition& definition, const MaterialShader& shader,
-			std::vector<Vec4>& block, std::array<AssetId, MaterialDefinition::TextureSlots>& textures,
-			std::array<std::uint32_t, MaterialDefinition::TextureSlots>& samplers)
+			std::vector<Vec4>& block, std::array<AssetId, MaterialDefinition::TextureSlots>& named)
 		{
 			const auto find = [&](const std::string& name, MaterialParameter::Kind kind) -> const MaterialParameter*
 			{
@@ -571,8 +570,7 @@ namespace Raven
 				if (!find(name, MaterialParameter::Kind::ClampTexture))
 					return "texture " + name + " is not a texture of its shader";
 			block.assign(shader.Parameters.size(), Vec4{});
-			textures = {};
-			samplers = {};
+			named = {};
 			std::size_t texture = 0;
 			for (std::size_t index = 0; index < shader.Parameters.size(); ++index)
 			{
@@ -584,10 +582,10 @@ namespace Raven
 							block[index] = value;
 					continue;
 				}
+				// The parameter's type picks its sampler in RavenSample, so only the element is packed.
 				for (const auto& [name, id] : definition.NamedTextures)
 					if (name == parameter.Name)
-						textures[texture] = id;
-				samplers[texture] = parameter.Type == MaterialParameter::Kind::RepeatTexture ? 1u : 0u;
+						named.at(texture) = id;
 				++texture;
 			}
 			return {};
@@ -601,6 +599,7 @@ namespace Raven
 			auto& entry = state.MaterialEntries[slot];
 			GpuMaterialData record;
 			std::array<AssetId, MaterialDefinition::TextureSlots> textures{};
+			std::array<AssetId, MaterialDefinition::TextureSlots> named{};
 			std::array<std::uint32_t, MaterialDefinition::TextureSlots> samplers{};
 			std::vector<Vec4> block;
 			entry.ShaderLease = {};
@@ -646,20 +645,20 @@ namespace Raven
 				{
 					const auto* lease = loading;
 					const auto* shader = lease ? lease->GetMaterialShader() : nullptr;
-					auto shaderTextures = textures;
-					std::string problem = shader ? PackParameters(definition, *shader, block, shaderTextures, samplers)
+					// The file's own maps keep their slots; the named textures reach the shader through its
+					// parameter block (V10 exit check: they used to take the maps' slots).
+					std::string problem = shader ? PackParameters(definition, *shader, block, named)
 						: "its shader " + definition.Shader.ToString() + " cannot be used";
 					if (problem.empty())
 					{
 						entry.ShaderLease = *lease;
 						entry.ShaderRevision = lease->GetRevision();
 						entry.ShaderKey = m_ResolveShader ? m_ResolveShader(*lease) : 0u;
-						textures = shaderTextures;
 					}
 					else
 					{
 						block.clear();
-						samplers = {};
+						named = {};
 						ReportMaterial(entry, problem);
 					}
 				}
@@ -670,26 +669,35 @@ namespace Raven
 				textures[0] = entry.Inline.Texture;
 				record.Flags = entry.Inline.Lit ? GpuMaterialLit : 0u;
 			}
-			for (std::size_t index = 0; index < textures.size(); ++index)
+			// Leases the texture and returns its bindless element. Element 0 is the context's white texture (G4),
+			// which a texture still loading samples until it arrives (FD-22).
+			const auto lease = [&](std::size_t index, AssetId id) -> std::uint32_t
 			{
 				entry.Textures[index] = {};
-				// Bindless element 0 is the context's white texture (G4).
-				// A texture still loading samples white until it arrives (FD-22).
-				if (const auto* lease = textures[index].IsValid() && m_Resolve ? m_Resolve(textures[index], AssetKind::Texture) : nullptr)
+				std::uint32_t element = 0;
+				if (const auto* found = id.IsValid() && m_Resolve ? m_Resolve(id, AssetKind::Texture) : nullptr)
 				{
-					entry.Textures[index] = *lease;
-					record.Textures[index] = lease->IsReady() ? lease->GetTexture().GetBindlessIndex() : 0u;
+					entry.Textures[index] = *found;
+					element = found->IsReady() ? found->GetTexture().GetBindlessIndex() : 0u;
 				}
 				entry.TextureRevisions[index] = entry.Textures[index].GetRevision();
+				return element;
+			};
+			for (std::size_t index = 0; index < textures.size(); ++index)
+			{
+				record.Textures[index] = lease(index, textures[index]);
 				record.Samplers[index] = samplers[index];
 			}
+			std::array<std::uint32_t, MaterialDefinition::TextureSlots> namedElements{};
+			for (std::size_t index = 0; index < named.size(); ++index)
+				namedElements[index] = lease(MaterialEntry::MapLeases + index, named[index]);
 			// A texture parameter's first word is its bindless element.
 			if (const auto* shader = entry.ShaderLease.GetMaterialShader())
 			{
 				std::size_t texture = 0;
 				for (std::size_t index = 0; index < shader->Parameters.size(); ++index)
 					if (shader->Parameters[index].Type != MaterialParameter::Kind::Value)
-						std::memcpy(&block[index].X, &record.Textures[texture++], sizeof(std::uint32_t));
+						std::memcpy(&block[index].X, &namedElements.at(texture++), sizeof(std::uint32_t));
 			}
 			PlaceValues(entry, block);
 			record.ValueOffset = entry.ValueOffset;

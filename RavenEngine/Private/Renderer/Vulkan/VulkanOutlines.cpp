@@ -98,7 +98,10 @@ namespace Raven
 		ShaderInterface result;
 		result.Kind = ShaderInterface::Stage::Compute;
 		using Kind = ShaderImageBinding::Kind;
-		result.Images = { { 0, 0, Kind::TextureArray }, { 1, 0, Kind::StorageImage }, { 1, 1, Kind::StorageImage } };
+		// The edge and tile images are rgba8 (VulkanFrameRenderer's OutlineFormat, V10 step 2).
+		constexpr auto rgba8 = ShaderImageBinding::Format::Rgba8;
+		result.Images = { { 0, 0, Kind::TextureArray }, { 1, 0, Kind::StorageImage, 1, rgba8 },
+			{ 1, 1, Kind::StorageImage, 1, rgba8 } };
 		result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, Width), offsetof(Constants, Height),
 			offsetof(Constants, Padding) };
 		result.LocalSize = { TileTexels, TileTexels, 1 };

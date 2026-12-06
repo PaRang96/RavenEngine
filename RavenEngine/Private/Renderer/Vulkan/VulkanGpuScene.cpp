@@ -584,8 +584,9 @@ namespace Raven
 		const auto& slot = m_Slots.at(slotIndex);
 		const auto& camera = m_Views[CameraView];
 		const auto& vk = m_DeviceOwner.GetCommands();
-		// Earlier frames on this queue may still read or write these buffers.
-		RecordMemoryBarrier(vk, commands, GeometryStages | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+		// Earlier frames on this queue may still read or write these buffers; fragment programs read the material records.
+		RecordMemoryBarrier(vk, commands, GeometryStages | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR |
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
 			VK_ACCESS_2_SHADER_WRITE_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR |
@@ -663,9 +664,12 @@ namespace Raven
 			// Eight threads per record, one per 16 bytes.
 			vkCmdDispatch(commands, (static_cast<std::uint32_t>(m_DirtySlots.size()) * 8 + 63) / 64, 1, 1);
 		}
+		// Fragment programs read the copied material records and values (found by synchronization validation in the
+		// Puzzle, V10 exit check).
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
-			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
+				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 
 		if (m_ObjectCount != 0 && m_CommandCount != 0 && !views.empty())
