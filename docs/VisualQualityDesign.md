@@ -829,6 +829,7 @@ Step 8 of the plan: section 9's checklist on the minimum-spec laptop. Everything
 
   The CPU budget's comparison with M7 is close rather than like for like (M7 measured the wall layout, step 7). Frame rates are held at the display's 165 Hz in both showcases at medium and low.
 - **Captures rebaselined** (`out/captures/m8-v10-reference`, nine scenes at frame 0, 1280 × 720, high, TAA, sharpening 0.5; a second capture repeats every pixel). Against `v8-reference`, taken before V8's features, they gain bloom, decals, outlines, the screen mask and V10's sharpening. Against the last commit before this step (captured from a worktree, with the ignored `Content/External` models copied in), all nine are identical: today's fixes change no pixel. Side-by-side sheets for the owner's review are in `out/captures/m8-v10-review`.
+- **Builds and tests:** the CI-equivalent check from a fresh clone of the step's commit (CMake 4.3.1): vendored libraries unmodified, platform code encapsulated, x64-debug, x64-release and x64-asan built with warnings as errors, CPU tests passing on all three. All nine tests pass in Debug, the determinism check included.
 - **Not done:**
   - The glTF sample models against their published reference renders: the reference images are a download that waits for the owner's yes. For the joint review.
   - The Nsight trace of the depth pass (CQ2-RLOOK-03 steps 2-4): Nsight is downloaded but not installed; installing it needs the owner at the laptop.
