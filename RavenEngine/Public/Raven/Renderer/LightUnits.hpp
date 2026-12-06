@@ -11,7 +11,7 @@ namespace Raven
 	// exposure as EV100 and light color as a color temperature in kelvin.
 
 	// The ranges the engine accepts for lighting values; values outside are rejected, never clamped
-	// (docs/CodingRules.md, rule 6). Designer-visible: docs/MeshMaterials.md lists them.
+	// (docs/CodingRules.md, rule 6). Designer-visible: docs/LightingGuide.md lists them.
 	namespace LightLimits
 	{
 		// Color temperature: from a match flame (about 1,700 K) and below, to a clear blue sky.

@@ -21,8 +21,9 @@ namespace Raven::ECS
 		AssetRef<TextureAsset> Texture;
 		// Linear RGB tint, 0 to 1, multiplied with the picture; A is the opacity, 0 to 1.
 		Vec4 Color{ 1.0f, 1.0f, 1.0f, 1.0f };
-		// Light the picture gives off where it covers, in cd/m² at full color, from 0 (none) up: a glowing rune about
-		// 50 to 500, so it shows at night.
+		// Light the picture gives off where it covers, in cd/m² at full color, from 0 (none) up. How bright it looks
+		// depends on the camera's exposure: about 2 glows at night, 300 in a lit interior, 70,000 in full sun
+		// (docs/LightingGuide.md).
 		float EmissiveLuminance = 0.0f;
 		// Where decals overlap, a higher order is drawn over a lower one; equal orders keep no fixed order.
 		std::int32_t SortOrder = 0;

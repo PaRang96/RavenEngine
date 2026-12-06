@@ -16,7 +16,7 @@ namespace Raven
 			!valid(value.Radius, 0.0f, MaxRadius) || !valid(value.InnerAngleRadians, 0.0f, MaxConeHalfAngle) ||
 			!valid(value.OuterAngleRadians, MinOuterHalfAngle, MaxConeHalfAngle) ||
 			!valid(value.Width, MinPanelSize, MaxPanelSize) || !valid(value.Height, MinPanelSize, MaxPanelSize))
-			return std::unexpected("A local light has a value outside its range (docs/MeshMaterials.md); it is left out until "
+			return std::unexpected("A local light has a value outside its range (docs/LightingGuide.md); it is left out until "
 				"the value is fixed");
 		LocalLight light;
 		light.Shape = value.Shape;

@@ -35,9 +35,10 @@ namespace Raven
 {
 	namespace
 	{
+		// Every asset file up to 64 MiB, except sky photographs, which reach 256 MiB at 8K (docs/LightingGuide.md).
 		std::vector<std::byte> ReadAsset(const std::filesystem::path& path)
 		{
-			return Files::ReadBinary(path, 64 * 1024 * 1024);
+			return Files::ReadBinary(path, LowercaseExtension(path) == ".hdr" ? Images::MaxSkyFileBytes : 64 * 1024 * 1024);
 		}
 
 		// A material shader (B0 contract 7): compiled from its HLSL in development, or loaded as the SPIR-V a
@@ -126,12 +127,14 @@ namespace Raven
 			return shader;
 		}
 
-		// A model part decodes its node's mesh; every other asset its whole file (FD-23).
-		DecodedAsset DecodeAsset(std::span<const std::byte> bytes, const std::filesystem::path& path,
+		// A model part decodes its node's mesh; every other asset its whole file (FD-23). The file's bytes are kept with
+		// the result, moved rather than copied, so a large file is not held twice while it decodes.
+		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path,
 			const std::string& part = {}, std::stop_token stop = {})
 		{
 			DecodedAsset result;
-			result.Bytes.assign(bytes.begin(), bytes.end());
+			result.Bytes = std::move(file);
+			const std::span<const std::byte> bytes = result.Bytes;
 			result.BytesHash = ReloadService::HashContent(bytes);
 			const auto extension = LowercaseExtension(path);
 			if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
@@ -365,7 +368,7 @@ namespace Raven
 					[part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path,
 						std::stop_token stop)
 					{
-						return DecodeAsset(bytes, path, part, stop);
+						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, part, stop);
 					}, std::move(decoded->Bytes), false, result->BytesHash, std::move(decoded->Inputs),
 					std::move(decoded->InputContents));
 				Log(LogLevel::Info, "Watching asset " + id.ToString() + " " + PathToUtf8(result->Source));

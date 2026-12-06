@@ -749,7 +749,7 @@ namespace Raven
 					!std::isfinite(value.EmissiveLuminance) || value.EmissiveLuminance < 0.0f ||
 					value.EmissiveLuminance > LightLimits::MaxEmissiveLuminance)
 				{
-					SkipLight(entity, "A decal has a value outside its range (docs/MeshMaterials.md); it is left out until "
+					SkipLight(entity, "A decal has a value outside its range (docs/LightingGuide.md); it is left out until "
 						"the value is fixed");
 					return;
 				}

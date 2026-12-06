@@ -82,7 +82,7 @@ Since M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-ba
   - `alpha-cutoff` for cut-out surfaces.
 
   See `Renderer/MaterialFile.hpp` for the full list.
-- **Light units:**
+- **Light units** (starting values and every range: [LightingGuide.md](LightingGuide.md)):
   - **Sun and sky:** `LightingComponent` sets the sun's direction, illuminance in lux and color temperature in kelvin, and the sky's luminance in cd/m² and temperature. Typical values are listed on `SceneLighting`.
   - **Exposure:** `CameraComponent::ExposureEv100` sets the exposure: about 15 in sunlight, 12 overcast, 7 indoors and 0 on a moonlit night.
 - **Shading:** `Raven/Material.hlsli` (version 3) provides:
@@ -128,7 +128,7 @@ Since M8's V6 ([VisualQualityDesign.md](VisualQualityDesign.md#v6a--local-lights
 - **Shape:** Point (torches, lamps, spells) or Sphere (a ball of `Radius` metres, with broader highlights) shine every way; Spot shines in a cone along the entity's +Y, full inside `InnerAngleRadians` and fading out by `OuterAngleRadians`; Rect is a `Width` x `Height` panel facing +Y, its width along +X (windows, screens, signs).
 - **Strength and color:** `Lumens`, as printed on a bulb's box (a candle about 12, a household bulb 800, a car headlight 1,500); `Temperature` in kelvin (a torch about 1,900, a warm bulb 2,700, daylight 6,500). A spot's cone does not change its brightness.
 - **Reach:** `Range` in metres; the light fades smoothly to nothing there, so a shorter range is cheaper and never shows an edge.
-- **Shadows:** `CastShadows` makes the light cast them from every lit mesh, as the sun does. The eight nearest such lights in view draw shadows each frame; others light unshadowed. A rect casts as a wide cone (120 degrees) along its forward axis. Meshes right next to a light cast too, so set a flame or bulb mesh around or beside its own light to `Shadows` Off; a sphere light's shadow also starts at its radius.
+- **Shadows:** `CastShadows` makes the light cast them from every lit mesh, as the sun does. The nearest such lights in view draw shadows each frame (8 at high quality, 4 at medium, 2 at low); others light unshadowed. A rect casts as a wide cone (120 degrees) along its forward axis. Meshes right next to a light cast too, so set a flame or bulb mesh around or beside its own light to `Shadows` Off; a sphere light's shadow also starts at its radius.
 - **Cost:** each pixel shades only the lights whose range reaches its part of the screen, up to 64; each shadowed point or sphere light draws the meshes in its range six times, a spot or rect once.
 
 ## Ambient occlusion and fog (2026-12-02)
@@ -158,7 +158,7 @@ Since M8's V8 ([VisualQualityDesign.md](VisualQualityDesign.md#v8--outlines-deca
 - **Decals:** a `DecalComponent` projects a picture onto the lit surfaces inside its entity's box: one metre on each side around the entity, sized, turned and placed by its transform. A scale of (2, 2, 0.5) covers 2 x 2 m of ground and reaches 0.25 m above and below the entity; the picture faces down the box's -Z axis, its width along +X and its top toward +Y.
   - `Texture`: the picture; its alpha is the coverage. None projects the color evenly over the whole box.
   - `Color`: a linear RGB tint, 0 to 1, multiplied with the picture; A is the opacity, 0 to 1.
-  - `EmissiveLuminance`: light the picture gives off where it covers, in cd/m² at full color, 0 up to 1,000,000,000: a softly glowing rune indoors about 2 to 10, a marker that reads in daylight a few thousand.
+  - `EmissiveLuminance`: light the picture gives off where it covers, in cd/m² at full color, 0 up to 1,000,000,000. How bright it looks depends on the exposure: about 2 glows at night, 300 in a lit interior, 70,000 in full sun ([LightingGuide.md](LightingGuide.md#how-bright-a-glowing-surface-looks)).
   - `SortOrder`: where decals overlap, a higher order is drawn over a lower one.
   - Decals change the color of what they cover and add light; they do not change its shape or shininess, and they turn metal under them into paint. They cover every lit surface in the box, including whatever stands in it, fading where a surface turns away from the box's Z axis (walls, the sides of a unit) and near the box's top and bottom, so keep boxes thin. Unlit surfaces, sprites and the sky take no decals. Each part of the screen shows up to 32 decals and a frame up to 1,024, the nearest first; past that, the topmost in sort order are left out there.
   - A decal with a value outside its range, or a box scaled to zero along an axis, is left out with one log line; one whose picture is still loading appears once it has loaded. `scripts/MakeDecalTexture.py` writes the sample selection circle Overlook and Hall use.

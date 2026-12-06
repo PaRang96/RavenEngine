@@ -147,8 +147,8 @@ namespace Raven::Images
 
 	SkyImage DecodeSky(std::span<const std::byte> bytes, const std::filesystem::path& attemptedPath)
 	{
-		if (bytes.empty() || bytes.size() > MaxEncodedBytes || bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-			throw ImageError(attemptedPath, "A sky image must be between 1 byte and 64 MiB");
+		if (bytes.empty() || bytes.size() > MaxSkyFileBytes || bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+			throw ImageError(attemptedPath, "A sky image must be between 1 byte and 256 MiB");
 		const auto* encoded = reinterpret_cast<const stbi_uc*>(bytes.data());
 		const int encodedLength = static_cast<int>(bytes.size());
 		if (!stbi_is_hdr_from_memory(encoded, encodedLength))
@@ -158,12 +158,12 @@ namespace Raven::Images
 		if (!stbi_info_from_memory(encoded, encodedLength, &width, &height, nullptr))
 			throw ImageError(attemptedPath, DecoderError());
 		// An equirectangular sky is twice as wide as tall.
-		if (width < 16 || height < 8 || width != height * 2 || width > STBI_MAX_DIMENSIONS)
-			throw ImageError(attemptedPath, "A sky must be an equirectangular image twice as wide as tall, 16 to 16384 wide");
+		if (width < 16 || height < 8 || width != height * 2 || width > static_cast<int>(MaxSkyWidth))
+			throw ImageError(attemptedPath, "A sky must be an equirectangular image twice as wide as tall, 16 to 8192 wide");
 		stbi_set_flip_vertically_on_load_thread(0);
 		int decodedWidth = 0;
 		int decodedHeight = 0;
-		const std::unique_ptr<float, decltype(&stbi_image_free)> decoded(
+		std::unique_ptr<float, decltype(&stbi_image_free)> decoded(
 			stbi_loadf_from_memory(encoded, encodedLength, &decodedWidth, &decodedHeight, nullptr, 3), &stbi_image_free);
 		if (!decoded)
 			throw ImageError(attemptedPath, DecoderError());
@@ -191,6 +191,9 @@ namespace Raven::Images
 			if (luminance[texel] > luminance[brightest])
 				brightest = texel;
 		}
+		// The decoder's floats are not needed past here: freed before the median's copy, so loading needs at most
+		// 24 bytes a texel (CQ2-ASSET-14).
+		decoded.reset();
 		// The sun is a few texels thousands of times brighter than the rest: anything above 64 times the median
 		// counts as sun, and the mean over the sphere weighs each row by the solid angle it covers.
 		std::vector<float> sorted(luminance);
