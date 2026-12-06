@@ -349,6 +349,16 @@ namespace Raven
 		slot.Ready = true;
 	}
 
+	VulkanEnvironment::Maps VulkanEnvironment::GetShadingMaps(std::size_t slotIndex) const noexcept
+	{
+		const auto& slot = m_Slots[slotIndex];
+		Maps maps;
+		maps.Specular = slot.Specular->Element;
+		maps.Diffuse = slot.Diffuse->Element;
+		maps.Table = m_Table->Element;
+		return maps;
+	}
+
 	VulkanEnvironment::Maps VulkanEnvironment::GetMaps(std::size_t slotIndex) const noexcept
 	{
 		const auto& slot = m_Slots[slotIndex];

@@ -79,6 +79,10 @@ namespace Raven
 		// Builds what the slot's maps lack for these inputs. The slot's previous frame has completed.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, const Inputs& inputs);
 		Maps GetMaps(std::size_t slot) const noexcept;
+		// The reflection, diffuse and table elements a slot's frame shades with once that frame's Record has run.
+		// The frame uniform is written before the frame records, so this, not GetMaps, names the maps for a slot's
+		// first frame, which its own Environment pass builds before the scene draws (V10 joint review). Sky is zero.
+		Maps GetShadingMaps(std::size_t slot) const noexcept;
 
 		VulkanEnvironment(const VulkanEnvironment&) = delete;
 		VulkanEnvironment& operator=(const VulkanEnvironment&) = delete;

@@ -797,8 +797,9 @@ namespace Raven
 		auto frameData = queue.Frame;
 		frameData.Shadow.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_ShadowAtlas, m_FrameIndex));
 		frameData.Debug.X = std::bit_cast<float>(static_cast<std::uint32_t>(GetDebugView(view)));
-		// The sky's maps for this slot; until they exist, or while a photograph loads, the sky lights evenly.
-		const auto maps = queue.Environment ? m_Environment.GetMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
+		// The sky's maps for this slot, which this frame's Environment pass builds before the scene draws when they
+		// are missing or stale; while a photograph loads (no inputs), the sky lights evenly.
+		const auto maps = queue.Environment ? m_Environment.GetShadingMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
 		// The local lights and decals that reach the view (V6, V8).
