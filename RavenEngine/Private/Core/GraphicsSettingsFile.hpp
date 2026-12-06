@@ -3,6 +3,10 @@
 #include "Raven/ECS/Component.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
 
+#include <array>
+#include <format>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace Raven
@@ -20,4 +24,25 @@ namespace Raven
 	};
 
 	inline constexpr std::string_view GraphicsSettingsFile = "Graphics";
+
+	// The words a project file's `graphics-defaults` record uses, in enum order.
+	inline constexpr std::array<std::string_view, 3> GraphicsQualityWords{ "low", "medium", "high" };
+	inline constexpr std::array<std::string_view, 3> AntiAliasingWords{ "taa", "smaa", "none" };
+
+	template<typename Enum, std::size_t Count>
+	std::optional<Enum> FindGraphicsWord(const std::array<std::string_view, Count>& words, std::string_view word)
+	{
+		for (std::size_t index = 0; index < Count; ++index)
+			if (words[index] == word)
+				return static_cast<Enum>(index);
+		return std::nullopt;
+	}
+
+	// `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>` (V10 joint review): a game's starting
+	// graphics settings. A player's saved settings and the command line replace them.
+	inline std::string FormatGraphicsDefaults(const GraphicsSettings& settings)
+	{
+		return std::format("graphics-defaults {} {} {}\n", GraphicsQualityWords[static_cast<std::size_t>(settings.Quality)],
+			AntiAliasingWords[static_cast<std::size_t>(settings.Smoothing)], settings.Sharpening);
+	}
 }

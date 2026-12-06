@@ -56,7 +56,7 @@ The frame trace (`RAVEN_FRAME_TRACE`) records `physics_ns` (the frame's physics 
 
 ## Project limits
 
-Jolt's capacities are fixed when the host starts. The project file sets them with `physics-limits <bodies> <body pairs> <contact constraints>`, each from 16 to 4194304. The defaults are 65536, 65536 and 10240 ([SceneWorkflow.md](SceneWorkflow.md#project-data)). Reaching the body limit is logged once, and further colliders are left out. Running out of body pairs or contact constraints during a step is logged as a warning, because Jolt then ignores some contacts.
+Jolt's capacities are fixed when the host starts. The project file sets them with `physics-limits <bodies> <body pairs> <contact constraints>`, each from 16 to 4194304. The defaults are 65536, 65536 and 10240 ([SceneWorkflow.md](SceneWorkflow.md#project-data-and-asset-identity)). Reaching the body limit is logged once, and further colliders are left out. Running out of body pairs or contact constraints during a step is logged as a warning, because Jolt then ignores some contacts.
 
 ## How the engine keeps Jolt in step
 

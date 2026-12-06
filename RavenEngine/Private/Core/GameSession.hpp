@@ -155,11 +155,14 @@ namespace Raven
 
 		OverlayFrame BuildOverlay();
 		void ReportCamera(const std::string& message);
+		// The current settings with every field the command line did not name taken from `replacement`.
+		GraphicsSettings KeepCommandLine(const GraphicsSettings& replacement) const noexcept;
 
 		VulkanContext& m_Renderer;
 		GameInstance& m_Game;
 		std::vector<std::string> m_Options;
-		// Graphics settings the command line names, which the saved ones do not replace (V10).
+		// Graphics settings the command line names, which neither the project's defaults nor the saved ones replace
+		// (V10).
 		bool m_QualityFromCommandLine = false;
 		bool m_AntiAliasingFromCommandLine = false;
 		bool m_SharpeningFromCommandLine = false;

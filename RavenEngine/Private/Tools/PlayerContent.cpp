@@ -6,6 +6,7 @@
 #include "Assets/AssetDependencies.hpp"
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
+#include "Core/GraphicsSettingsFile.hpp"
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
@@ -119,6 +120,8 @@ namespace Raven
 		if (!(project.Physics == PhysicsLimits{}))
 			manifest << "physics-limits " << project.Physics.Bodies << ' ' << project.Physics.BodyPairs << ' '
 				<< project.Physics.ContactConstraints << '\n';
+		if (project.GraphicsDefaults)
+			manifest << FormatGraphicsDefaults(*project.GraphicsDefaults);
 		manifest << "content index\n";
 		for (const auto& id : requiredAssets)
 			WriteAssetRecord(manifest, project.Catalog, project.Catalog.Get(id));

@@ -2,6 +2,7 @@
 
 #include "Raven/Assets/AssetCatalog.hpp"
 #include "Raven/Assets/AssetStore.hpp"
+#include "Raven/Renderer/RendererConfig.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -41,6 +42,10 @@ namespace Raven
 		// session; an edited rate applies at the next start.
 		double FixedStepRate = 60.0;
 		PhysicsLimits Physics;
+		// `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>`: the game's starting graphics
+		// settings, in place of the engine's (high, taa, 0.5). A player's saved settings and the command line
+		// replace them. Read at start; an edit applies at the next start.
+		std::optional<GraphicsSettings> GraphicsDefaults;
 	};
 
 	class SceneProject
@@ -64,6 +69,8 @@ namespace Raven
 		RAVEN_API double GetFixedStepRate() const noexcept;
 		// The physics limits the project had when the session started.
 		RAVEN_API const PhysicsLimits& GetPhysicsLimits() const noexcept;
+		// The project's graphics-defaults record as the session started, if it has one.
+		RAVEN_API const std::optional<GraphicsSettings>& GetGraphicsDefaults() const noexcept;
 		RAVEN_API std::optional<SceneProjectDefinition> TakeUpdate();
 		RAVEN_API bool IsCurrent(const SceneProjectDefinition& candidate) const;
 		RAVEN_API void Commit(SceneProjectDefinition& candidate) noexcept;

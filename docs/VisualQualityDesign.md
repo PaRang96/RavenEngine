@@ -833,3 +833,11 @@ Step 8 of the plan: section 9's checklist on the minimum-spec laptop. Everything
 - **Not done:**
   - The glTF sample models against their published reference renders: the reference images are a download that waits for the owner's yes. For the joint review.
   - The Nsight trace of the depth pass (CQ2-RLOOK-03 steps 2-4): Nsight is downloaded but not installed; installing it needs the owner at the laptop.
+
+### Joint review (2026-12-06)
+
+Step 9 of the plan (V-G). The owner's answers, one item at a time:
+
+1. **Captures** (`out/captures/m8-v10-reference`, review sheets in `out/captures/m8-v10-review`): accepted.
+2. **Sharpening default:** 0.5 stays the default, and game developers set their own. Already open to them: `GameServices::SetGraphicsSettings` at runtime (a settings menu) and `--sharpening` for one run. Added: a project record, `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>` ([SceneWorkflow.md](SceneWorkflow.md#project-data-and-asset-identity)), the game's starting settings. The order is engine default, then the project's record, then the player's saved choice, with the command line over all three for one run. *Delegated:* a record of the project rather than a game call at start, which would overwrite the player's saved choice on every launch; all three settings in one record, so a game that starts at medium or with SMAA needs nothing else; fixed for a session like `fixed-step` (an edit logs a warning and applies at the next start); `stage-player` and `upgrade-project` carry it.
+   - Checked (Release, Samples, an ignored probe on the staged project): with `graphics-defaults medium smaa 0.25` the session starts at medium, SMAA, 0.25; `--quality high` changes only the tier; a saved profile of low, none, 0.1 replaces the record; `--sharpening 0.8` then changes only the sharpening. `stage-player` writes the line into the packaged project, and an unknown tier or a sharpening of 1.5 stops the start with the expected message. All nine tests pass in Debug and Release.

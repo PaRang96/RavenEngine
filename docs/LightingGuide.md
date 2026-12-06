@@ -173,4 +173,4 @@ Real surfaces are seldom pure: keep base colors between about 0.02 (charcoal) an
 
 ### Player settings
 
-`GraphicsSettings` (`GameServices::SetGraphicsSettings`) holds the quality tier (low, medium, high), the anti-aliasing (TAA, SMAA, none) and TAA's sharpening (0 to 1, default 0.5). They are the player's, not the scene's: light a scene at high quality and check it at low, where sun shadows are coarser, fewer local lights cast shadows and ambient occlusion is at quarter size.
+`GraphicsSettings` (`GameServices::SetGraphicsSettings`) holds the quality tier (low, medium, high), the anti-aliasing (TAA, SMAA, none) and TAA's sharpening (0 to 1, default 0.5). A game picks its own starting values with a `graphics-defaults` line in its project file ([SceneWorkflow.md](SceneWorkflow.md#project-data-and-asset-identity)); the player's saved choice replaces them. They are the player's, not the scene's: light a scene at high quality and check it at low, where sun shadows are coarser, fewer local lights cast shadows and ambient occlusion is at quarter size.

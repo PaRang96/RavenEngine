@@ -2,6 +2,7 @@
 
 #include "Assets/AssetKinds.hpp"
 #include "Assets/ContentIndex.hpp"
+#include "Core/GraphicsSettingsFile.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Scene/SceneFile.hpp"
@@ -123,6 +124,8 @@ namespace Raven
 		if (!(before.Physics == PhysicsLimits{}))
 			project += std::format("physics-limits {} {} {}\n", before.Physics.Bodies, before.Physics.BodyPairs,
 				before.Physics.ContactConstraints);
+		if (before.GraphicsDefaults)
+			project += FormatGraphicsDefaults(*before.GraphicsDefaults);
 		project += "\n# Scene order is the F4 order; the first scene starts.\n";
 		for (const auto& scene : before.Scenes)
 			project += "scene " + scene.Id.ToString() + "  # " + Generic(scene.SourcePath) + '\n';

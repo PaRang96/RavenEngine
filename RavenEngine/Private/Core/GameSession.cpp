@@ -106,6 +106,14 @@ namespace Raven
 		  m_Commands(m_Session->GetActive())
 	{
 		m_LoadingStartScene = false;
+		// The game's starting graphics settings replace the engine's; the command line keeps its fields, and the
+		// player's saved settings replace both when the user data arrives (SetUserData).
+		if (const auto& defaults = m_Project.GetGraphicsDefaults())
+		{
+			const auto settings = KeepCommandLine(*defaults);
+			if (settings != m_Renderer.GetGraphicsSettings())
+				m_Renderer.SetGraphicsSettings(settings);
+		}
 		if (config.WatchShaders)
 			renderer.WatchShaders();
 		if (config.SimulationSeed)
@@ -351,13 +359,7 @@ namespace Raven
 		if (!store->Has<GraphicsSettingsRecord>(GraphicsSettingsFile))
 			return;
 		const auto saved = store->Get<GraphicsSettingsRecord>(GraphicsSettingsFile);
-		auto settings = m_Renderer.GetGraphicsSettings();
-		if (!m_QualityFromCommandLine)
-			settings.Quality = saved.Quality;
-		if (!m_AntiAliasingFromCommandLine)
-			settings.Smoothing = saved.Smoothing;
-		if (!m_SharpeningFromCommandLine)
-			settings.Sharpening = saved.Sharpening;
+		const auto settings = KeepCommandLine({ saved.Quality, saved.Smoothing, saved.Sharpening });
 		// A value from a newer engine or a hand edit keeps the current setting.
 		if (!settings.IsValid())
 		{
@@ -365,6 +367,18 @@ namespace Raven
 			return;
 		}
 		m_Renderer.SetGraphicsSettings(settings);
+	}
+
+	GraphicsSettings GameSession::KeepCommandLine(const GraphicsSettings& replacement) const noexcept
+	{
+		auto settings = m_Renderer.GetGraphicsSettings();
+		if (!m_QualityFromCommandLine)
+			settings.Quality = replacement.Quality;
+		if (!m_AntiAliasingFromCommandLine)
+			settings.Smoothing = replacement.Smoothing;
+		if (!m_SharpeningFromCommandLine)
+			settings.Sharpening = replacement.Sharpening;
+		return settings;
 	}
 
 	GraphicsSettings GameSession::GetGraphicsSettings() const noexcept

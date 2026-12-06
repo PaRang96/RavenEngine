@@ -354,7 +354,7 @@ Details: [UserData.md](UserData.md).
 ### C3 — Fixed-step services, input stream and determinism level 1 (2026-11-25)
 
 **Built:**
-- **Step rate.** A project setting, `fixed-step <Hz>` (10–480, default 60), fixed for the session ([SceneWorkflow.md](SceneWorkflow.md#project-data)).
+- **Step rate.** A project setting, `fixed-step <Hz>` (10–480, default 60), fixed for the session ([SceneWorkflow.md](SceneWorkflow.md#project-data-and-asset-identity)).
 - **Catch-up limit.** A frame catches up at most 4/60 s of game time (or one step, if a step is longer). Dropped time is counted and logged at most once a second.
 - **Control phase.** `SystemPhase::Control` runs once per frame, before the fixed steps.
 - **Input stream** (`Raven/Input/InputStream.hpp`, `SystemContext::Stream`):

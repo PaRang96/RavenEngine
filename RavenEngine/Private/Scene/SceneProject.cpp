@@ -5,6 +5,7 @@
 #include "Assets/AssetPath.hpp"
 #include "Assets/SettledFileWatch.hpp"
 #include "Audio/AudioClip.hpp"
+#include "Core/GraphicsSettingsFile.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/TextFormat.hpp"
@@ -140,6 +141,18 @@ namespace Raven
 					result.Physics = { static_cast<std::uint32_t>(bodies), static_cast<std::uint32_t>(pairs),
 						static_cast<std::uint32_t>(contacts) };
 				}
+				else if (kind == "graphics-defaults")
+				{
+					std::string quality, smoothing;
+					float sharpening = -1.0f;
+					input >> quality >> smoothing >> sharpening;
+					const auto tier = FindGraphicsWord<GraphicsQuality>(GraphicsQualityWords, quality);
+					const auto mode = FindGraphicsWord<AntiAliasing>(AntiAliasingWords, smoothing);
+					if (!input || !tier || !mode || !(sharpening >= 0.0f && sharpening <= 1.0f))
+						throw std::runtime_error("expected graphics-defaults low, medium or high; taa, smaa or none; "
+							"and a sharpening from 0 to 1");
+					result.GraphicsDefaults = GraphicsSettings{ *tier, *mode, sharpening };
+				}
 				else if (version == 3 && kind == "scene")
 				{
 					// The scene order (F4 and the startup scene); the files carry their IDs.
@@ -234,7 +247,7 @@ namespace Raven
 		Impl(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
 			: Root(std::filesystem::absolute(std::move(root)).lexically_normal()), Path(Root / "Project.ravenproject"),
 			  Current(SceneProject::Decode(ReadProjectInputs(Path), Path, watch)), Assets(renderer, Root, meshes, textures),
-			  FixedStepRate(Current.FixedStepRate), Physics(Current.Physics)
+			  FixedStepRate(Current.FixedStepRate), Physics(Current.Physics), GraphicsDefaults(Current.GraphicsDefaults)
 		{
 			if (watch)
 			{
@@ -255,6 +268,7 @@ namespace Raven
 		std::unique_ptr<SettledFileWatch<SceneProjectDefinition>> Watch;
 		const double FixedStepRate;
 		const PhysicsLimits Physics;
+		const std::optional<GraphicsSettings> GraphicsDefaults;
 	};
 
 	SceneProject::SceneProject(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
@@ -266,6 +280,7 @@ namespace Raven
 	std::span<const SceneDescription> SceneProject::GetScenes() const noexcept { return m_Impl->Current.Scenes; }
 	double SceneProject::GetFixedStepRate() const noexcept { return m_Impl->FixedStepRate; }
 	const PhysicsLimits& SceneProject::GetPhysicsLimits() const noexcept { return m_Impl->Physics; }
+	const std::optional<GraphicsSettings>& SceneProject::GetGraphicsDefaults() const noexcept { return m_Impl->GraphicsDefaults; }
 	std::optional<SceneProjectDefinition> SceneProject::TakeUpdate()
 	{
 		return m_Impl->Watch ? m_Impl->Watch->Take() : std::nullopt;
@@ -291,6 +306,11 @@ namespace Raven
 		{
 			m_Impl->Current.Physics = candidate.Physics;
 			Log(LogLevel::Warning, "Project physics limits changed; they apply when the host restarts");
+		}
+		if (candidate.GraphicsDefaults != m_Impl->Current.GraphicsDefaults)
+		{
+			m_Impl->Current.GraphicsDefaults = candidate.GraphicsDefaults;
+			Log(LogLevel::Warning, "Project graphics defaults changed; they apply when the host restarts");
 		}
 	}
 }
