@@ -260,19 +260,21 @@ Design, decisions O1–O5 and the record: [ReleaseDesign.md](docs/ReleaseDesign.
 
 **Exit:** another developer can clone, build, run, modify and package a game on any supported platform from the documentation alone.
 
-### M8 — Visual quality · *decided 2026-11-30, being built on Windows*
+### M8 — Visual quality · *decided 2026-11-30, built on Windows and accepted in the joint review on 2026-12-06*
 
 The first milestone after v1: the modern standard look (planning decision 17's path, shadows first), with RTS and RPG as the target genres. Design, decisions V-A to V-G and the step order: [VisualQualityDesign.md](docs/VisualQualityDesign.md). Built directly with one joint review (V-G).
 
-- [ ] V0–V1: per-pass GPU timing, two showcase scenes, a render graph, an HDR target with tone mapping, reverse-Z depth and the per-view culling split (FD-25).
-- [ ] V2: physically based materials (glTF metallic-roughness) with tangents and normal maps; glTF 2.0 import.
-- [ ] V3–V4: cascaded sun shadows culled on the GPU per cascade; HDR and procedural skies with image-based lighting and time of day.
-- [ ] V5–V8: exposure, tone mapping and color in real-world units; clustered point and spot lights; ambient occlusion and height fog; bloom, decals, outlines and a screen mask hook.
-- [ ] V9: TAA, with SMAA as a player setting.
-- [ ] V10: quality settings (low, medium, high), debug views, and the exit check.
+- [x] V0–V1: per-pass GPU timing, two showcase scenes, a render graph, an HDR target with tone mapping, reverse-Z depth and the per-view culling split (FD-25).
+- [x] V2: physically based materials (glTF metallic-roughness) with tangents and normal maps; glTF 2.0 import.
+- [x] V3–V4: cascaded sun shadows culled on the GPU per cascade; HDR and procedural skies with image-based lighting and time of day.
+- [x] V5–V8: exposure, tone mapping and color in real-world units; clustered point and spot lights; ambient occlusion and height fog; bloom, decals, outlines and a screen mask hook.
+- [x] V9: TAA, with SMAA as a player setting.
+- [x] V10: quality settings (low, medium, high), debug views, and the exit check.
 - Not in M8 (V-F), each on its trigger: global illumination (next), skeletal animation, terrain, the look-development workflow (with the editor), screen-space reflections, volumetric light, upscaling, compressed textures.
 
 **Exit:** both showcase scenes show the full modern standard at 60 FPS or more at high quality on the minimum-spec laptop at 2560 × 1440 (about 120 FPS at medium), the 50k benchmark holds 60 FPS with every effect on and no CPU regression, and every new part reloads live.
+
+*Exit met 2026-12-06 ([exit check](docs/VisualQualityDesign.md#v10--exit-check-2026-12-06), [joint review](docs/VisualQualityDesign.md#joint-review-2026-12-06)): the showcases take 3.7–5.3 ms of GPU time in slow frames at high, 4.5 ms or less at medium; the 50k field 9.9–10.4 ms with every effect on and 2.97–3.06 ms of CPU preparation (budget 3.5 ms); all 50 engine shader files reload live with last-good recovery. Open: the depth pass trace (later, owner's decision).*
 
 ## Out of scope for v1
 

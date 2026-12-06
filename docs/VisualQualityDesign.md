@@ -1,6 +1,6 @@
 # M8 — Visual quality: design note
 
-Status: **decided 2026-11-30** (owner decisions V-A to V-G; T1–T18 delegated, confirmed at the joint review on 2026-12-06). Decisions: V-A (b), the modern standard; V-B (a), 60 FPS at high quality; V-C (d), TAA with an SMAA setting; V-D: no look workflow now (with the editor), real-world units; V-E (b), glTF import and public test assets; V-F as recommended; V-G (a), built directly with one joint review. Nothing is built yet.
+Status: **decided 2026-11-30** (owner decisions V-A to V-G; T1–T18 delegated, confirmed at the joint review on 2026-12-06). **Built and accepted in the joint review on 2026-12-06.** Decisions: V-A (b), the modern standard; V-B (a), 60 FPS at high quality; V-C (d), TAA with an SMAA setting; V-D: no look workflow now (with the editor), real-world units; V-E (b), glTF import and public test assets; V-F as recommended; V-G (a), built directly with one joint review.
 
 The owner asked for visual improvement next: shadows and better visuals overall, compared with engines whose look is "beautifully controlled". This note plans one milestone, M8. It takes the renderer from today's flat, single-pass look to a modern, physically based look that designers control from one place, without giving up the engine's two strengths: 50,000 GPU-driven objects on the minimum-spec laptop, and live reload of everything.
 
@@ -229,11 +229,11 @@ Budgets follow V-B; with the recommended (a):
 Exit checklist:
 
 - [x] Both showcase scenes show shadows, PBR materials with normal maps, the sky with IBL, AO, bloom, fog, tone mapping and anti-aliasing, within budget. *V10 exit check ([record](#v10--exit-check-2026-12-06)).*
-- [ ] glTF sample models (if V-E) match their published reference renders in look. *Open: the reference images wait for the owner's yes to the download.*
+- [x] glTF sample models (if V-E) match their published reference renders in look. *Checked at the joint review (item 7): the core materials match; Toy Car's clearcoat, sheen and transmission are not drawn, as planned.*
 - [x] The 50k benchmark within budget, with no CPU regression. *V10 exit check.*
 - [x] Every new shader, the scene's lighting and camera components and skies reload live with last-good recovery. *V10 exit check: all 50 shader files; the outline shader's reload fixed.*
 - [x] Each part has a debug view; GPU time per pass is visible. *V10 step 4.*
-- [ ] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner. *Validation clean and captures rebaselined in the V10 exit check; the owner's review is at the joint review.*
+- [x] Debug validation clean; the captures rebaselined, with the new reference images reviewed by the owner. *Validation clean and captures rebaselined in the V10 exit check; rebaselined again and accepted by the owner at the joint review (`m8-v10-reference-2`).*
 - [x] Quality settings switch at runtime and are saved. *Built in V10 step 3 ([record](#v10--quality-settings-2026-12-05)); all three tiers measured again at the exit check.*
 - [x] Docs: a lighting guide for designers (real-world units, typical values, the components). *V10 step 6, [LightingGuide.md](LightingGuide.md).*
 
@@ -831,14 +831,14 @@ Step 8 of the plan: section 9's checklist on the minimum-spec laptop. Everything
 - **Captures rebaselined** (`out/captures/m8-v10-reference`, nine scenes at frame 0, 1280 × 720, high, TAA, sharpening 0.5; a second capture repeats every pixel). Against `v8-reference`, taken before V8's features, they gain bloom, decals, outlines, the screen mask and V10's sharpening. Against the last commit before this step (captured from a worktree, with the ignored `Content/External` models copied in), all nine are identical: today's fixes change no pixel. Side-by-side sheets for the owner's review are in `out/captures/m8-v10-review`.
 - **Builds and tests:** the CI-equivalent check from a fresh clone of the step's commit (CMake 4.3.1): vendored libraries unmodified, platform code encapsulated, x64-debug, x64-release and x64-asan built with warnings as errors, CPU tests passing on all three. All nine tests pass in Debug, the determinism check included.
 - **Not done:**
-  - The glTF sample models against their published reference renders: the reference images are a download that waits for the owner's yes. For the joint review.
-  - The Nsight trace of the depth pass (CQ2-RLOOK-03 steps 2-4): Nsight is downloaded but not installed; installing it needs the owner at the laptop.
+  - The glTF sample models against their published reference renders: the reference images are a download that waits for the owner's yes. For the joint review. *Done at the joint review (item 7).*
+  - The Nsight trace of the depth pass (CQ2-RLOOK-03 steps 2-4): Nsight is downloaded but not installed; installing it needs the owner at the laptop. *Later, owner's decision at the joint review.*
 
 ### Joint review (2026-12-06)
 
 Step 9 of the plan (V-G). The owner's answers, one item at a time:
 
-1. **Captures** (`out/captures/m8-v10-reference`, review sheets in `out/captures/m8-v10-review`): accepted.
+1. **Captures** (`out/captures/m8-v10-reference`, review sheets in `out/captures/m8-v10-review`): accepted, then replaced: item 7 found that frame 0 lacked the sky's maps, and the owner accepted the rebaselined `out/captures/m8-v10-reference-2` (sheets in `out/captures/m8-v10-review-2`) the same day.
 2. **Sharpening default:** 0.5 stays the default, and game developers set their own. Already open to them: `GameServices::SetGraphicsSettings` at runtime (a settings menu) and `--sharpening` for one run. Added: a project record, `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>` ([SceneWorkflow.md](SceneWorkflow.md#project-data-and-asset-identity)), the game's starting settings. The order is engine default, then the project's record, then the player's saved choice, with the command line over all three for one run. *Delegated:* a record of the project rather than a game call at start, which would overwrite the player's saved choice on every launch; all three settings in one record, so a game that starts at medium or with SMAA needs nothing else; fixed for a session like `fixed-step` (an edit logs a warning and applies at the next start); `stage-player` and `upgrade-project` carry it.
    - Checked (Release, Samples, an ignored probe on the staged project): with `graphics-defaults medium smaa 0.25` the session starts at medium, SMAA, 0.25; `--quality high` changes only the tier; a saved profile of low, none, 0.1 replaces the record; `--sharpening 0.8` then changes only the sharpening. `stage-player` writes the line into the packaged project, and an unknown tier or a sharpening of 1.5 stops the start with the expected message. All nine tests pass in Debug and Release.
 3. **Fatal errors in player builds** ([record](#v10--code-quality-batch-d-2026-12-05)): kept as built. The player gets the crash message that offers to open the report folder, with a dump and the log, as for a crash; development runs log the error and exit.
@@ -850,3 +850,4 @@ Step 9 of the plan (V-G). The owner's answers, one item at a time:
    - Checked: Release with synchronization validation, Overlook, Hall, Materials, Gallery, Puzzle and Collection with TAA, SMAA and none, 20 s each: no validation message. Each run logged one or two fixed-step drops, because a game was running on the laptop at the same time; the exit check's clean sweep had none. All nine tests pass in Debug and Release.
    - **The captures showed that fallback.** Every reference was frame 0, so the captures accepted in item 1 had no sky reflections or sky-coloured fill in any lit scene. Rebaselined in `out/captures/m8-v10-reference-2` (a second capture repeats every pixel); every lit scene differs from `m8-v10-reference`, Overlook in 99.8% of its pixels. Old and new side by side: `out/captures/m8-v10-review-2`, for the owner.
    - Not a defect: Materials views Metal-Rough Spheres from behind, because glTF's front (+Z) imports as the engine's forward (+Y) and the scene's camera looks forward; and its two lowest rows and labels are below the floor. Sample layout only; left as accepted.
+8. **The Nsight trace** (CQ2-RLOOK-03 steps 2-4): later (owner, 2026-12-06). Nothing waits on it: the depth pass is 2.3–2.5 ms of a 9.9–10.4 ms field frame against 16.6 ms, and a useful trace needs the laptop free of other GPU work. It stays open in TODO; Nsight Graphics is downloaded, and installing it needs the owner at the laptop.
