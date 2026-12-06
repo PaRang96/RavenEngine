@@ -118,6 +118,8 @@ namespace Raven
 			std::uint32_t OutlineTiles = 0;
 			// RAVEN_SHOW_* (Raven/Limits.hlsli): the look, the values as they are, or overdraw counts (T14).
 			std::uint32_t Show = RAVEN_SHOW_LOOK;
+			// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
+			float Sharpening = 0.0f;
 		};
 
 		struct SkyConstants

@@ -36,11 +36,23 @@ namespace Raven
 	};
 
 	// What a game's settings menu reads and sets (GameServices::SetGraphicsSettings): the quality tier and, apart
-	// from it, the anti-aliasing.
+	// from it, the anti-aliasing and its sharpening.
 	struct GraphicsSettings
 	{
 		GraphicsQuality Quality = GraphicsQuality::High;
 		AntiAliasing Smoothing = AntiAliasing::Temporal;
+		// How much the image is sharpened after temporal anti-aliasing, which softens it a little (V10): 0 for none,
+		// 1 the most. Applies only with AntiAliasing::Temporal.
+		float Sharpening = DefaultSharpening;
+
+		static constexpr float DefaultSharpening = 0.5f;
+
+		// True for values a renderer accepts: known enums and a sharpening from 0 to 1.
+		bool IsValid() const noexcept
+		{
+			return Quality <= GraphicsQuality::High && Smoothing <= AntiAliasing::None && Sharpening >= 0.0f &&
+				Sharpening <= 1.0f;
+		}
 
 		friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
 	};

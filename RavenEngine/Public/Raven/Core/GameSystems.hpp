@@ -109,11 +109,17 @@ namespace Raven
 		// until ClearScreenMask or the scene changes.
 		virtual void SetScreenMask(const ScreenMask& mask) = 0;
 		virtual void ClearScreenMask() noexcept = 0;
-		// Graphics settings for the game's settings menu (docs/VisualQualityDesign.md, T15, V10): the quality tier
-		// and the anti-aliasing. A change applies from the next frame, which rebuilds the renderer's frame graph
-		// (expect one slow frame), and is saved in the player's profile, which the engine reads at start-up;
-		// `--quality` and `--anti-aliasing` on the command line win over the saved settings for that run. Call it
-		// from Control or Update, when the player confirms a choice rather than while they browse.
+		// A camera cut (docs/VisualQualityDesign.md, V10): the next drawn frame does not follow the last one, such as a
+		// jump to another place or a cinematic's next shot, so temporal anti-aliasing starts again rather than
+		// blending the old view in for a frame or two. A new scene or another active camera is a cut on its own.
+		virtual void CutCamera() noexcept = 0;
+		// Graphics settings for the game's settings menu (docs/VisualQualityDesign.md, T15, V10): the quality tier,
+		// the anti-aliasing and its sharpening. A change applies from the next frame and is saved in the player's
+		// profile, which the engine reads at start-up; `--quality`, `--anti-aliasing` and `--sharpening` on the
+		// command line win over the saved settings for that run. A new tier or anti-aliasing rebuilds the renderer's
+		// frame graph (expect one slow frame), so call it when the player confirms a choice rather than while they
+		// browse; sharpening alone changes without a rebuild. Call it from Control or Update. A value outside its
+		// range throws std::invalid_argument.
 		virtual GraphicsSettings GetGraphicsSettings() const noexcept = 0;
 		virtual void SetGraphicsSettings(const GraphicsSettings& settings) = 0;
 

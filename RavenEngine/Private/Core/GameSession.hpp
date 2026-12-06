@@ -145,6 +145,7 @@ namespace Raven
 		void SetSimulationPaused(bool paused) noexcept override;
 		void SetScreenMask(const ScreenMask& mask) override;
 		void ClearScreenMask() noexcept override;
+		void CutCamera() noexcept override { m_CameraCut = true; }
 		GraphicsSettings GetGraphicsSettings() const noexcept override;
 		void SetGraphicsSettings(const GraphicsSettings& settings) override;
 		void RequestScene(AssetRef<SceneAsset> scene) noexcept override;
@@ -161,6 +162,7 @@ namespace Raven
 		// Graphics settings the command line names, which the saved ones do not replace (V10).
 		bool m_QualityFromCommandLine = false;
 		bool m_AntiAliasingFromCommandLine = false;
+		bool m_SharpeningFromCommandLine = false;
 		SceneProject m_Project;
 		AudioPlayer m_Audio;
 		std::unique_ptr<SceneSession> m_Session;
@@ -168,6 +170,10 @@ namespace Raven
 		std::vector<PickHit> m_Picks;
 		std::vector<PickHit> m_PendingPicks;
 		std::string m_CameraProblem;
+		// The next drawn view is a camera cut (V10): set by the game, a new scene or another camera entity, and
+		// cleared once a frame is drawn. The camera the last drawn frame used.
+		bool m_CameraCut = true;
+		ECS::Entity m_DrawnCamera;
 		// The last reported problem with the sun and sky, and with the camera's exposure and look: each part of
 		// the lighting falls back alone and logs once until its problem changes (CQ2-RLOOK-18).
 		std::string m_SunProblem;

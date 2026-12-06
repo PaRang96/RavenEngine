@@ -36,6 +36,7 @@ namespace
 		// Named on the command line, so the player's saved graphics settings do not replace them (V10).
 		bool QualityGiven = false;
 		bool AntiAliasingGiven = false;
+		bool SharpeningGiven = false;
 		double MaxFrameRate = 0.0;
 		std::optional<WindowPosition> Position;
 		std::optional<std::pair<std::uint32_t, std::uint32_t>> BorderlessSize;
@@ -100,6 +101,17 @@ namespace
 			else
 				throw std::invalid_argument("--anti-aliasing expects taa, smaa or none");
 			result.AntiAliasingGiven = true;
+		}
+		else if (option == "--sharpening")
+		{
+			// from_chars reads the decimal point the same in every locale.
+			const auto text = next("a sharpening from 0 to 1");
+			float value = -1.0f;
+			const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+			if (error != std::errc{} || end != text.data() + text.size() || !(value >= 0.0f && value <= 1.0f))
+				throw std::invalid_argument("--sharpening expects a number from 0 to 1");
+			result.Renderer.Graphics.Sharpening = value;
+			result.SharpeningGiven = true;
 		}
 		else if (option == "--quality")
 		{
@@ -204,7 +216,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] [--<game option>...]";
+		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -308,6 +320,7 @@ int main(int argc, char* argv[])
 		config.Renderer = presentation.Renderer;
 		config.QualityFromCommandLine = presentation.QualityGiven;
 		config.AntiAliasingFromCommandLine = presentation.AntiAliasingGiven;
+		config.SharpeningFromCommandLine = presentation.SharpeningGiven;
 		config.MaxFrameRate = presentation.MaxFrameRate;
 
 		WindowDesc description;

@@ -135,7 +135,7 @@ namespace Raven
 			std::span<const DebugLineVertex> debugLines = {}, const OverlayFrame& overlay = {});
 		// The steps of DrawFrameWithView (docs/CodingRules.md, rule 7).
 		float AdaptExposure(const SceneLook& look, float exposure, float delta);
-		VulkanTemporalView NextTemporalView(VkExtent2D extent);
+		VulkanTemporalView NextTemporalView(VkExtent2D extent, bool cut);
 		void ReportShaderReloads(std::chrono::steady_clock::time_point frameStart);
 
 		const std::uint64_t m_MeshContextId = AllocateMeshContextId();
@@ -824,8 +824,8 @@ namespace Raven
 
 	// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the pixel, and
 	// the camera as the previous frame drew it. Without temporal anti-aliasing there is no jitter and every frame
-	// starts without history.
-	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D extent)
+	// starts without history; a camera cut starts without it too (V10).
+	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D extent, bool cut)
 	{
 		VulkanTemporalView temporal;
 		temporal.Width = extent.width;
@@ -835,7 +835,8 @@ namespace Raven
 			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
 			temporal.JitterX = Halton(step, 2) - 0.5f;
 			temporal.JitterY = Halton(step, 3) - 0.5f;
-			temporal.Previous = m_PreviousViewProjection;
+			if (!cut)
+				temporal.Previous = m_PreviousViewProjection;
 		}
 		return temporal;
 	}
@@ -883,11 +884,12 @@ namespace Raven
 		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
 		// The cascades fit the depth range of the last frame whose reduction was read (T8).
 		const auto drawn = m_Renderer->GetDrawnDepthRange();
-		const auto temporal = NextTemporalView(extent);
+		const auto temporal = NextTemporalView(extent, cameraView->Cut);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
 			m_PhysicalDevice.DepthClamp, drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) :
 			std::nullopt, temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
+		m_DrawQueue.Sharpening = m_Config.Graphics.Smoothing == AntiAliasing::Temporal ? m_Config.Graphics.Sharpening : 0.0f;
 		m_DrawQueue.DebugLines = debugLines;
 		m_DrawQueue.Overlay = overlay.Quads;
 		// Resolved by the public DrawFrame, which may read texture handles.
@@ -1159,6 +1161,15 @@ namespace Raven
 		auto& impl = *m_Impl;
 		if (settings == impl.m_Config.Graphics)
 			return;
+		if (!settings.IsValid())
+			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, or a sharpening outside 0 to 1");
+		// Sharpening is a value of the output pass: it changes from the next frame without a rebuild.
+		if (settings.Quality == impl.m_Config.Graphics.Quality && settings.Smoothing == impl.m_Config.Graphics.Smoothing)
+		{
+			impl.m_Config.Graphics.Sharpening = settings.Sharpening;
+			Log(LogLevel::Info, std::format("Sharpening {:.2f}", settings.Sharpening));
+			return;
+		}
 		const auto tier = GetQualityTier(settings.Quality);
 		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
 			throw std::invalid_argument("Unknown graphics quality");
@@ -1169,8 +1180,8 @@ namespace Raven
 		// A new anti-aliasing mode starts without jitter steps or history.
 		impl.m_TemporalFrame = 0;
 		impl.m_PreviousViewProjection.reset();
-		Log(LogLevel::Info, "Graphics quality " + std::string(GetQualityName(settings.Quality)) + ", anti-aliasing " +
-			std::string(GetAntiAliasingName(settings.Smoothing)));
+		Log(LogLevel::Info, std::format("Graphics quality {}, anti-aliasing {}, sharpening {:.2f}",
+			GetQualityName(settings.Quality), GetAntiAliasingName(settings.Smoothing), settings.Sharpening));
 	}
 
 	GraphicsSettings VulkanContext::GetGraphicsSettings() const noexcept

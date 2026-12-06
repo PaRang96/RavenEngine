@@ -14,8 +14,9 @@ namespace Raven
 	{
 		GraphicsQuality Quality = GraphicsQuality::High;
 		AntiAliasing Smoothing = AntiAliasing::Temporal;
+		float Sharpening = GraphicsSettings::DefaultSharpening;
 
-		RAVEN_COMPONENT(Raven::GraphicsSettingsRecord, Quality, Smoothing);
+		RAVEN_COMPONENT(Raven::GraphicsSettingsRecord, Quality, Smoothing, Sharpening);
 	};
 
 	inline constexpr std::string_view GraphicsSettingsFile = "Graphics";

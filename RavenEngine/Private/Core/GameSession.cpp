@@ -85,6 +85,7 @@ namespace Raven
 		  m_Options(config.GameOptions),
 		  m_QualityFromCommandLine(config.QualityFromCommandLine),
 		  m_AntiAliasingFromCommandLine(config.AntiAliasingFromCommandLine),
+		  m_SharpeningFromCommandLine(config.SharpeningFromCommandLine),
 		  m_Project(renderer, ResolveContentRoot(config.ContentRoot), config.WatchContent, config.WatchContent,
 			  config.WatchContent),
 		  m_Session(std::make_unique<SceneSession>(m_Project,
@@ -200,6 +201,7 @@ namespace Raven
 		m_PendingPicks.clear();
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
+		m_CameraCut = true;
 		ClearScreenMask();
 		return true;
 	}
@@ -350,8 +352,10 @@ namespace Raven
 			settings.Quality = saved.Quality;
 		if (!m_AntiAliasingFromCommandLine)
 			settings.Smoothing = saved.Smoothing;
+		if (!m_SharpeningFromCommandLine)
+			settings.Sharpening = saved.Sharpening;
 		// A value from a newer engine or a hand edit keeps the current setting.
-		if (settings.Quality > GraphicsQuality::High || settings.Smoothing > AntiAliasing::None)
+		if (!settings.IsValid())
 		{
 			Log(LogLevel::Warning, "The saved graphics settings are not known values; keeping the current ones");
 			return;
@@ -366,14 +370,15 @@ namespace Raven
 
 	void GameSession::SetGraphicsSettings(const GraphicsSettings& settings)
 	{
-		if (settings.Quality > GraphicsQuality::High || settings.Smoothing > AntiAliasing::None)
-			throw std::invalid_argument("Unknown graphics quality or anti-aliasing");
+		if (!settings.IsValid())
+			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, or a sharpening outside 0 to 1");
 		m_Renderer.SetGraphicsSettings(settings);
 		if (!m_UserData)
 			return;
 		GraphicsSettingsRecord record;
 		record.Quality = settings.Quality;
 		record.Smoothing = settings.Smoothing;
+		record.Sharpening = settings.Sharpening;
 		m_UserData->Set(GraphicsSettingsFile, record);
 		m_UserData->Save(GraphicsSettingsFile);
 	}
@@ -918,7 +923,8 @@ namespace Raven
 			}
 			try
 			{
-				const auto view = scene.GetCameraView(camera, static_cast<float>(width) / static_cast<float>(height));
+				auto view = scene.GetCameraView(camera, static_cast<float>(width) / static_cast<float>(height));
+				view.Cut = m_CameraCut || camera != m_DrawnCamera;
 				m_CameraProblem.clear();
 				return view;
 			}
@@ -934,6 +940,8 @@ namespace Raven
 		ReportPresentedReloads(rendered.has_value());
 		if (!rendered)
 			return false;
+		m_CameraCut = false;
+		m_DrawnCamera = camera;
 		QueuePicks(scene, camera, input, rendered->Camera, rendered->Width, rendered->Height);
 		return true;
 	}

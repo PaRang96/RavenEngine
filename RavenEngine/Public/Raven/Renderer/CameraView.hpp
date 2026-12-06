@@ -16,6 +16,9 @@ namespace Raven
 	{
 		Mat4 View;
 		Mat4 Projection;
+		// A camera cut (docs/VisualQualityDesign.md, V10): this view does not follow the last one, so temporal
+		// anti-aliasing starts again instead of blending in what the last view saw.
+		bool Cut = false;
 	};
 
 	struct Ray

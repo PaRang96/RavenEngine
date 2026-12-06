@@ -179,7 +179,8 @@ namespace Raven
 			result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, EncodeSrgb), offsetof(Constants, Curve),
 				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
 				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, BloomLevels),
-				offsetof(Constants, Outline), offsetof(Constants, OutlineTiles), offsetof(Constants, Show) };
+				offsetof(Constants, Outline), offsetof(Constants, OutlineTiles), offsetof(Constants, Show),
+				offsetof(Constants, Sharpening) };
 			return result;
 		}
 

@@ -1,5 +1,5 @@
 // The output pass (docs/VisualQualityDesign.md, T4, V5): turns the scene's exposed linear HDR image into
-// display colors. In order: bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
+// display colors. In order: sharpening after temporal anti-aliasing (V10), bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
 // curve (AgX, Khronos PBR Neutral or ACES), an optional grading table on the encoded colors, outlines (V8), and sRGB
 // encoding. The debug views of values and overdraw (T14) replace the look with their own scale.
 #include "Raven/Bindless.hlsli"
@@ -29,6 +29,8 @@ struct ToneMapConstants
 	uint OutlineTiles;
 	// RAVEN_SHOW_* (Raven/Limits.hlsli): the look, the values as they are, or overdraw counts.
 	uint Show;
+	// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
+	float Sharpening;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
 
@@ -126,6 +128,46 @@ float3 OverdrawColor(float layers)
 	return RavenDecodeSrgb(scale[min(uint(round(max(layers, 0.0))), 8u)]);
 }
 
+// HDR colors squeezed below 1 by their luminance, and back: sharpening works on these, so a bright highlight does not
+// ring into its neighbours.
+float3 Compress(float3 color)
+{
+	return color / (1.0 + dot(color, RavenLuminanceWeights));
+}
+
+float3 Expand(float3 color)
+{
+	return color / max(1.0 - dot(color, RavenLuminanceWeights), 0.01);
+}
+
+// Contrast-adaptive sharpening (V10), after AMD's CAS (Lottes): the four nearest pixels are subtracted with a weight
+// that falls where the neighbourhood already spans much of the range, so strong edges do not get halos while soft
+// detail, which temporal anti-aliasing blurs a little, gains contrast.
+float3 Sharpen(int2 pixel, float3 center)
+{
+	uint width;
+	uint height;
+	RavenTextures[Constants.Input].GetDimensions(width, height);
+	const int2 last = int2(width, height) - 1;
+	const float3 e = Compress(center);
+	const float3 b = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(0, -1), 0, last), 0)).rgb, 0.0));
+	const float3 d = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(-1, 0), 0, last), 0)).rgb, 0.0));
+	const float3 f = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(1, 0), 0, last), 0)).rgb, 0.0));
+	const float3 h = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(0, 1), 0, last), 0)).rgb, 0.0));
+	// The neighbourhood's luminance range decides the weight: none at black, white or a full-range edge.
+	const float lb = dot(b, RavenLuminanceWeights);
+	const float ld = dot(d, RavenLuminanceWeights);
+	const float le = dot(e, RavenLuminanceWeights);
+	const float lf = dot(f, RavenLuminanceWeights);
+	const float lh = dot(h, RavenLuminanceWeights);
+	const float low = min(le, min(min(lb, ld), min(lf, lh)));
+	const float high = max(le, max(max(lb, ld), max(lf, lh)));
+	const float amount = sqrt(saturate(min(low, 1.0 - high) / max(high, 1.0e-4)));
+	// At most -1/5 per neighbour, CAS's strongest.
+	const float weight = -0.2 * Constants.Sharpening * amount;
+	return Expand(max((e + weight * (b + d + f + h)) / (1.0 + 4.0 * weight), 0.0));
+}
+
 // The camera's look (V5) over an exposed linear color, with bloom's glow (V8): linear display colors from 0 to 1.
 float3 Look(float3 color, float2 position)
 {
@@ -169,6 +211,8 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 	// Values from 0 to 1 as they are, 0.5 the display's middle grey.
 	else if (Constants.Show == RAVEN_SHOW_VALUES)
 		color = RavenDecodeSrgb(saturate(input));
+	else if (Constants.Sharpening > 0.0)
+		color = Look(Sharpen(int2(position.xy), max(input, 0.0)), position.xy);
 	else
 		color = Look(max(input, 0.0), position.xy);
 	// Outlines are display colors: drawn over the finished image, untouched by the look.

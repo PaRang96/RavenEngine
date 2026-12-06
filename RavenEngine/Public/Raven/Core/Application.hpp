@@ -45,10 +45,11 @@ namespace Raven
 		// Optional buffered timing capture, written after the run.
 		std::filesystem::path FrameTracePath;
 		RendererConfig Renderer;
-		// The graphics settings named on the command line (`--quality`, `--anti-aliasing`): for this run they win over
-		// the player's saved ones (docs/VisualQualityDesign.md, V10).
+		// The graphics settings named on the command line (`--quality`, `--anti-aliasing`, `--sharpening`): for this run
+		// they win over the player's saved ones (docs/VisualQualityDesign.md, V10).
 		bool QualityFromCommandLine = false;
 		bool AntiAliasingFromCommandLine = false;
+		bool SharpeningFromCommandLine = false;
 		// Frame-rate cap for drawable frames; 0 means none, because FIFO presentation already
 		// paces to the display. Mailbox and Immediate run uncapped unless this is set.
 		double MaxFrameRate = 0.0;

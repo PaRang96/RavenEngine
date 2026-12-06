@@ -386,6 +386,8 @@ def parse_arguments():
                        help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
     scale.add_argument("--quality", choices=("low", "medium", "high"), default="high",
                        help="The engine's --quality tier (docs/VisualQualityDesign.md, T15)")
+    scale.add_argument("--sharpening", default="0.5",
+                       help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
     scale.add_argument("--lights", type=int, default=0,
                        help="Stress scenes: point lights over the near part of the grid (docs/VisualQualityDesign.md, V6)")
     scale.add_argument("--shadowed", type=int, default=0,
@@ -404,6 +406,8 @@ def parse_arguments():
                           help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
     showcase.add_argument("--quality", choices=("low", "medium", "high"), default="high",
                           help="The engine's --quality tier (docs/VisualQualityDesign.md, T15)")
+    showcase.add_argument("--sharpening", default="0.5",
+                          help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
     sprites = modes.add_parser("sprites", help="The 10k-sprite budget scene against its control (M6B B1)")
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
@@ -437,7 +441,8 @@ def run_showcase(args, report):
         for name in (args.scene or list(SHOWCASE)):
             for case, options, place in cases(display, ["auto-fifo"], trial, SMOKE["USER"]):
                 row = showcase_profile(runtime(source) / "RavenEngine.exe", report / f"{name}-{case}", name,
-                                       args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality])
+                                       args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
+                                                  "--sharpening", args.sharpening])
                 log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
                 check(f"Swapchain created: {display.width} x {display.height}," in log,
                       "The renderer did not use the selected display resolution")
@@ -468,7 +473,7 @@ def run_scale(args, report):
         for name, options, place in cases(display, selected, trial, SMOKE["USER"]):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
-            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality]
+            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening]
             row = profile(runtime(source) / "RavenEngine.exe", report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")

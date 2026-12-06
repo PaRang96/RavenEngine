@@ -36,6 +36,8 @@ namespace Raven
 		float SunIlluminance = 0.0f;
 		// The camera's look (docs/VisualQualityDesign.md, V5).
 		SceneLook Look;
+		// The player's sharpening after temporal anti-aliasing, 0 to 1; 0 without it (V10).
+		float Sharpening = 0.0f;
 		// The scene's local lights, borrowed for the frame (V6).
 		std::span<const LocalLight> LocalLights;
 		// The scene's decals, borrowed for the frame (V8).

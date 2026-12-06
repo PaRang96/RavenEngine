@@ -729,7 +729,10 @@ namespace Raven
 		}
 		const auto view = m_Recording.View;
 		constants.Show = view == RenderView::Overdraw ? RAVEN_SHOW_OVERDRAW : ShowsValues(view) ? RAVEN_SHOW_VALUES : RAVEN_SHOW_LOOK;
-		// Outlines are a look over the picture; the views of values and counts show the values alone (T14).
+		// Outlines and sharpening are a look over the picture; the views of values and counts show the values alone
+		// (T14). The queue's sharpening is 0 without temporal anti-aliasing.
+		if (constants.Show == RAVEN_SHOW_LOOK)
+			constants.Sharpening = m_Recording.Queue->Sharpening;
 		if (UsesOutlines() && constants.Show == RAVEN_SHOW_LOOK)
 		{
 			constants.Outline = m_Graph->GetBindlessElement(m_OutlineEdges, context.Slot);
