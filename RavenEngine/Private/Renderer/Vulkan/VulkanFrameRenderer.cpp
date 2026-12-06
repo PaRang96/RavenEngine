@@ -139,10 +139,11 @@ namespace Raven
 		const LitShaders& shaders) const
 	{
 		using Mode = VulkanColorPipeline::Mode;
-		const auto lit = [&](std::span<const std::uint32_t> fragment, Mode mode, bool cutout = false)
+		const auto lit = [&](std::span<const std::uint32_t> fragment, Mode mode, bool cutout = false, bool overdraw = false)
 		{
 			auto desc = Describe(mode, shaders.Vertex, fragment, LitVertexInputs());
 			desc.Cutout = cutout;
+			desc.Overdraw = overdraw;
 			return std::make_shared<const VulkanColorPipeline>(m_Device, desc);
 		};
 		const auto shadow = [&](std::span<const std::uint32_t> fragment)
@@ -162,6 +163,8 @@ namespace Raven
 		// The depth prepass runs the lit vertex program itself, so the shaded pass meets exactly the depth it wrote.
 		pipelines->Depth = lit({}, Mode::Depth);
 		pipelines->Outline = lit(shaders.Outline, Mode::Outline);
+		pipelines->Overdraw = lit(shaders.Shaded, Mode::Prepassed, false, true);
+		pipelines->OverdrawCutout = lit(shaders.Shaded, Mode::Fill, true, true);
 		return pipelines;
 	}
 
@@ -195,10 +198,11 @@ namespace Raven
 
 	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateSprite(
 		std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode,
-		bool cutout) const
+		bool cutout, bool overdraw) const
 	{
 		auto desc = Describe(mode, vertex, fragment, SpriteVertexInputs());
 		desc.Cutout = cutout;
+		desc.Overdraw = overdraw;
 		return std::make_shared<const VulkanColorPipeline>(m_Device, desc);
 	}
 
@@ -235,6 +239,9 @@ namespace Raven
 		candidate->Opaque = factory.CreateSprite(vertex, fragment, Mode::Fill, false);
 		candidate->Cutout = factory.CreateSprite(vertex, fragment, Mode::Fill, true);
 		candidate->Blend = factory.CreateSprite(vertex, fragment, Mode::Blend, false);
+		candidate->OverdrawOpaque = factory.CreateSprite(vertex, fragment, Mode::Fill, false, true);
+		candidate->OverdrawCutout = factory.CreateSprite(vertex, fragment, Mode::Fill, true, true);
+		candidate->OverdrawBlend = factory.CreateSprite(vertex, fragment, Mode::Blend, false, true);
 		// Submitted frames may still draw with the previous pipelines (R3).
 		m_Timeline.Retire(std::move(m_Pipelines.Sprites));
 		m_Pipelines.Sprites = std::move(candidate);
@@ -720,7 +727,10 @@ namespace Raven
 			constants.BloomStrength = look.BloomStrength;
 			constants.BloomLevels = static_cast<std::uint32_t>(m_BloomLevels.size());
 		}
-		if (UsesOutlines())
+		const auto view = m_Recording.View;
+		constants.Show = view == RenderView::Overdraw ? RAVEN_SHOW_OVERDRAW : ShowsValues(view) ? RAVEN_SHOW_VALUES : RAVEN_SHOW_LOOK;
+		// Outlines are a look over the picture; the views of values and counts show the values alone (T14).
+		if (UsesOutlines() && constants.Show == RAVEN_SHOW_LOOK)
 		{
 			constants.Outline = m_Graph->GetBindlessElement(m_OutlineEdges, context.Slot);
 			constants.OutlineTiles = m_Graph->GetBindlessElement(m_OutlineTiles, context.Slot);
@@ -783,9 +793,7 @@ namespace Raven
 		// the listed local lights and their fitted cluster slices.
 		auto frameData = queue.Frame;
 		frameData.Shadow.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_ShadowAtlas, m_FrameIndex));
-		frameData.Debug.X = std::bit_cast<float>(static_cast<std::uint32_t>(view == RenderView::ShadowCascades ?
-			VulkanFrameDebugView::ShadowCascades : view == RenderView::AmbientOcclusion ? VulkanFrameDebugView::AmbientOcclusion :
-			VulkanFrameDebugView::None));
+		frameData.Debug.X = std::bit_cast<float>(static_cast<std::uint32_t>(GetDebugView(view)));
 		// The sky's maps for this slot; until they exist, or while a photograph loads, the sky lights evenly.
 		const auto maps = queue.Environment ? m_Environment.GetMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
@@ -1035,8 +1043,10 @@ namespace Raven
 			{
 				if (key.Kind != DrawKindMesh)
 					return nullptr;
+				// The overdraw view counts on the engine's vertex program, as the other debug views draw (T14).
 				if (UsesMaterialShader(key))
-					return MaterialEntry(m_MaterialDepths, key, lit.Depth.get());
+					return recording.View == RenderView::Overdraw ? lit.Depth.get() :
+						MaterialEntry(m_MaterialDepths, key, lit.Depth.get());
 				return key.Blend == DrawBlendCutout ? nullptr : lit.Depth.get();
 			}, recording.Bindless, recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices());
 	}
@@ -1104,12 +1114,14 @@ namespace Raven
 		const auto& recording = m_Recording;
 		const auto& meshes = *recording.Meshes;
 		const auto frameSet = recording.Slot->FrameSet;
-		// The cascade and ambient occlusion views shade like the shaded view; the frame uniform asks for the difference.
-		const auto view = recording.View == RenderView::ShadowCascades || recording.View == RenderView::AmbientOcclusion ?
-			RenderView::Shaded : recording.View;
+		// The cascade, ambient occlusion, roughness and metallic views shade like the shaded view; the frame uniform asks
+		// for the difference.
+		const auto view = GetDebugView(recording.View) != VulkanFrameDebugView::None ? RenderView::Shaded : recording.View;
 		// Every lit mesh lives in the two pools (R6) and is drawn by the culled indirect commands.
 		const auto& lit = *m_Pipelines.Lit;
-		const auto& filled = view == RenderView::Unlit ? *lit.Unlit : view == RenderView::Normals ? *lit.Normals : *lit.Shaded;
+		const bool overdraw = view == RenderView::Overdraw;
+		const auto& filled = view == RenderView::Unlit ? *lit.Unlit : view == RenderView::Normals ? *lit.Normals :
+			overdraw ? *lit.Overdraw : *lit.Shaded;
 		// Shaded ranges draw with their material's pipeline (B0 contract 7); debug views draw every range
 		// with their own engine pipeline.
 		const bool materials = view == RenderView::Shaded || view == RenderView::Wireframe;
@@ -1119,9 +1131,12 @@ namespace Raven
 				return nullptr;
 			if (materials && UsesMaterialShader(key))
 				return MaterialEntry(m_MaterialPipelines, key, nullptr);
-			// Material shaders draw cut-out materials opaque; the engine's shaded program discards.
+			// Material shaders draw cut-out materials opaque; the engine's shaded program discards. The overdraw view
+			// counts each range as the shaded view draws it: prepassed, or cut-out against the prepass's depth (T14).
 			if (key.Blend == DrawBlendCutout && materials)
 				return lit.ShadedCutout.get();
+			if (key.Blend == DrawBlendCutout && overdraw && !UsesMaterialShader(key))
+				return lit.OverdrawCutout.get();
 			return &filled;
 		}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices());
 		// The wireframe view draws the same commands again as lines over the shaded image (H3).
@@ -1137,15 +1152,19 @@ namespace Raven
 		{
 			if (key.Kind != DrawKindSprite)
 				return nullptr;
+			if (overdraw)
+				return key.Blend == DrawBlendCutout ? sprites.OverdrawCutout.get() : sprites.OverdrawOpaque.get();
 			return key.Blend == DrawBlendCutout ? sprites.Cutout.get() : sprites.Opaque.get();
 		}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices());
-		// The sky where nothing opaque is, before the blended sprites that may lie in front of it (V4).
-		RecordSky(context);
-		m_Scene.RecordBlended(commands, context.Slot, *sprites.Blend, recording.Bindless, frameSet,
-			meshes.GetVertices(), meshes.GetIndices());
+		// The sky where nothing opaque is, before the blended sprites that may lie in front of it (V4). The overdraw
+		// view counts surfaces only, with no developer lines, and the views of values show surfaces' values: no sky.
+		if (!overdraw && !ShowsValues(recording.View))
+			RecordSky(context);
+		m_Scene.RecordBlended(commands, context.Slot, overdraw ? *sprites.OverdrawBlend : *sprites.Blend, recording.Bindless,
+			frameSet, meshes.GetVertices(), meshes.GetIndices());
 		// Developer lines last, tested against the depth of the scene (FD-32 collider view).
 		const auto& queue = *recording.Queue;
-		if (!queue.DebugLines.empty())
+		if (!queue.DebugLines.empty() && !overdraw)
 			m_Pipelines.DebugLines->Record(commands, frameSet, recording.Slot->Ring.Get(), recording.Offsets->DebugLines,
 				static_cast<std::uint32_t>(queue.DebugLines.size()));
 	}

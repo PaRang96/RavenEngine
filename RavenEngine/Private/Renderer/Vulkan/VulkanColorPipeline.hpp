@@ -44,6 +44,9 @@ namespace Raven
 			std::span<const ShaderStageVariable> VertexInputs;
 			// Turns on the fragment program's cut-out discard (specialization constant 0).
 			bool Cutout = false;
+			// The overdraw view (docs/VisualQualityDesign.md, V10, T14): the mode's depth test and depth writes, but the
+			// fragment program counts (specialization constant 1) and the color adds up, without motion.
+			bool Overdraw = false;
 			// Shadow mode only, where the device has depth clamping.
 			bool DepthClamp = false;
 		};

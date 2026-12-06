@@ -15,6 +15,7 @@
 #include "UI/UiContext.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <random>
@@ -31,6 +32,13 @@ namespace Raven
 	class VulkanContext;
 	struct InputState;
 	struct FrameTime;
+
+	// 64 bits from the OS, for the seeds that differ per session.
+	inline std::uint64_t SeedFromOs()
+	{
+		std::random_device device;
+		return (std::uint64_t{ device() } << 32) ^ device();
+	}
 
 	// Developer actions pressed this frame, from the engine's developer input context
 	// (docs/GameServicesDesign.md, FD-29). Default bindings: F3, F4, F7, Shift+F7, F8 and Shift+F8.
@@ -84,6 +92,11 @@ namespace Raven
 		// After a failed Gameplay stage: drops what the failed systems recorded, so the buffer is
 		// empty between frames (FD-14) and nothing reaches the next frame or a module activation.
 		void DropCommands() noexcept;
+		// The Extract stage: syncs the render world from the scene after the world pass (G1). Only new material keys
+		// and reloaded material files resolve leases (B0 contract 6), and only new objects and changed mesh components
+		// their mesh. A bad game-written texture samples white (bindless element 0), a bad material file falls back to
+		// the inline values, and a bad mesh draws nothing (FD-06).
+		void Extract(RenderWorld& world, JobSystem* workers);
 		// True when the frame was presented. Left-button presses in `input` (the game's view, after
 		// input contexts) are picked against the presented frame.
 		bool Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
@@ -91,7 +104,6 @@ namespace Raven
 		double GetTracePhase() const noexcept { return m_TracePhase; }
 		// The project's fixed-step rate when the session started.
 		double GetFixedStepRate() const noexcept;
-		std::uint64_t GetSimulationSeed() const noexcept { return m_SimulationSeed; }
 		// The developer quick-save (docs/GameServicesDesign.md, FD-33): a snapshot of the live world,
 		// its random numbers, ID sequence and fixed tick, kept in memory. Between frames only.
 		void QuickSave(std::uint64_t tick);
@@ -207,7 +219,7 @@ namespace Raven
 		std::uint64_t m_SimulationSeed = 0;
 		SimulationRandom m_Random;
 		// Control and Update draw from this one, so cosmetic randomness never shifts the simulation.
-		SimulationRandom m_PresentationRandom{ (std::uint64_t{ std::random_device{}() } << 32) ^ std::random_device{}() };
+		SimulationRandom m_PresentationRandom{ SeedFromOs() };
 		// The phase whose systems are running, while one runs.
 		bool m_InFixedStep = false;
 		void StartSimulation() noexcept;

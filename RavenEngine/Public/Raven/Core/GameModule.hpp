@@ -56,7 +56,6 @@ namespace Raven
 		RAVEN_API std::vector<RegisteredInputContext> GetInputContexts() const;
 		RAVEN_API std::vector<RegisteredAction> GetInputActions() const;
 		RAVEN_API bool IsBuilding() const noexcept;
-		RAVEN_API std::string GetLastError() const;
 
 	private:
 		struct Impl;

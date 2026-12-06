@@ -404,9 +404,15 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	color = RavenMaskSurface(input, RavenFogSurface(input, color));
 	if (asuint(RavenFrameData.Debug.x) == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
-	// The ambient occlusion view shows the occlusion itself, unexposed (T14).
-	if (asuint(RavenFrameData.Debug.x) == 2u)
+	// The ambient occlusion, roughness and metallic views show the value itself, unexposed; the output pass shows it as
+	// it is (T14). Roughness is the material's, before the shading's lower limit.
+	const uint debugView = asuint(RavenFrameData.Debug.x);
+	if (debugView == 2u)
 		color = ambient;
+	else if (debugView == 3u)
+		color = saturate(surface.Roughness);
+	else if (debugView == 4u)
+		color = saturate(surface.Metallic);
 	return color;
 }
 

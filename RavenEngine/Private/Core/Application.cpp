@@ -1,5 +1,7 @@
 #include "Raven/Core/Application.hpp"
 #include "Core/DataError.hpp"
+#include "Core/DeterminismCheck.hpp"
+#include "Core/DeveloperOverlay.hpp"
 #include "Core/ReloadService.hpp"
 #include "Core/FrameClock.hpp"
 #include "Core/FrameTrace.hpp"
@@ -50,30 +52,6 @@ namespace Raven
 {
 	namespace
 	{
-		thread_local FrameMetrics* CurrentMetrics = nullptr;
-
-		class ActiveFrameMetrics
-		{
-		public:
-			ActiveFrameMetrics(bool capture, TraceClock::time_point start)
-			{
-				if (capture)
-				{
-					Metrics.emplace().Start = TraceNanoseconds(start.time_since_epoch());
-					CurrentMetrics = &*Metrics;
-				}
-			}
-			~ActiveFrameMetrics() { CurrentMetrics = nullptr; }
-			std::optional<FrameMetrics> Metrics;
-		};
-
-		struct FrameSample
-		{
-			FrameMetrics Metrics;
-			std::int64_t Work;
-			bool Drawable;
-		};
-
 		// The recoverable boundary around each host update stage (docs/DataModelDesign.md, FD-06).
 		// A data or I/O failure is logged and the frame continues with the stage's last good
 		// state. Exhaustion, a broken invariant (std::logic_error) and non-standard exceptions
@@ -147,225 +125,6 @@ namespace Raven
 			};
 			State m_States[Count];
 		};
-	}
-
-	FrameMetrics* GetFrameMetrics() noexcept { return CurrentMetrics; }
-
-	namespace
-	{
-		// The UI preview mode (docs/UIDesign.md, layer 1): one registered entry alone, without playing,
-		// with the switches that expose layout problems early.
-		struct UiPreview
-		{
-			static constexpr float Scales[] = { 1.0f, 1.5f, 2.0f, 0.75f };
-			// -1 while the game plays.
-			int Entry = -1;
-			std::size_t Scale = 0;
-			bool RightToLeft = false;
-			bool Pseudo = false;
-		};
-
-		// On-screen diagnostics: warnings and errors of the last ten seconds, such as failed reloads,
-		// and the preview's state, drawn by the developer UI context over the game's.
-		// The determinism check (docs/GameServicesDesign.md, FD-48): a scripted key lane drives the real
-		// frame loop one fixed tick per frame; the scene is hashed after every tick, restarted with the
-		// same seed, played again and compared.
-		class DeterminismCheck
-		{
-		public:
-			explicit DeterminismCheck(std::uint32_t ticks) : m_Ticks(ticks) {}
-
-			bool IsActive() const noexcept { return m_Ticks != 0; }
-			bool IsFinished() const noexcept { return m_Pass == Pass::Done; }
-
-			// The scripted input of the next frame: steering, jumps and camera turns as key holds. It follows
-			// the ticks played in this run, not frames, so loading frames never shift it; nothing is held
-			// before a run's first tick.
-			const InputState& NextInput()
-			{
-				const auto frame = m_TicksThisRun;
-				const auto held = [frame](Key key) -> bool
-				{
-					if (frame == 0)
-						return false;
-					switch (key)
-					{
-					case Key::W: return frame % 240 < 150;
-					case Key::A: return frame % 180 >= 60 && frame % 180 < 100;
-					case Key::D: return frame % 300 >= 200 && frame % 300 < 260;
-					case Key::Space: return frame % 90 < 4;
-					case Key::Q: return frame % 400 >= 320 && frame % 400 < 350;
-					default: return false;
-					}
-				};
-				m_Input.Events.clear();
-				for (const Key key : { Key::W, Key::A, Key::D, Key::Space, Key::Q })
-				{
-					auto& state = m_Input.Keys[static_cast<std::size_t>(key)];
-					const bool down = held(key);
-					state.Pressed = down && !state.Down;
-					state.Released = !down && state.Down;
-					state.Down = down;
-					if (state.Pressed || state.Released)
-						m_Input.Events.push_back({ InputCode::FromKey(key),
-							state.Pressed ? InputTransition::Pressed : InputTransition::Released });
-				}
-				return m_Input;
-			}
-
-			// After the frame's Update, before its commands apply: in the first run only, one cosmetic
-			// spawn, as game code makes in Update. Its ID comes from the presentation sequence, so the
-			// second run's simulation IDs still match, and the hash leaves it out (AA2-GP-03 step 5).
-			void FramePhase(SceneCommands& commands)
-			{
-				if (m_Pass != Pass::Record || m_TicksThisRun != 30 || m_Spawned)
-					return;
-				m_Spawned = true;
-				const auto debris = commands.Create("determinism-debris");
-				commands.Add(debris, ECS::TransformComponent{});
-			}
-
-			// After each fixed step: records or compares the scene's hash.
-			void AfterStep(const Scene& scene, const ECS::Registry& registry)
-			{
-				if (m_Pass == Pass::Done)
-					return;
-				++m_TicksThisRun;
-				const auto bytes = WithoutPresentation(CaptureScene(scene), scene, registry).Encode();
-				std::uint64_t hash = 14695981039346656037ull;
-				for (const auto value : bytes)
-					hash = (hash ^ static_cast<std::uint8_t>(value)) * 1099511628211ull;
-				if (m_Pass == Pass::Record)
-				{
-					m_Hashes.push_back(hash);
-					m_Snapshots.push_back(bytes);
-					if (m_Hashes.size() == m_Ticks)
-					{
-						m_Pass = Pass::Compare;
-						m_Restart = true;
-						Log(LogLevel::Info, std::format("Determinism check: recorded {} ticks (tick 2 hash {:016x}, last {:016x}); "
-							"restarting the scene", m_Ticks, m_Hashes[std::min<std::size_t>(2, m_Hashes.size() - 1)], hash));
-					}
-					return;
-				}
-				if (hash != m_Hashes[m_Compared] && !m_Diverged)
-				{
-					// Both snapshots, for `RavenSceneTool dump`, beside the executable.
-					m_Diverged = m_Compared;
-					const auto directory = Paths::GetExecutableDirectory();
-					Files::WriteAtomic(directory / "DeterminismFirstRun.ravenscene", m_Snapshots[m_Compared]);
-					Files::WriteAtomic(directory / "DeterminismSecondRun.ravenscene", bytes);
-				}
-				if (++m_Compared == m_Ticks)
-					m_Pass = Pass::Done;
-			}
-
-			// True once, when the second run should start from the scene file again.
-			bool TakeRestart() noexcept { return std::exchange(m_Restart, false); }
-			void OnRestart() noexcept { m_TicksThisRun = 0; }
-
-			// After the loop: throws unless both runs matched at every tick.
-			void Report() const
-			{
-				if (m_Pass != Pass::Done)
-					throw std::runtime_error(std::format("Determinism check did not finish: the window closed after {} of {} ticks",
-						m_Hashes.size() + m_Compared, std::size_t{ m_Ticks } * 2));
-				if (m_Diverged)
-					throw std::runtime_error(std::format("Determinism check failed: the runs first differ after tick {} of {}; "
-						"both scenes are saved as DeterminismFirstRun/SecondRun.ravenscene beside the executable", *m_Diverged, m_Ticks));
-				Log(LogLevel::Info, std::format("Determinism check passed: {} ticks matched, final hash {:016x}", m_Ticks,
-					m_Hashes.back()));
-			}
-
-		private:
-			// The simulation alone: entities created in Control or Update are presentation.
-			static SceneFile WithoutPresentation(SceneFile file, const Scene& scene, const ECS::Registry& registry)
-			{
-				std::set<std::uint64_t> skipped;
-				for (const auto& entity : file.Entities)
-					if (const auto found = scene.Resolve(ECS::EntityRef{ entity.Id });
-						!found.IsNull() && registry.Has<ECS::PresentationComponent>(found))
-						skipped.insert(entity.Id);
-				if (skipped.empty())
-					return file;
-				std::erase_if(file.Entities, [&](const SceneFile::Entity& entity) { return skipped.contains(entity.Id); });
-				for (auto& component : file.Components)
-				{
-					std::vector<std::size_t> kept;
-					for (std::size_t row = 0; row < component.Entities.size(); ++row)
-						if (!skipped.contains(component.Entities[row]))
-							kept.push_back(row);
-					if (kept.size() == component.Entities.size())
-						continue;
-					std::vector<std::byte> values;
-					for (std::size_t field = 0; field < component.Fields.size(); ++field)
-					{
-						const auto size = component.Fields[field].Size;
-						const auto* start = component.Values.data() + component.FieldOffset(field);
-						for (const auto row : kept)
-							values.insert(values.end(), start + row * size, start + (row + 1) * size);
-					}
-					std::vector<std::uint64_t> entities;
-					for (const auto row : kept)
-						entities.push_back(component.Entities[row]);
-					component.Entities = std::move(entities);
-					component.Values = std::move(values);
-				}
-				std::erase_if(file.Components, [](const SceneFile::Component& component) { return component.Entities.empty(); });
-				return file;
-			}
-
-			enum class Pass : std::uint8_t { Record, Compare, Done };
-			std::uint32_t m_Ticks = 0;
-			bool m_Spawned = false;
-			Pass m_Pass = Pass::Record;
-			std::vector<std::uint64_t> m_Hashes;
-			std::vector<std::vector<std::byte>> m_Snapshots;
-			std::size_t m_Compared = 0;
-			std::optional<std::size_t> m_Diverged;
-			bool m_Restart = false;
-			std::uint64_t m_TicksThisRun = 0;
-			InputState m_Input;
-		};
-
-		void DrawDeveloperOverlay(UI::Ui& ui, const UiPreview& preview, const std::vector<std::string>& entries,
-			bool showProblems)
-		{
-			const auto problems = showProblems ? GetRecentProblems(std::chrono::seconds(10)) : std::vector<LoggedProblem>{};
-			if (problems.empty() && preview.Entry < 0)
-				return;
-			UI::Style panel;
-			panel.Absolute = true;
-			// Bottom-left, clear of the corners games usually use for their HUD.
-			panel.Start = 12.0f;
-			panel.Bottom = 12.0f;
-			panel.MaxWidth = 720.0f;
-			panel.Padding = UI::All(10.0f);
-			panel.Gap = 4.0f;
-			panel.Background = UI::Rgba(0x101418E0);
-			panel.CornerRadius = 6.0f;
-			ui.Begin("Diagnostics", panel);
-			UI::Style line;
-			line.FontSize = 14.0f;
-			if (preview.Entry >= 0)
-			{
-				line.TextColor = UI::Rgba(0x9AD0FFFF);
-				const auto& name = entries[static_cast<std::size_t>(preview.Entry)];
-				ui.Text("Preview", std::format("UI preview: {} ({}/{})  scale {:.2f}{}{}   F6 next, Shift+F6 scale, "
-					"Ctrl+F6 direction, Alt+F6 pseudo-locale", name, preview.Entry + 1, entries.size(),
-					UiPreview::Scales[preview.Scale], preview.RightToLeft ? "  right-to-left" : "",
-					preview.Pseudo ? "  pseudo-locale" : ""), line);
-			}
-			for (std::size_t index = 0; index < problems.size(); ++index)
-			{
-				const auto& problem = problems[index];
-				line.TextColor = problem.Level == LogLevel::Error ? UI::Rgba(0xFF8080FF) : UI::Rgba(0xFFD27AFF);
-				ui.BeginKey("Problem", index + 1, {});
-				ui.Text("Message", problem.Message, line);
-				ui.End();
-			}
-			ui.End();
-		}
 	}
 
 	void Application::Run(const WindowDesc& description, const ApplicationConfig& config)
@@ -478,12 +237,14 @@ namespace Raven
 		std::vector<FrameSample> samples;
 		if (!config.FrameTracePath.empty())
 			samples.reserve(32768);
+		GpuTimingPanel gpuTiming;
 
 		DeterminismCheck determinism(config.DeterminismTicks);
 		while (!window->ShouldClose() && !determinism.IsFinished())
 		{
 			const auto frameStart = TraceClock::now();
-			ActiveFrameMetrics telemetry(samples.size() < samples.capacity(), frameStart);
+			// The frame trace and the GPU timing panel time every frame.
+			ActiveFrameMetrics telemetry(samples.size() < samples.capacity() || gpuTiming.IsShown(), frameStart);
 			auto* metrics = GetFrameMetrics();
 			window->PollEvents();
 			if (window->ShouldClose())
@@ -558,6 +319,8 @@ namespace Raven
 					router.WasDeveloperPressed(DeveloperInput::CycleQuality),
 					router.WasDeveloperPressed(DeveloperInput::TogglePlay),
 					router.WasDeveloperPressed(DeveloperInput::RestartPlay) };
+				if (router.WasDeveloperPressed(DeveloperInput::ToggleGpuTiming))
+					gpuTiming.Toggle();
 				if (router.WasDeveloperPressed(DeveloperInput::ToggleColliders))
 				{
 					physics.SetColliderView(!physics.IsColliderViewEnabled());
@@ -711,7 +474,6 @@ namespace Raven
 				bool blended = false;
 				{
 					auto& scene = session.GetScene();
-					const auto& catalog = session.GetCatalog();
 					FrameSection gather(metrics ? &metrics->SceneGather : nullptr);
 					boundary.Run(StageBoundary::PostUpdate, [&]
 					{
@@ -721,35 +483,12 @@ namespace Raven
 						// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
 						scene.UpdateWorldTransforms(&workers);
 					});
-					// Only new material keys and reloaded material files resolve leases (G1, B0
-					// contract 6), and only new objects and changed mesh components their mesh. A bad
-					// game-written texture samples white (bindless element 0), a bad material file
-					// falls back to the inline values, and a bad mesh draws nothing (FD-06).
-					boundary.Run(StageBoundary::Extract, [&]
-					{
-						renderWorld.Sync(scene, [&](AssetId id, AssetKind kind) -> const AssetLease*
-						{
-							return id.IsValid() ? scene.TryUseAsset(catalog, id, kind) : nullptr;
-						}, [&](ECS::Entity, AssetRef<MeshAsset> mesh) -> MeshHandle
-						{
-							if (!mesh.IsValid())
-								return {};
-							const auto* lease = scene.TryUseAsset(catalog, mesh.Id, AssetKind::Mesh);
-							return lease ? lease->GetMesh() : MeshHandle{};
-						}, [&](const AssetLease& lease) -> std::uint32_t
-						{
-							// A material shader draws with its own pipeline (B0 contract 7).
-							const auto* shader = lease.GetMaterialShader();
-							return shader ? renderer.UseMaterialShader(lease.GetId(), shader->Words, lease.GetRevision(),
-								shader->VertexWords) : 0u;
-						}, renderer.GetSpriteMesh(), &workers);
-						if (metrics)
-							metrics->Sprites = static_cast<std::uint32_t>(renderWorld.GetSpriteCount());
-					});
+					boundary.Run(StageBoundary::Extract, [&] { session.Extract(renderWorld, &workers); });
 				}
 				boundary.Run(StageBoundary::Render, [&]
 				{
-					DrawDeveloperOverlay(developerUi, preview, previewEntries, config.ShowWarningPanel);
+					DrawDeveloperOverlay(developerUi, preview, previewEntries, config.ShowWarningPanel, renderer.GetRenderView());
+					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
 					session.Render(renderer, renderWorld, input, debugLines);
@@ -781,8 +520,10 @@ namespace Raven
 				droppedSeconds = 0.0;
 				droppedReport = std::chrono::steady_clock::now();
 			}
-			if (metrics)
+			if (metrics && samples.size() < samples.capacity())
 				samples.push_back({ *metrics, TraceNanoseconds(TraceClock::now() - frameStart), drawable });
+			if (metrics)
+				gpuTiming.Add(*metrics, renderer.GetPassNames());
 
 			// FIFO presentation paces drawable frames, so only an explicit cap sleeps for them.
 			// A minimized window has nothing to present and is throttled to 30 frames per second.
@@ -793,74 +534,13 @@ namespace Raven
 		}
 		if (!config.FrameTracePath.empty())
 		{
-			std::ofstream trace(config.FrameTracePath);
-			trace << "start_ns,work_ns,drawable,gameplay_ns,scene_gather_ns,world_ns,render_prepare_ns,record_submit_ns,"
-				"fence_wait_ns,acquire_wait_ns,present_wait_ns,presented_ns,gpu_frame_ns,gpu_ns,gpu_cull_ns,visible_meshes,draw_calls,"
-				"game_generation,delta_seconds,benchmark_phase,scene_replaced,physics_ns,physics_bodies,physics_active,"
-				"physics_contacts,ui_ns,ui_quads,sprites,upload_gpu_ns,gpu_memory_bytes";
-			// One column per render-graph pass slot, in the order the renderer logged at startup.
-			for (std::size_t pass = 0; pass < FrameMetrics{}.GpuPasses.size(); ++pass)
-				trace << ",gpu_pass_" << pass << "_ns";
-			trace << '\n' << std::setprecision(10);
-			for (const auto& sample : samples)
-			{
-				const auto& m = sample.Metrics;
-				trace << m.Start << ',' << sample.Work << ',' << sample.Drawable << ',' << m.Gameplay
-					<< ',' << m.SceneGather << ',' << m.WorldTransforms << ',' << m.RenderPrepare << ',' << m.RecordSubmit
-					<< ',' << m.FenceWait << ',' << m.AcquireWait << ',' << m.PresentWait << ',' << m.Presented
-					<< ',' << m.GpuFrame << ',' << m.Gpu << ',' << m.GpuCull << ',' << m.VisibleMeshes << ',' << m.DrawCalls
-					<< ',' << m.GameGeneration << ',' << m.DeltaSeconds << ',' << m.BenchmarkPhase << ',' << m.SceneReplaced
-					<< ',' << m.Physics << ',' << m.PhysicsBodies << ',' << m.PhysicsActive << ',' << m.PhysicsContacts
-					<< ',' << m.Ui << ',' << m.UiQuads << ',' << m.Sprites << ',' << m.UploadGpu << ',' << m.GpuMemory;
-				for (const double pass : m.GpuPasses)
-					trace << ',' << pass;
-				trace << '\n';
-			}
-			trace.close();
-			if (!trace)
-				throw std::runtime_error("Cannot write frame timing capture");
+			WriteFrameTrace(config.FrameTracePath, samples);
+			// Per-system host time beside the frame trace, accumulated across reloads.
 			if (game)
-			{
-				// Per-system host time beside the frame trace, accumulated across reloads.
-				auto systemsPath = config.FrameTracePath;
-				systemsPath.replace_extension(".systems.csv");
-				std::ofstream systems(systemsPath);
-				systems << "system,phase,calls,total_ns,mean_ns,suspended\n";
-				for (const auto& stats : game->GetSystemStats())
-					systems << stats.Name << ',' << (stats.Phase == SystemPhase::FixedUpdate ? "fixed" : stats.Phase == SystemPhase::Control ? "control" : "update") << ','
-						<< stats.Calls << ',' << stats.Nanoseconds << ','
-						<< (stats.Calls ? stats.Nanoseconds / stats.Calls : 0) << ',' << stats.Suspended << '\n';
-				systems.close();
-				if (!systems)
-					throw std::runtime_error("Cannot write system timing capture");
-			}
+				WriteSystemTrace(std::filesystem::path(config.FrameTracePath).replace_extension(".systems.csv"),
+					game->GetSystemStats());
 			// Every watched input's dependency record (docs/HotReloadDesign.md, H1 and H7).
-			auto reloadsPath = config.FrameTracePath;
-			reloadsPath.replace_extension(".reloads.csv");
-			std::ofstream reloads(reloadsPath);
-			const auto quote = [](const std::string& text)
-			{
-				std::string quoted = "\"";
-				for (const char value : text)
-					quoted += value == '"' ? std::string("\"\"") : std::string(1, value);
-				return quoted + '"';
-			};
-			reloads << "name,importer_version,inputs,imports,failures,superseded,last_import_ms,last_publish_ms,trigger,output,last_error\n";
-			for (const auto& record : ReloadService::GetRecords())
-			{
-				std::string trigger;
-				for (const auto& path : record.Trigger)
-					trigger += (trigger.empty() ? "" : ";") + PathToUtf8(path.filename());
-				reloads << quote(record.Name) << ',' << record.ImporterVersion << ',' << record.Inputs.size() << ','
-					<< record.Imports << ',' << record.Failures << ',' << record.Superseded << ','
-					<< record.LastImport.count() << ',' << record.LastPublish.count() << ',' << quote(trigger) << ','
-					<< quote(record.Output) << ',' << quote(record.LastError) << '\n';
-			}
-			reloads.close();
-			if (!reloads)
-				throw std::runtime_error("Cannot write reload record capture");
-			Log(LogLevel::Info, "Reload service: " + std::to_string(ReloadService::GetRecords().size()) +
-				" watched consumers on " + std::to_string(ReloadService::GetThreadCount()) + " threads");
+			WriteReloadTrace(std::filesystem::path(config.FrameTracePath).replace_extension(".reloads.csv"));
 		}
 		if (determinism.IsActive())
 			determinism.Report();

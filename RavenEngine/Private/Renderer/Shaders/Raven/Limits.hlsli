@@ -78,6 +78,12 @@
 #define RAVEN_TONE_MAPPER_NEUTRAL 1
 #define RAVEN_TONE_MAPPER_ACES 2
 
+// How the output pass shows the scene image (docs/VisualQualityDesign.md, V10, T14): through the camera's look, as the
+// values it holds (ambient occlusion, roughness and metallic views), or as overdraw counts on a color scale.
+#define RAVEN_SHOW_LOOK 0
+#define RAVEN_SHOW_VALUES 1
+#define RAVEN_SHOW_OVERDRAW 2
+
 // Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2

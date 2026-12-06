@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <utility>
 
 namespace Raven
@@ -98,6 +99,9 @@ namespace Raven
 		RAVEN_API bool SetRenderView(RenderView view);
 		RAVEN_API RenderView GetRenderView() const noexcept;
 		RAVEN_API bool IsRenderViewAvailable(RenderView view) const noexcept;
+		// The render graph's passes in the order FrameMetrics' GPU pass times follow (docs/VisualQualityDesign.md, T2,
+		// T14); empty before the first frame. A settings change or a resize may replace them between frames.
+		RAVEN_API std::span<const std::string> GetPassNames() const noexcept;
 
 		// The quality tier and anti-aliasing (docs/VisualQualityDesign.md, T15, V10). A change applies from the next
 		// frame: the frame renderer and its render graph are built again, after the GPU has finished the frames in

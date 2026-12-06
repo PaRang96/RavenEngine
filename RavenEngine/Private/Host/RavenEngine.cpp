@@ -204,7 +204,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--<game option>...]";
+		"[--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])

@@ -91,6 +91,7 @@ Since M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-ba
   - `RavenClipAlpha`.
 
   The sky lights every surface evenly until V4 makes it an environment. `RavenApplyLighting(input, albedo)` still works for older material shaders. Unlit materials keep their color as shown on screen, without exposure.
+- **Checking (V10):** F7's *roughness* and *metallic* views show each lit surface's value after its maps and decals, black 0 and white 1 (0.5 is middle grey); unlit materials keep their own color there. The *overdraw* view counts how many times each pixel is shaded, from blue (once) through green, yellow and orange to red (5–7) and white (8 or more), with the scale on screen: opaque surfaces shade once after the depth prepass, so the higher counts come from cut-out leaves and blended sprites stacked in front of each other.
 
 ## Sun shadows (2026-11-30)
 

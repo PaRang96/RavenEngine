@@ -1,11 +1,14 @@
 // Sprites (docs/RenderingContentDesign.md, B0 contract 4): the texture times the tint. One program
 // serves the three sprite pipelines; the cut-out pipeline sets RavenSpriteCutout, which discards texels
-// below alpha 0.5, and the opaque and blended pipelines keep early depth testing without it.
+// below alpha 0.5, and the opaque and blended pipelines keep early depth testing without it. The overdraw
+// view's pipelines (docs/VisualQualityDesign.md, V10, T14) set RavenSpriteOverdraw: each fragment adds one to its
+// pixel's count instead.
 
 #include "Raven/Bindless.hlsli"
 #include "Raven/Common.hlsli"
 
 [[vk::constant_id(0)]] const bool RavenSpriteCutout = false;
+[[vk::constant_id(1)]] const bool RavenSpriteOverdraw = false;
 
 struct FragmentInput
 {
@@ -28,7 +31,7 @@ FragmentOutput PSMain(FragmentInput input)
 	if (RavenSpriteCutout && color.a < 0.5)
 		discard;
 	FragmentOutput output;
-	output.Color = color;
+	output.Color = RavenSpriteOverdraw ? float4(1.0, 1.0, 1.0, 1.0) : color;
 	output.Motion = RavenCameraMotion;
 	return output;
 }

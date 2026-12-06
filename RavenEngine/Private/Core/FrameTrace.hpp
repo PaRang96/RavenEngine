@@ -6,7 +6,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
+#include <optional>
+#include <span>
 
 namespace Raven
 {
@@ -64,7 +67,39 @@ namespace Raven
 		std::uint64_t GpuMemory = 0;
 	};
 
+	// The metrics of the frame in progress on this thread, or null when the frame is not timed.
 	RAVEN_API FrameMetrics* GetFrameMetrics() noexcept;
+
+	// Times one frame on this thread while it lives, when capture is true: GetFrameMetrics returns its metrics.
+	class ActiveFrameMetrics
+	{
+	public:
+		ActiveFrameMetrics(bool capture, TraceClock::time_point start);
+		~ActiveFrameMetrics();
+		ActiveFrameMetrics(const ActiveFrameMetrics&) = delete;
+		ActiveFrameMetrics& operator=(const ActiveFrameMetrics&) = delete;
+
+		std::optional<FrameMetrics> Metrics;
+	};
+
+	// One traced frame: its metrics, the host's whole work time and whether the window could draw.
+	struct FrameSample
+	{
+		FrameMetrics Metrics;
+		std::int64_t Work = 0;
+		bool Drawable = false;
+	};
+
+	struct GameSystemStats;
+
+	// The frame trace (RAVEN_FRAME_TRACE) and the records written beside it after the run; each throws when the file
+	// cannot be written. The frame trace has one column per FrameMetrics field and per pass slot
+	// (docs/VisualQualityDesign.md, T2).
+	void WriteFrameTrace(const std::filesystem::path& path, std::span<const FrameSample> samples);
+	// Per-system host time, accumulated across reloads.
+	void WriteSystemTrace(const std::filesystem::path& path, std::span<const GameSystemStats> systems);
+	// Every watched input's dependency record (docs/HotReloadDesign.md, H1 and H7).
+	void WriteReloadTrace(const std::filesystem::path& path);
 
 	class FrameSection
 	{

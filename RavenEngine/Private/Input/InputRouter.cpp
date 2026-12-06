@@ -85,6 +85,7 @@ namespace Raven
 			{ DeveloperInput::CycleRenderView, Key::F7 },
 			// Shift+F7 wins over F7, as Shift+F8 does over F8 below.
 			{ DeveloperInput::CycleQuality, Key::F7, Modifier::Shift },
+			{ DeveloperInput::ToggleGpuTiming, Key::F7, Modifier::Control },
 			{ DeveloperInput::TogglePlay, Key::F8 },
 			// Shift+F8 wins over F8 because it needs more modifiers.
 			{ DeveloperInput::RestartPlay, Key::F8, Modifier::Shift },

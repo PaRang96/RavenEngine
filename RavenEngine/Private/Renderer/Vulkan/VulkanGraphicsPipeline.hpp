@@ -35,6 +35,20 @@ namespace Raven
 		return state;
 	}
 
+	// Adds to what is below, every channel at full weight: the overdraw view's counts (docs/VisualQualityDesign.md, T14).
+	constexpr VkPipelineColorBlendAttachmentState AdditiveBlend() noexcept
+	{
+		VkPipelineColorBlendAttachmentState state = WriteColor();
+		state.blendEnable = VK_TRUE;
+		state.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+		state.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+		state.colorBlendOp = VK_BLEND_OP_ADD;
+		state.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		state.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		state.alphaBlendOp = VK_BLEND_OP_ADD;
+		return state;
+	}
+
 	// Each field names one choice; the defaults draw filled triangles with no vertex input and no depth.
 	struct GraphicsPipelineDesc
 	{

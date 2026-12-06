@@ -419,7 +419,8 @@ def render_views(run, warm_image):
     """F7 cycles every debug view once and returns to the shaded view."""
     app = run.app
     previous = warm_image
-    for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion"):
+    for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
+                 "overdraw"):
         count = app.count(b"Render view: ") + 1
         app.tap(0x76, 0x41)
         app.marker(f"Render view: {view}".encode(), 1)

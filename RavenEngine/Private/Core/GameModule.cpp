@@ -858,5 +858,4 @@ namespace Raven
 	std::vector<RegisteredInputContext> GameModule::GetInputContexts() const { return m_Impl->InputContexts; }
 	std::vector<RegisteredAction> GameModule::GetInputActions() const { return m_Impl->InputActions; }
 	bool GameModule::IsBuilding() const noexcept { return m_Impl->Building.load(); }
-	std::string GameModule::GetLastError() const { return m_Impl->Error; }
 }

@@ -25,6 +25,8 @@ namespace Raven
 		inline constexpr std::string_view ReloadGame = "ReloadGame";
 		inline constexpr std::string_view CycleRenderView = "CycleRenderView";
 		inline constexpr std::string_view CycleQuality = "CycleQuality";
+		// The GPU time of each render pass on screen (docs/VisualQualityDesign.md, V10, T14).
+		inline constexpr std::string_view ToggleGpuTiming = "ToggleGpuTiming";
 		inline constexpr std::string_view TogglePlay = "TogglePlay";
 		// The physics iteration set (docs/GameServicesDesign.md, FD-32).
 		inline constexpr std::string_view RestartPlay = "RestartPlay";

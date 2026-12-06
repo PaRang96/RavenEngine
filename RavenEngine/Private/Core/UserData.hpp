@@ -41,7 +41,6 @@ namespace Raven
 		RAVEN_API bool FlushSaves();
 		// Saves every changed file; called by the host at shutdown.
 		RAVEN_API bool SaveAll();
-		const std::filesystem::path& GetRoot() const noexcept { return m_Root; }
 		// The path a file is written to in its current format.
 		RAVEN_API std::filesystem::path GetPath(std::string_view file) const;
 

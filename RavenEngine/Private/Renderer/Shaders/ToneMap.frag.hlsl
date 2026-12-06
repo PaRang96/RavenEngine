@@ -1,7 +1,7 @@
 // The output pass (docs/VisualQualityDesign.md, T4, V5): turns the scene's exposed linear HDR image into
 // display colors. In order: bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
 // curve (AgX, Khronos PBR Neutral or ACES), an optional grading table on the encoded colors, outlines (V8), and sRGB
-// encoding.
+// encoding. The debug views of values and overdraw (T14) replace the look with their own scale.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Common.hlsli"
 #include "Raven/Limits.hlsli"
@@ -27,6 +27,8 @@ struct ToneMapConstants
 	// The outline's lines and its tiles (V8, V10, OutlineEdges.comp.hlsl), 0 for no outlines.
 	uint Outline;
 	uint OutlineTiles;
+	// RAVEN_SHOW_* (Raven/Limits.hlsli): the look, the values as they are, or overdraw counts.
+	uint Show;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
 
@@ -114,9 +116,19 @@ float4 OutlineAt(int2 pixel)
 	return RavenTextures[Constants.Outline].Load(int3(pixel, 0));
 }
 
-float4 PSMain(float4 position : SV_Position) : SV_Target0
+// The overdraw view's scale (V10, T14): display colors by how many surfaces cover the pixel, black for none, then blue,
+// green, yellow and orange for one to four, red for five to seven and white for eight or more.
+float3 OverdrawColor(float layers)
 {
-	float3 color = max(RavenTextures[Constants.Input].Load(int3(int2(position.xy), 0)).rgb, 0.0);
+	const float3 scale[9] = { float3(0.0, 0.0, 0.0), float3(0.25, 0.45, 0.95), float3(0.2, 0.75, 0.3),
+		float3(1.0, 0.85, 0.1), float3(1.0, 0.55, 0.1), float3(0.95, 0.2, 0.15), float3(0.95, 0.2, 0.15),
+		float3(0.95, 0.2, 0.15), float3(1.0, 1.0, 1.0) };
+	return RavenDecodeSrgb(scale[min(uint(round(max(layers, 0.0))), 8u)]);
+}
+
+// The camera's look (V5) over an exposed linear color, with bloom's glow (V8): linear display colors from 0 to 1.
+float3 Look(float3 color, float2 position)
+{
 	// The lens spreads a share of the light into a glow, the mean of bloom's levels, so the image keeps its light.
 	if (Constants.Bloom != 0u)
 	{
@@ -145,6 +157,20 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 
 	if (Constants.Table != 0u)
 		color = RavenDecodeSrgb(Grade(RavenEncodeSrgb(color)));
+	return color;
+}
+
+float4 PSMain(float4 position : SV_Position) : SV_Target0
+{
+	const float3 input = RavenTextures[Constants.Input].Load(int3(int2(position.xy), 0)).rgb;
+	float3 color;
+	if (Constants.Show == RAVEN_SHOW_OVERDRAW)
+		color = OverdrawColor(input.r);
+	// Values from 0 to 1 as they are, 0.5 the display's middle grey.
+	else if (Constants.Show == RAVEN_SHOW_VALUES)
+		color = RavenDecodeSrgb(saturate(input));
+	else
+		color = Look(max(input, 0.0), position.xy);
 	// Outlines are display colors: drawn over the finished image, untouched by the look.
 	if (Constants.Outline != 0u)
 	{

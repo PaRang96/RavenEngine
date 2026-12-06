@@ -21,5 +21,10 @@ namespace Raven
 		ShadowCascades,
 		// The ambient occlusion each surface receives, white open and black closed (V7, T14).
 		AmbientOcclusion,
+		// The surface's roughness and metalness after its maps and decals, black 0 and white 1 (V10, T14).
+		Roughness,
+		Metallic,
+		// How many surfaces cover each pixel, hidden ones included, as a color scale (V10, T14).
+		Overdraw,
 	};
 }

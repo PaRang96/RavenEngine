@@ -145,6 +145,9 @@ namespace Raven
 		ShadowCascades = 1,
 		// Surfaces show the ambient occlusion they receive (V7).
 		AmbientOcclusion = 2,
+		// Lit surfaces show their roughness or metalness (V10).
+		Roughness = 3,
+		Metallic = 4,
 	};
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);

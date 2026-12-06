@@ -9,7 +9,6 @@
 #include "Audio/SoundEvent.hpp"
 
 #include "Physics/PickWorld.hpp"
-#include "Renderer/DrawChecks.hpp"
 #include "Renderer/Vulkan/VulkanMesh.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
@@ -44,6 +43,9 @@ namespace Raven
 	{
 		// Scene restarts, quick-loads and StopSounds fade every sound out over 50 ms.
 		constexpr float StopFadeSeconds = 0.05f;
+
+		// Mixed into the simulation seed for runtime entity IDs (FD-48).
+		constexpr std::uint64_t IdStreamSalt = 0xA5A5A5A5DEADBEEFull;
 
 		std::filesystem::path ResolveContentRoot(const std::filesystem::path& root)
 		{
@@ -104,10 +106,7 @@ namespace Raven
 		if (config.SimulationSeed)
 			m_SimulationSeed = *config.SimulationSeed;
 		else
-		{
-			std::random_device device;
-			m_SimulationSeed = (std::uint64_t{ device() } << 32) ^ device();
-		}
+			m_SimulationSeed = SeedFromOs();
 		Log(LogLevel::Info, std::format("Simulation seed {}", m_SimulationSeed));
 		StartSimulation();
 	}
@@ -143,10 +142,12 @@ namespace Raven
 		// Cycles the lit-mesh debug views (docs/HotReloadDesign.md, H3).
 		if (requests.CycleRenderView)
 		{
-			constexpr std::array<std::pair<RenderView, const char*>, 6> views{ {
+			constexpr std::array<std::pair<RenderView, const char*>, 9> views{ {
 				{ RenderView::Shaded, "shaded" }, { RenderView::Unlit, "unlit" },
 				{ RenderView::Normals, "normals" }, { RenderView::Wireframe, "wireframe" },
-				{ RenderView::ShadowCascades, "shadow cascades" }, { RenderView::AmbientOcclusion, "ambient occlusion" } } };
+				{ RenderView::ShadowCascades, "shadow cascades" }, { RenderView::AmbientOcclusion, "ambient occlusion" },
+				{ RenderView::Roughness, "roughness" }, { RenderView::Metallic, "metallic" },
+				{ RenderView::Overdraw, "overdraw" } } };
 			auto index = static_cast<std::size_t>(m_Renderer.GetRenderView());
 			do
 				index = (index + 1) % views.size();
@@ -299,7 +300,16 @@ namespace Raven
 	void GameSession::SetSimulationPaused(bool paused) noexcept
 	{
 		if (paused != m_SimulationPaused)
-			Log(LogLevel::Info, paused ? "Simulation paused by the game" : "Simulation resumed by the game");
+		{
+			// Logging may allocate; the pause applies either way.
+			try
+			{
+				Log(LogLevel::Info, paused ? "Simulation paused by the game" : "Simulation resumed by the game");
+			}
+			catch (...)
+			{
+			}
+		}
 		m_SimulationPaused = paused;
 	}
 
@@ -515,7 +525,7 @@ namespace Raven
 	{
 		m_Random.SetState(m_SimulationSeed);
 		// A different stream for IDs, so drawing random numbers never shifts which IDs spawns get.
-		m_Session->GetActive().SeedIds(m_SimulationSeed ^ 0xA5A5A5A5DEADBEEFull);
+		m_Session->GetActive().SeedIds(m_SimulationSeed ^ IdStreamSalt);
 	}
 
 	void GameSession::ApplyCommands()
@@ -864,6 +874,31 @@ namespace Raven
 		ReportLightingProblem(m_LookProblem, lookProblem, "the default exposure and look are used");
 		lighting.Fog = GatherFog(access);
 		return lighting;
+	}
+
+	void GameSession::Extract(RenderWorld& world, JobSystem* workers)
+	{
+		auto& scene = GetScene();
+		const auto& catalog = GetCatalog();
+		auto* metrics = GetFrameMetrics();
+		world.Sync(scene, [&](AssetId id, AssetKind kind) -> const AssetLease*
+		{
+			return id.IsValid() ? scene.TryUseAsset(catalog, id, kind) : nullptr;
+		}, [&](ECS::Entity, AssetRef<MeshAsset> mesh) -> MeshHandle
+		{
+			if (!mesh.IsValid())
+				return {};
+			const auto* lease = scene.TryUseAsset(catalog, mesh.Id, AssetKind::Mesh);
+			return lease ? lease->GetMesh() : MeshHandle{};
+		}, [&](const AssetLease& lease) -> std::uint32_t
+		{
+			// A material shader draws with its own pipeline (B0 contract 7).
+			const auto* shader = lease.GetMaterialShader();
+			return shader ? m_Renderer.UseMaterialShader(lease.GetId(), shader->Words, lease.GetRevision(),
+				shader->VertexWords) : 0u;
+		}, m_Renderer.GetSpriteMesh(), workers);
+		if (metrics)
+			metrics->Sprites = static_cast<std::uint32_t>(world.GetSpriteCount());
 	}
 
 	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,

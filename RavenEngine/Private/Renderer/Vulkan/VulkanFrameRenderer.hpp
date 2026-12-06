@@ -116,6 +116,8 @@ namespace Raven
 			// The outline's lines and its tiles (V8, V10), 0 for no outlines.
 			std::uint32_t Outline = 0;
 			std::uint32_t OutlineTiles = 0;
+			// RAVEN_SHOW_* (Raven/Limits.hlsli): the look, the values as they are, or overdraw counts (T14).
+			std::uint32_t Show = RAVEN_SHOW_LOOK;
 		};
 
 		struct SkyConstants
@@ -177,6 +179,9 @@ namespace Raven
 			std::shared_ptr<const VulkanColorPipeline> Depth;
 			// Outlined meshes into the outline image (V8); cut-out materials discard in its program.
 			std::shared_ptr<const VulkanColorPipeline> Outline;
+			// The overdraw view's counts (V10, T14) on the shaded program, prepassed and cut-out as the shaded view draws.
+			std::shared_ptr<const VulkanColorPipeline> Overdraw;
+			std::shared_ptr<const VulkanColorPipeline> OverdrawCutout;
 		};
 
 		// Creates lit pipelines for given attachment formats; usable on a worker thread.
@@ -194,9 +199,11 @@ namespace Raven
 			// Its outline pipeline (V8), with the engine's outline program.
 			std::shared_ptr<const VulkanColorPipeline> CreateMaterialOutline(std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> outline) const;
-			// A sprite pipeline (B0 contract 4): Fill for opaque sprites, Fill with cutout, or Blend.
+			// A sprite pipeline (B0 contract 4): Fill for opaque sprites, Fill with cutout, or Blend; each also counts for
+			// the overdraw view (T14).
 			std::shared_ptr<const VulkanColorPipeline> CreateSprite(std::span<const std::uint32_t> vertex,
-				std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode, bool cutout) const;
+				std::span<const std::uint32_t> fragment, VulkanColorPipeline::Mode mode, bool cutout,
+				bool overdraw = false) const;
 			VkFormat GetColorFormat() const noexcept { return m_ColorFormat; }
 			VkFormat GetDepthFormat() const noexcept { return m_DepthFormat; }
 
@@ -225,6 +232,10 @@ namespace Raven
 			std::shared_ptr<const VulkanColorPipeline> Opaque;
 			std::shared_ptr<const VulkanColorPipeline> Cutout;
 			std::shared_ptr<const VulkanColorPipeline> Blend;
+			// The same three counting for the overdraw view (V10, T14).
+			std::shared_ptr<const VulkanColorPipeline> OverdrawOpaque;
+			std::shared_ptr<const VulkanColorPipeline> OverdrawCutout;
+			std::shared_ptr<const VulkanColorPipeline> OverdrawBlend;
 		};
 
 		// Every pipeline the renderer draws with except material shaders', held and replaced whole.
@@ -385,17 +396,38 @@ namespace Raven
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordDepth(const VulkanRenderGraph::PassContext& context) const;
-		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines).
 		// Whether the view shows the scene's light, which automatic exposure measures; the others (unlit, normals,
-		// ambient occlusion) hold the exposure where it was, so switching back needs no readaptation.
+		// ambient occlusion, roughness, metallic, overdraw) hold the exposure where it was, so switching back needs no
+		// readaptation.
 		static bool MeasuresExposure(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe;
 		}
+		// What the frame uniform's debug word asks the shaded program for: the views that draw with the shaded
+		// pipelines and change only what RavenShade returns (T14).
+		static VulkanFrameDebugView GetDebugView(RenderView view) noexcept
+		{
+			switch (view)
+			{
+			case RenderView::ShadowCascades: return VulkanFrameDebugView::ShadowCascades;
+			case RenderView::AmbientOcclusion: return VulkanFrameDebugView::AmbientOcclusion;
+			case RenderView::Roughness: return VulkanFrameDebugView::Roughness;
+			case RenderView::Metallic: return VulkanFrameDebugView::Metallic;
+			default: return VulkanFrameDebugView::None;
+			}
+		}
+		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines, and the overdraw view,
+		// which counts what they shade).
 		static bool UsesDepthPrepass(RenderView view) noexcept
 		{
-			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
-				view == RenderView::AmbientOcclusion;
+			return view == RenderView::Shaded || view == RenderView::Wireframe || view == RenderView::Overdraw ||
+				GetDebugView(view) != VulkanFrameDebugView::None;
+		}
+		// Whether the output pass shows the scene image's values as they are rather than through the camera's look:
+		// the views of material and occlusion values (T14).
+		static bool ShowsValues(RenderView view) noexcept
+		{
+			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic;
 		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;

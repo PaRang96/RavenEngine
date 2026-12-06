@@ -86,10 +86,13 @@ namespace Raven
 		m_Handles.Layout = CreatePipelineLayout(device, sets, std::span(&view, 1), "color");
 
 		// Fragment specialization constant 0 turns on the cut-out discard, in sprites (Sprite.frag.hlsl) and lit
-		// materials (Raven/Material.hlsli) alike.
-		const VkBool32 cutout = VK_TRUE;
-		const VkSpecializationMapEntry cutoutEntry{ 0, 0, sizeof(VkBool32) };
-		const VkSpecializationInfo specialization{ 1, &cutoutEntry, sizeof(VkBool32), &cutout };
+		// materials (Raven/Material.hlsli) alike; constant 1 turns on the overdraw count, in the engine's sprite and
+		// shaded programs (Sprite.frag.hlsl, Color.frag.hlsl).
+		const std::array<VkBool32, 2> constants{ desc.Cutout ? VK_TRUE : VK_FALSE, desc.Overdraw ? VK_TRUE : VK_FALSE };
+		const std::array<VkSpecializationMapEntry, 2> entries{ { { 0, 0, sizeof(VkBool32) },
+			{ 1, sizeof(VkBool32), sizeof(VkBool32) } } };
+		const VkSpecializationInfo specialization{ static_cast<std::uint32_t>(entries.size()), entries.data(),
+			sizeof(constants), constants.data() };
 		const VkVertexInputBindingDescription binding{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX };
 		// Only the attributes the vertex program reads are declared, so none goes unconsumed.
 		std::vector<VkVertexInputAttributeDescription> attributes;
@@ -101,8 +104,10 @@ namespace Raven
 			attributes.push_back(ColorVertexLayout[input.Location]);
 		}
 		const std::array<VkFormat, 2> formats{ desc.ColorFormat, desc.MotionFormat };
-		const std::array<VkPipelineColorBlendAttachmentState, 2> writes{ state.Blends ? StraightAlphaBlend() : WriteColor(),
-			WriteColor(state.WritesMotion ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT : 0) };
+		const auto color = desc.Overdraw ? AdditiveBlend() : state.Blends ? StraightAlphaBlend() : WriteColor();
+		const bool motion = state.WritesMotion && !desc.Overdraw;
+		const std::array<VkPipelineColorBlendAttachmentState, 2> writes{ color,
+			WriteColor(motion ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT : 0) };
 		const std::size_t colors = !state.Color ? 0 : desc.MotionFormat != VK_FORMAT_UNDEFINED ? 2 : 1;
 
 		GraphicsPipelineDesc pipeline;
@@ -110,7 +115,7 @@ namespace Raven
 		pipeline.Layout = m_Handles.Layout;
 		pipeline.VertexWords = desc.VertexWords;
 		pipeline.FragmentWords = desc.FragmentWords;
-		pipeline.FragmentSpecialization = desc.Cutout ? &specialization : nullptr;
+		pipeline.FragmentSpecialization = desc.Cutout || desc.Overdraw ? &specialization : nullptr;
 		pipeline.Bindings = std::span(&binding, 1);
 		pipeline.Attributes = attributes;
 		pipeline.Polygon = state.Polygon;

@@ -1149,6 +1149,11 @@ namespace Raven
 		return m_Impl->m_View;
 	}
 
+	std::span<const std::string> VulkanContext::GetPassNames() const noexcept
+	{
+		return m_Impl->m_Renderer ? m_Impl->m_Renderer->GetPassNames() : std::span<const std::string>{};
+	}
+
 	void VulkanContext::SetGraphicsSettings(const GraphicsSettings& settings)
 	{
 		auto& impl = *m_Impl;

@@ -32,7 +32,8 @@ namespace Raven
 		// The simulation seed (docs/GameServicesDesign.md, FD-48): the random numbers and runtime entity
 		// IDs of every scene start. Empty draws one from the OS per session.
 		std::optional<std::uint64_t> SimulationSeed;
-		// The engine's developer input context (F3, F4, F5, F7, F8 by default). Off in player builds.
+		// The engine's developer input context, its keys listed in Input/InputRouter.cpp (docs/InputProcessing.md,
+		// item 8). Off in player builds.
 		bool DeveloperInput = true;
 		// The on-screen panel of recent warnings and errors. Automated checks and measurements turn it
 		// off (`--no-warning-panel`) so a transient warning never enters a compared or measured image;
