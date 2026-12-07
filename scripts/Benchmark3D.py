@@ -1,4 +1,4 @@
-"""Generate and measure the Windows 3D benchmark through the stock executable."""
+"""Generate and measure the 3D benchmark through the stock executable. RavenHost drives its window on each OS."""
 
 import argparse
 import csv
@@ -12,11 +12,13 @@ import subprocess
 import tempfile
 import time
 
+import RavenHost as host
+from RavenHost import check
 from RavenSnapshot import copy_source_tree
 
 
 ROOT = Path(__file__).resolve().parent.parent
-SMOKE = runpy.run_path(str(ROOT / "scripts/Test-Windows3DLive.py"))
+SMOKE = runpy.run_path(str(ROOT / "scripts/Test-Live3D.py"))
 SCENES = {
     100: "5f708ee7-8927-4b46-9434-20a5392eb2c4",
     500: "675da478-1d28-4440-8d75-4bccd9942c31",
@@ -45,13 +47,8 @@ SHOWCASE = {
 }
 EXTENT = 1280, 720
 RATE = .65
-RELEASE = "x64-release"
+RELEASE = host.RELEASE
 COMPARISON_COUNTS = (100, 500, 2000)
-
-
-def check(condition, message):
-    if not condition:
-        raise RuntimeError(message)
 
 
 def runtime(root=ROOT, preset=RELEASE):
@@ -64,7 +61,7 @@ CONTENT = "Games/Samples/Content"
 
 def generate():
     for count in SCENES:
-        subprocess.run([str(runtime() / "SamplesTool.exe"), "create-benchmark",
+        subprocess.run([str(host.executable(runtime(), "SamplesTool")), "create-benchmark",
                         str(ROOT / CONTENT / f"Levels/Benchmark-{count}.ravenscene"), str(count)], check=True)
 
 
@@ -93,7 +90,7 @@ def configure_app(app, count, watching, animated):
     app.marker(f"Loaded level 'Benchmark-{count}.ravenscene'".encode())
     app.marker(b"Watching shaders in" if watching else b"using staged content")
     if not animated:
-        app.tap(0x20, 0x39)
+        app.tap("Space")
 
 
 VIEWS = ("shaded", "unlit", "normals", "wireframe")
@@ -103,7 +100,7 @@ def select_view(app, view):
     # F7 cycles the render views from shaded (docs/HotReloadDesign.md, H3).
     for _ in range(VIEWS.index(view)):
         count = app.count(b"Render view: ") + 1
-        app.tap(0x76, 0x41)
+        app.tap("F7")
         app.marker(b"Render view: ", count)
     check(view == "shaded" or f"Render view: {view}".encode() in app.log.read_bytes(), f"Could not select the {view} view")
 
@@ -118,7 +115,7 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
             place(app)
             app.marker(f"Loaded level 'Benchmark-{count}.ravenscene'".encode())
             if not animated:
-                app.tap(0x20, 0x39)
+                app.tap("Space")
             app.marker(b"Watching shaders in")
         else:
             configure_app(app, count, watching, animated)
@@ -126,9 +123,9 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
         time.sleep(1.5)
         if capture:
             app.screenshot("benchmark")
-        start = time.perf_counter_ns()
+        start = host.trace_clock_ns()
         time.sleep(seconds)
-        end = time.perf_counter_ns()
+        end = host.trace_clock_ns()
         if place:
             place(app)
         time.sleep(.15)  # Give the last measured slot time to deliver its timestamp pair.
@@ -188,13 +185,13 @@ def measure(report, seconds, repeats):
     inputs.extend(f"Levels/Benchmark-{count}.ravenscene" for count in COMPARISON_COUNTS)
     for relative in inputs:
         check((content / relative).read_bytes() == (staged / relative).read_bytes(),
-              f"Source and staged benchmark content differ for {relative}. Build x64-release to restage it.")
+              f"Source and staged benchmark content differ for {relative}. Build {RELEASE} to restage it.")
     cases = list(product(COMPARISON_COUNTS, (False, True), (True, False)))
     results = []
     for repeat in range(repeats):
         for count, animated, watching in (cases if repeat % 2 == 0 else cases[::-1]):
             label = f"{repeat + 1}-{count}-{'animated' if animated else 'static'}-{'watch' if watching else 'no-watch'}"
-            result = profile(runtime() / "RavenEngine.exe", report / label, count, animated, watching, seconds)
+            result = profile(host.executable(runtime(), "RavenEngine"), report / label, count, animated, watching, seconds)
             results.append({"run": label, **result})
             print(f"{label}: {result['draw_calls']} draws, frame p95 {result['frame']['p95']:.3f} ms, "
                   f"world p95 {result['world_transforms']['p95']:.3f} ms", flush=True)
@@ -215,7 +212,7 @@ def build_snapshot(report, edit=None, preset=RELEASE, stress=None, animation="sc
         if stress in STRESS:
             # The snapshot's own scene tool writes the scene; the rebuild stages it with the project.
             level = f"Levels/Benchmark-{stress}.ravenscene"
-            subprocess.run([str(runtime(source, preset) / "SamplesTool.exe"), "create-benchmark",
+            subprocess.run([str(host.executable(runtime(source, preset), "SamplesTool")), "create-benchmark",
                             str(source / CONTENT / level), str(stress), animation, layout, str(lights),
                             str(shadowed)],
                            stdout=output, stderr=subprocess.STDOUT, check=True)
@@ -236,7 +233,7 @@ def sprite_snapshot(report):
         with (source / CONTENT / "Project.ravenproject").open("a", encoding="utf-8", newline="\n") as project:
             for count, scene in SPRITES.items():
                 level = f"Levels/Sprites-{count}.ravenscene"
-                subprocess.run([str(runtime(source) / "SamplesTool.exe"), "create-sprite-benchmark",
+                subprocess.run([str(host.executable(runtime(source), "SamplesTool")), "create-sprite-benchmark",
                                 str(source / CONTENT / level), str(count)],
                                stdout=output, stderr=subprocess.STDOUT, check=True)
                 project.write(f'scene {scene}\n')
@@ -249,9 +246,9 @@ def sprite_profile(executable, directory, count, seconds):
         app.resize(*EXTENT)
         app.marker(f"Loaded level 'Sprites-{count}.ravenscene'".encode())
         time.sleep(1.5)
-        start = time.perf_counter_ns()
+        start = host.trace_clock_ns()
         time.sleep(seconds)
-        end = time.perf_counter_ns()
+        end = host.trace_clock_ns()
         time.sleep(.15)
     frames = read_frames(directory / "frames.csv")
     window = [row for row in frames if start <= row["start_ns"] < end and row["presented_ns"]]
@@ -279,9 +276,9 @@ def showcase_profile(executable, directory, name, seconds, place, options):
         place(app)
         app.marker(f"Loaded level '{name}.ravenscene'".encode())
         time.sleep(1.5)
-        start = time.perf_counter_ns()
+        start = host.trace_clock_ns()
         time.sleep(seconds)
-        end = time.perf_counter_ns()
+        end = host.trace_clock_ns()
         place(app)
         time.sleep(.15)  # Give the last measured slot time to deliver its timestamp pair.
     frames = read_frames(directory / "frames.csv")
@@ -307,7 +304,7 @@ def sprite_budget(report, seconds, repeats):
     for repeat in range(repeats):
         for count in (SPRITES if repeat % 2 == 0 else list(SPRITES)[::-1]):
             label = f"{repeat + 1}-sprites-{count}"
-            row = sprite_profile(runtime(source) / "RavenEngine.exe", report / label, count, seconds)
+            row = sprite_profile(host.executable(runtime(source), "RavenEngine"), report / label, count, seconds)
             samples.append({"run": label, **row})
             print(f"{label}: {row['fps']:.1f} FPS, CPU preparation p50 {row['cpu_preparation']['p50']:.3f} ms, "
                   f"GPU p50 {row['gpu']['p50']:.3f} ms, draws {row['draw_calls']}", flush=True)
@@ -329,7 +326,7 @@ def hot_reload(report, count):
     directory = report / "reload"
     activation = b"Game module activated, generation "
     try:
-        with SMOKE["run_sample"](runtime(source) / "RavenEngine.exe", directory,
+        with SMOKE["run_sample"](host.executable(runtime(source), "RavenEngine"), directory,
                                  ("--scene", SCENE_IDS[count])) as app:
             configure_app(app, count, True, True)
             time.sleep(2)
@@ -432,28 +429,41 @@ def run_sprites(args, report):
     return {"label": args.label, "resolution": EXTENT, **sprite_budget(report, args.seconds, args.repeats)}
 
 
-def run_showcase(args, report):
-    from Windows3DHighRefresh import cases, fastest_display
+def cases(display, selected, trial):
+    """Each selected adapter and present mode for one trial, its launch options filling display at native
+    resolution, and a check that the window does."""
 
+    def check_placement(app):
+        check(app.window.fills(display), "The benchmark window must fill the selected display at native resolution")
+
+    placement = host.placement_options(display)
+    for setting in selected if trial % 2 else reversed(selected):
+        adapter, presentation = setting.split("-", 1)
+        # Auto and nvidia use the default discrete-first selection; intel asks for the integrated GPU.
+        gpu = ["--gpu", "integrated"] if adapter == "intel" else []
+        yield f"{trial}-{setting}", [*gpu, "--present", presentation, *placement], check_placement
+
+
+def run_showcase(args, report):
     check_duration(args)
-    display = fastest_display(SMOKE["USER"])
+    display = host.fastest_display()
     source = build_snapshot(report)
     samples = []
     for trial in range(1, args.repeats + 1):
         for name in (args.scene or list(SHOWCASE)):
-            for case, options, place in cases(display, ["auto-fifo"], trial, SMOKE["USER"]):
-                row = showcase_profile(runtime(source) / "RavenEngine.exe", report / f"{name}-{case}", name,
+            for case, options, place in cases(display, ["auto-fifo"], trial):
+                row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
                                                   "--sharpening", args.sharpening])
                 log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
-                check(f"Swapchain created: {display.width} x {display.height}," in log,
+                check("Swapchain created: {} x {},".format(*display.pixels) in log,
                       "The renderer did not use the selected display resolution")
                 samples.append({"run": f"{name}-{case}", **row})
                 print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
                       f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
                       flush=True)
     return {"label": args.label, "display": display.name, "hz": display.hz,
-            "resolution": [display.width, display.height], "samples": samples}
+            "resolution": list(display.pixels), "samples": samples}
 
 
 def run_reload(args, report):
@@ -463,20 +473,18 @@ def run_reload(args, report):
 
 
 def run_scale(args, report):
-    from Windows3DHighRefresh import cases, fastest_display
-
     check_duration(args)
-    display = fastest_display(SMOKE["USER"])
+    display = host.fastest_display()
     source = build_snapshot(report, stress=args.meshes, animation=args.animation, layout=args.layout, lights=args.lights,
                             shadowed=args.shadowed)
     selected = args.case or ["auto-fifo"]
     samples = []
     for trial in range(1, args.repeats + 1):
-        for name, options, place in cases(display, selected, trial, SMOKE["USER"]):
+        for name, options, place in cases(display, selected, trial):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
             options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening]
-            row = profile(runtime(source) / "RavenEngine.exe", report / name, args.meshes, not args.static, True,
+            row = profile(host.executable(runtime(source), "RavenEngine"), report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")
             log = (report / name / "run.log").read_text(encoding="utf-8", errors="replace")
@@ -485,7 +493,7 @@ def run_scale(args, report):
                                     if "Selected GPU: " in line)
             check(adapter == "auto" or selected_adapter.lower().startswith(adapter), "Wrong GPU selected")
             check(f"present={mode}" in log, "Wrong presentation mode selected")
-            check(f"Swapchain created: {display.width} x {display.height}," in log,
+            check("Swapchain created: {} x {},".format(*display.pixels) in log,
                   "The renderer did not use the selected display resolution")
             # One indirect command per lit mesh (cube, sphere), one for the opaque demo sprites and one
             # draw for the blended ones (G5, B0 contract 4); the wireframe view draws the lit commands a
@@ -495,14 +503,14 @@ def run_scale(args, report):
             print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
     return {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
             "max_fps": args.max_fps, "display": display.name, "hz": display.hz,
-            "resolution": [display.width, display.height], "samples": samples}
+            "resolution": list(display.pixels), "samples": samples}
 
 
 def run_validate(args, report):
-    debug = runtime(preset="x64-debug")
+    debug = runtime(preset=host.DEBUG)
     if args.meshes in STRESS:
-        debug = runtime(build_snapshot(report, preset="x64-debug", stress=args.meshes), "x64-debug")
-    result = profile(debug / "RavenEngine.exe", report / "vulkan",
+        debug = runtime(build_snapshot(report, preset=host.DEBUG, stress=args.meshes), host.DEBUG)
+    result = profile(host.executable(debug, "RavenEngine"), report / "vulkan",
                      args.meshes, True, False, 4 if args.meshes == 4000 else 2, capture=True)
     print(f"The {args.meshes:,}-mesh Debug render passed Vulkan validation.", flush=True)
     return result
@@ -513,6 +521,7 @@ MODES = {"measure": run_measure, "sprites": run_sprites, "showcase": run_showcas
 
 
 def main():
+    host.require_driver()
     args = parse_arguments()
     if args.mode == "generate":
         generate()

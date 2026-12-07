@@ -13,7 +13,7 @@ namespace Samples
 {
 	namespace
 	{
-		// The benchmark's live reload edit changes this value (scripts/Benchmark-Windows3D.py, hot_reload).
+		// The benchmark's live reload edit changes this value (scripts/Benchmark3D.py, hot_reload).
 		constexpr float ContinuousRotationSpeed = 1.0f;
 
 		// The angle in [-pi, pi]. std::remainder by a full turn returns an angle already in that range unchanged, so

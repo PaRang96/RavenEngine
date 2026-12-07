@@ -210,7 +210,7 @@ namespace
 
 		// Cached world transforms (M1 step 6). The first update builds every world. This benchmark has no job system,
 		// so these rows time the single-threaded world pass; the app's parallel pass is measured by the full-app
-		// benchmark's frame trace (scripts/Benchmark-Windows3D.py).
+		// benchmark's frame trace (scripts/Benchmark3D.py).
 		scene.UpdateWorldTransforms();
 		Report("World update, nothing changed (single-threaded)", entities, entities, MedianMilliseconds([&]
 		{

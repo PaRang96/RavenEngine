@@ -101,6 +101,30 @@ environment. The packager replaces the build's run paths with `@loader_path`, si
 ([README](../ThirdParty/VulkanRuntime/README.md)); without them the player build stops and names the file.
 The player README is `docs/MacPlayerReadme.txt`.
 
+## Test scripts
+
+The smoke, live-reload and benchmark scripts run on Windows and macOS with the same cases (ARCH-PLAT-04).
+`scripts/RavenHost.py` holds every OS difference: presets, file names, the window driver, displays, process CPU
+time and the frame trace's clock. On macOS it builds `scripts/MacTestDriver.m` into `out/test-driver/` and loads
+it into the engine with `DYLD_INSERT_LIBRARIES`; the driver finds the engine window and sends it keys, clicks,
+resizes and the close request on its main thread, as Windows posts window messages, so it needs no
+accessibility permission. Renamed on 2026-12-07 (older records use the old names): `Test-Windows3D.ps1` is now
+`Test-Smoke3D.py`, `Test-Windows3DLive.py` is `Test-Live3D.py`, `Benchmark-Windows3D.py` is `Benchmark3D.py`,
+`Windows3DSmoke.cpp` is `Smoke3D.cpp`, and `Windows3DHighRefresh.py` moved into `RavenHost.py` and `Benchmark3D.py`.
+
+```sh
+python3 scripts/Test-Smoke3D.py macos-debug
+python3 scripts/Test-Live3D.py macos-release
+python3 scripts/Benchmark3D.py measure current
+```
+
+- The live check passes through the Materials and Sponza scenes, which need the glTF test models
+  (`scripts/FetchTestModels.py --tool out/build/macos-debug/RavenEngine/RavenSceneTool`); it stops at the start
+  without them.
+- KosmicKrisp has no `fillModeNonSolid`, so it has no wireframe view; the engine logs that and F7 skips it.
+  `Benchmark3D.py --view wireframe` needs MoltenVK.
+- Native-resolution runs (`showcase`, `scale`) need an awake display; `caffeinate -d` keeps it awake for a run.
+
 ## Verification (2026-12-06)
 
 MacBook Pro, Apple M1 Pro, macOS 26.5.1, Apple clang 21, Vulkan SDK 1.4.363.0.
@@ -177,7 +201,22 @@ driver posts `WM_CLOSE`.
   column reads 4 and 2 because meshes are drawn indirectly.
 - Each run logged one "Fixed step dropped" warning while the scene loaded, and none during capture.
 
+### Test scripts (2026-12-07)
+
+- `Test-Smoke3D.py` passed in Debug and Release: the edited game module built from a copied game root, a failed
+  build kept it, and `Raven3DSmoke` ran under validation.
+- `Test-Live3D.py macos-debug` passed every case up to the asset cases: lit, header, vertex and compute reloads
+  and their five rejections, a resize, every debug view but wireframe, the game-rule reload, the failed game build
+  and the scene recovery. It then stopped at Materials, because the test models were not fetched.
+- `Benchmark3D.py`: `validate` (2,000 meshes, Debug, validation and screenshots), `measure` (12 cases, frame
+  p95 9.5-10.2 ms at 120 Hz), `reload` (save to present 933 ms) and `showcase` (3456 x 2234 borderless, Overlook
+  41.5 FPS, Hall 27.5 FPS on KosmicKrisp) passed.
+- Found on the way: the loader splits `VK_INSTANCE_LAYERS` at `:` outside Windows, so the live check's
+  screenshot-and-validation list now joins with the OS separator; and the frame trace's clock is not Python's
+  `perf_counter` on macOS (`RavenHost.trace_clock_ns`).
+
 Not checked yet:
+- `Test-Live3D.py` past Materials (it needs the test models), and the renamed scripts on Windows.
 - The player message's buttons (Yes showing Finder) and a crash under an attached debugger: both wait on a person at
   the Mac.
 - Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.

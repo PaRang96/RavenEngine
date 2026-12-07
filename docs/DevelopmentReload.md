@@ -29,12 +29,14 @@ cmake --build out/build/x64-debug
 
 ## Validation
 
-From a Visual Studio x64 developer shell with Python 3 and the Vulkan SDK validation and screenshot layers installed, run (Windows PowerShell 5.1 or PowerShell 7):
+From a Visual Studio x64 developer shell with Python 3.10 or newer and the Vulkan SDK validation and screenshot layers installed, run:
 
 ```powershell
-powershell -File scripts/Test-Windows3D.ps1 -Preset x64-debug -DefaultLaunch
-powershell -File scripts/Test-Windows3D.ps1 -Preset x64-release -DefaultLaunch
+python scripts/Test-Live3D.py x64-debug
+python scripts/Test-Live3D.py x64-release
 ```
+
+On macOS, use `macos-debug` and `macos-release` after `source scripts/macos-env.sh`. `scripts/RavenHost.py` drives the window on each OS.
 
 The checks build a copy of the sources and content under `out/live3d-*`, drive the stock executable, and edit only that copy. They compare rendered frames through:
 - fragment, vertex and compute shader edits, the shared headers, and five shader rejections

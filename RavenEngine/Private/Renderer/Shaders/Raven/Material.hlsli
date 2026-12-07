@@ -401,7 +401,7 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 			RavenFrameData.SkyLuminance.rgb;
 	const float3 local = RavenLocalLights(input, surface, v, roughness, f0, diffuseColor, energy);
 	float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;
-	// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)
+	// live-check: the shaded result (scripts/Test-Live3D.py inserts a tint after this line)
 	color = RavenMaskSurface(input, RavenFogSurface(input, color));
 	if (asuint(RavenFrameData.Debug.x) == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);

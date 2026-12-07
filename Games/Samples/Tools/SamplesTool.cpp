@@ -96,7 +96,7 @@ namespace
 
 	// The benchmark grids (docs/RenderingContentDesign.md, measurement 3; B0 contract 9): every mesh count, its columns
 	// and the ID its scene carries, the one list of them. Counts above 4,000 are the stress scenes (docs/GpuDrivenDesign.md,
-	// G6), generated into benchmark snapshots and never tracked in Content; scripts/Benchmark-Windows3D.py repeats the
+	// G6), generated into benchmark snapshots and never tracked in Content; scripts/Benchmark3D.py repeats the
 	// IDs. The IDs are file format: never change one.
 	struct BenchmarkSize
 	{
@@ -342,7 +342,7 @@ namespace
 	// sprites overlap opaque ones and each other's rows, with both sample textures. Zero sprites gives
 	// the control scene: the same camera and light without the wall.
 	// The sprite budget scenes' counts and IDs, generated into benchmark snapshots like the stress scenes; the IDs are
-	// file format and repeated in scripts/Benchmark-Windows3D.py.
+	// file format and repeated in scripts/Benchmark3D.py.
 	struct SpriteBenchmarkSize
 	{
 		std::uint32_t Sprites;
@@ -950,7 +950,7 @@ namespace
 	}
 
 	// The tool-made scenes and the ID each carries in its header (docs/RenderingContentDesign.md, B0 contract 9); the IDs
-	// are file format: never change one. The showcase IDs are repeated in scripts/Benchmark-Windows3D.py.
+	// are file format: never change one. The showcase IDs are repeated in scripts/Benchmark3D.py.
 	struct SceneCommand
 	{
 		std::string_view Name;

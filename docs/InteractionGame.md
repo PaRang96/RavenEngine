@@ -81,16 +81,18 @@ For a DLL-only behavior edit, change `InteractionSpeed` in InteractionGame.cpp. 
 
 Press F4 four times from Perspective in free-fly mode. Left-click the three gold pickups, then fly to the cyan exit. Each collected pickup dims and the log reports progress. The exit stays locked until every pickup is collected. The same host-owned scene, picking, goal notification and restart paths serve both objectives. The DLL owns the collection rule and writes retained components through `SceneAccess`, which also handles 3D free-fly and mesh control. Compatible DLL replacement keeps the partial collection. A valid scene save or F3 starts a new attempt.
 
-## Repeatable Windows 3D smoke
+## Repeatable 3D smoke
 
-From a Visual Studio x64 developer shell with PowerShell 7 and the Vulkan SDK validation layer installed, configure both Windows presets and run:
+From a Visual Studio x64 developer shell with Python 3.10 or newer and the Vulkan SDK validation layer installed, configure both Windows presets and run:
 
 ```powershell
-pwsh -File scripts/Test-Windows3D.ps1 -Preset x64-debug
-pwsh -File scripts/Test-Windows3D.ps1 -Preset x64-release
+python scripts/Test-Smoke3D.py x64-debug
+python scripts/Test-Smoke3D.py x64-release
 ```
 
-The script builds the opt-in `Raven3DSmoke` target. It renders both objectives through the native renderer and checks the existing scene round trips, scoped queries, exact pickup hits, completion, restart, and recovery after a malformed scene save. It creates a compatible DLL with a two-pickup exit rule, then verifies that an intentional compiler error preserves the last built DLL. The native run switches to that DLL mid-attempt, checks retained progress and the revised rule, rejects a corrupt DLL, and restores the original. Scratch content, the edited source copy, and logs are under `out/validation/windows-3d/`. The script uses neither ignored source fixtures nor CTest.
+On macOS, use `macos-debug` and `macos-release` after `source scripts/macos-env.sh`.
+
+The script builds the opt-in `Raven3DSmoke` target. It renders both objectives through the native renderer and checks the existing scene round trips, scoped queries, exact pickup hits, completion, restart, and recovery after a malformed scene save. It creates a compatible DLL with a two-pickup exit rule, then verifies that an intentional compiler error preserves the last built DLL. The native run switches to that DLL mid-attempt, checks retained progress and the revised rule, rejects a corrupt DLL, and restores the original. Scratch content, the edited source copy, and logs are under `out/validation/smoke-3d/`. The script uses neither ignored source fixtures nor CTest.
 
 ## Validation and limits
 

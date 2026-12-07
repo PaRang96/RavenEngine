@@ -1,8 +1,9 @@
-// The Windows 3D smoke test: the Samples game on the engine session, its scene and module reloads,
+// The 3D smoke test (scripts/Test-Smoke3D.py): the Samples game on the engine session, its scene and module reloads,
 // and the hierarchy edge cases (docs/DataModelDesign.md).
 
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
+#include "GameBuildConfig.hpp"
 #include "Physics/PickWorld.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "SampleComponents.hpp"
@@ -235,8 +236,9 @@ namespace
 		const auto runtime = Paths::GetExecutableDirectory();
 		const auto content = scratch / "Content";
 		fs::copy(runtime / "Games" / "Samples" / "Content", content, fs::copy_options::recursive);
-		const auto activeDll = scratch / "Samples.dll";
-		fs::copy_file(runtime / "Samples.dll", activeDll);
+		const auto moduleName = fs::path(u8"Samples") += GameBuild::ModuleSuffix;
+		const auto activeDll = scratch / moduleName;
+		fs::copy_file(runtime / moduleName, activeDll);
 		const auto originalDll = Files::ReadBinary(activeDll);
 		const auto collectionFile = content / "Levels" / "Collection.ravenscene";
 		const auto collectionBytes = Files::ReadBinary(collectionFile);
@@ -413,12 +415,12 @@ int main(int argc, char** argv)
 		if (argc != 3)
 			throw std::invalid_argument("Usage: Raven3DSmoke <empty-scratch-directory> <edited-game-dll>");
 		Run(argv[1], argv[2]);
-		std::cout << "Windows 3D smoke passed\n";
+		std::cout << "3D smoke passed\n";
 		return 0;
 	}
 	catch (const std::exception& error)
 	{
-		std::cerr << "Windows 3D smoke failed: " << error.what() << '\n';
+		std::cerr << "3D smoke failed: " << error.what() << '\n';
 		return 1;
 	}
 }

@@ -1,0 +1,378 @@
+"""The host operating system for the test scripts: build presets, binary names, the running engine's window, its
+displays and its process CPU time (ARCH-PLAT-04). Every OS difference the smoke, live-reload and benchmark scripts
+need is here, so the scripts themselves name no OS. Import it from a script in this folder.
+
+Windows drives the window with posted messages. macOS loads MacTestDriver.m into the engine (built here on first
+use) and sends it the same requests over a socket; it needs no accessibility permission. Linux has no driver yet.
+"""
+
+import ctypes
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+
+if sys.platform == "win32":
+    SYSTEM = "windows"
+elif sys.platform == "darwin":
+    SYSTEM = "macos"
+else:
+    SYSTEM = sys.platform
+
+# Debug and Release configure presets (CMakePresets.json).
+PRESETS = {"windows": ("x64-debug", "x64-release"), "macos": ("macos-debug", "macos-release")}.get(SYSTEM, ())
+DEBUG, RELEASE = PRESETS or (None, None)
+
+
+def trace_clock_ns():
+    """Now on the clock of the engine's frame trace (std::chrono::steady_clock, RAVEN_FRAME_TRACE), so script times
+    compare with the trace's start_ns and presented_ns. Windows: the performance counter, as Python's perf_counter.
+    macOS: libc++ reads CLOCK_MONOTONIC_RAW, which perf_counter does not. Linux: libstdc++ reads CLOCK_MONOTONIC."""
+    if SYSTEM == "macos":
+        return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+    if SYSTEM == "windows":
+        return time.perf_counter_ns()
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def require_driver():
+    check(SYSTEM in ("windows", "macos"), f"The test scripts have no window driver for {sys.platform} yet")
+
+
+def executable(directory, name):
+    """A program the build writes, such as RavenEngine or SamplesTool."""
+    return Path(directory) / (f"{name}.exe" if SYSTEM == "windows" else name)
+
+
+def game_module(name):
+    """The file name of a game's reloadable module."""
+    return f"{name}.dll" if SYSTEM == "windows" else f"{name}.dylib"
+
+
+def core_library():
+    """The file name of the engine library the host and modules load."""
+    return "RavenCore.dll" if SYSTEM == "windows" else "libRavenCore.dylib"
+
+
+@dataclass(frozen=True)
+class Display:
+    """A display a benchmark can fill. bounds is (x, y, width, height) in the units of the host's --borderless
+    option; pixels is the swapchain extent a window filling it gets."""
+    name: str
+    hz: float
+    bounds: tuple
+    pixels: tuple
+    handle: int = 0
+
+
+if SYSTEM == "windows":
+    from ctypes import wintypes
+
+    USER = ctypes.WinDLL("user32", use_last_error=True)
+    KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
+    KERNEL.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    KERNEL.OpenProcess.restype = wintypes.HANDLE
+    KERNEL.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    KERNEL.CloseHandle.argtypes = [wintypes.HANDLE]
+    WINDOW_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    USER.EnumWindows.argtypes = [WINDOW_CALLBACK, wintypes.LPARAM]
+    USER.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    USER.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    USER.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    USER.GetWindowRect.argtypes = USER.GetClientRect.argtypes
+    USER.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    USER.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    USER.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+    USER.MonitorFromWindow.restype = wintypes.HMONITOR
+    USER.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    # Sizes below are physical pixels, as the swapchain sees them.
+    USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+    # Virtual key and scan code of each key the scripts press.
+    KEYS = {"F4": (0x73, 0x3E), "F7": (0x76, 0x41), "Space": (0x20, 0x39), "W": (0x57, 0x11)}
+
+    def _size(window, get_rect):
+        rect = wintypes.RECT()
+        check(get_rect(window, ctypes.byref(rect)), "Could not read window dimensions")
+        return rect.right - rect.left, rect.bottom - rect.top
+
+    class Window:
+        """The engine window, driven through its message queue."""
+
+        def __init__(self, handle):
+            self.handle = handle
+
+        def post(self, message, flags=0, value=0):
+            check(USER.PostMessageW(self.handle, message, flags, value), f"Could not post {message:#x}")
+
+        def client_size(self):
+            return _size(self.handle, USER.GetClientRect)
+
+        def resize(self, width, height):
+            ow, oh = _size(self.handle, USER.GetWindowRect)
+            cw, ch = self.client_size()
+            check(USER.SetWindowPos(self.handle, None, 0, 0, ow - cw + width, oh - ch + height, 0x0016),
+                  "Could not resize sample")
+
+        def key(self, name, down):
+            vk, scan = KEYS[name]
+            bits = 1 | (scan << 16) | (0 if down else 0xC0000000)
+            self.post(0x100 if down else 0x101, vk, bits)
+
+        def click(self, x, y, down):
+            self.post(0x201 if down else 0x202, 1 if down else 0, x | (y << 16))
+
+        def close(self):
+            self.post(0x10)
+
+        def fills(self, display):
+            window, client = wintypes.RECT(), wintypes.RECT()
+            return (USER.MonitorFromWindow(self.handle, 0) == display.handle and
+                    USER.GetWindowRect(self.handle, ctypes.byref(window)) and
+                    USER.GetClientRect(self.handle, ctypes.byref(client)) and
+                    (window.left, window.top, client.right, client.bottom) == display.bounds)
+
+    class Driver:
+        """Finds the window of one launched engine process."""
+
+        def environment(self, env):
+            return env
+
+        def find_window(self, process):
+            result = None
+
+            @WINDOW_CALLBACK
+            def match(window, _):
+                nonlocal result
+                owner = wintypes.DWORD()
+                USER.GetWindowThreadProcessId(window, ctypes.byref(owner))
+                name = ctypes.create_unicode_buffer(80)
+                if (owner.value == process.pid and USER.GetClassNameW(window, name, len(name))
+                        and name.value == "RavenEngineWindow"):
+                    result = window
+                    return False
+                return True
+
+            USER.EnumWindows(match, 0)
+            return Window(result) if result else None
+
+        def close(self):
+            pass
+
+    def process_cpu_ns(pid):
+        process = KERNEL.OpenProcess(0x1000, False, pid)
+        check(process, "Could not open the benchmark process for timing")
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            check(KERNEL.GetProcessTimes(process, *(ctypes.byref(value) for value in times)),
+                  "Could not read benchmark CPU time")
+            return 100 * sum((value.dwHighDateTime << 32) | value.dwLowDateTime for value in times[2:])
+        finally:
+            KERNEL.CloseHandle(process)
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("bounds", wintypes.RECT), ("work", wintypes.RECT),
+                    ("flags", wintypes.DWORD), ("device", wintypes.WCHAR * 32)]
+
+    def displays():
+        gdi = ctypes.windll.gdi32
+        gdi.CreateDCW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPVOID)
+        gdi.CreateDCW.restype = wintypes.HDC
+        gdi.GetDeviceCaps.argtypes = (wintypes.HDC, ctypes.c_int)
+        gdi.DeleteDC.argtypes = (wintypes.HDC,)
+        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                      wintypes.LPARAM)
+        USER.EnumDisplayMonitors.argtypes = (wintypes.HDC, ctypes.POINTER(wintypes.RECT), callback, wintypes.LPARAM)
+        USER.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
+        found = []
+
+        @callback
+        def collect(handle, _dc, _rect, _data):
+            info = MonitorInfo()
+            info.size = ctypes.sizeof(info)
+            if USER.GetMonitorInfoW(handle, ctypes.byref(info)):
+                dc = gdi.CreateDCW("DISPLAY", info.device, None, None)
+                if dc:
+                    hz = gdi.GetDeviceCaps(dc, 116)  # VREFRESH
+                    gdi.DeleteDC(dc)
+                    left, top, right, bottom = (info.bounds.left, info.bounds.top, info.bounds.right,
+                                                info.bounds.bottom)
+                    size = (right - left, bottom - top)
+                    found.append(Display(info.device, hz, (left, top, *size), size, handle))
+            return True
+
+        USER.EnumDisplayMonitors(None, None, collect, 0)
+        return found
+
+elif SYSTEM == "macos":
+    # Virtual key codes from Carbon's Events.h.
+    KEYS = {"F4": 0x76, "F7": 0x62, "Space": 0x31, "W": 0x0D}
+    DRIVER_SOURCE = ROOT / "scripts/MacTestDriver.m"
+
+    def driver_library():
+        """Builds MacTestDriver.m when it is newer than its library."""
+        library = ROOT / "out/test-driver/libRavenTestDriver.dylib"
+        if not library.exists() or library.stat().st_mtime < DRIVER_SOURCE.stat().st_mtime:
+            library.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["clang", "-dynamiclib", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-framework", "AppKit",
+                            "-o", str(library), str(DRIVER_SOURCE)], check=True)
+        return library
+
+    class Window:
+        """The engine window, driven through MacTestDriver's socket."""
+
+        def __init__(self, connection):
+            self.connection = connection
+            self.stream = connection.makefile("rw", encoding="utf-8", newline="\n")
+
+        def request(self, *words):
+            self.stream.write(" ".join(str(word) for word in words) + "\n")
+            self.stream.flush()
+            reply = self.stream.readline().split()
+            check(reply and reply[0] == "ok", f"The test driver refused {' '.join(map(str, words))}: {reply}")
+            return [int(value) for value in reply[1:]]
+
+        def client_size(self):
+            return tuple(self.request("size"))
+
+        def resize(self, width, height):
+            self.request("resize", width, height)
+
+        def key(self, name, down):
+            self.request("key", KEYS[name], int(down))
+
+        def click(self, x, y, down):
+            self.request("click", x, y, int(down))
+
+        def close(self):
+            self.request("close")
+
+        def fills(self, display):
+            return tuple(self.request("placement")) == display.bounds and self.client_size() == display.pixels
+
+    class Driver:
+        """Loads the test driver into one launched engine process and finds its window."""
+
+        def __init__(self):
+            # Socket paths are limited to about 100 bytes, so the socket lives in a short temporary folder.
+            self.folder = Path(tempfile.mkdtemp(prefix="raven-"))
+            self.path = self.folder / "driver"
+            self.connection = None
+            self.window = None
+
+        def environment(self, env):
+            env["DYLD_INSERT_LIBRARIES"] = str(driver_library())
+            env["RAVEN_TEST_DRIVER"] = str(self.path)
+            return env
+
+        def find_window(self, process):
+            if self.window is None:
+                if not self.path.exists():
+                    return None
+                self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.connection.settimeout(30)
+                self.connection.connect(str(self.path))
+                self.window = Window(self.connection)
+            # "none" until the engine has created its window.
+            self.window.stream.write("size\n")
+            self.window.stream.flush()
+            return self.window if self.window.stream.readline().startswith("ok") else None
+
+        def close(self):
+            if self.connection is not None:
+                self.connection.close()
+            self.path.unlink(missing_ok=True)
+            self.folder.rmdir()
+
+    class _RusageInfo(ctypes.Structure):
+        _fields_ = [("uuid", ctypes.c_uint8 * 16), ("user_time", ctypes.c_uint64), ("system_time", ctypes.c_uint64),
+                    ("rest", ctypes.c_uint64 * 8)]
+
+    class _Timebase(ctypes.Structure):
+        _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+    _SYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+
+    def process_cpu_ns(pid):
+        info, timebase = _RusageInfo(), _Timebase()
+        check(_SYSTEM.proc_pid_rusage(pid, 0, ctypes.byref(info)) == 0, "Could not read benchmark CPU time")
+        _SYSTEM.mach_timebase_info(ctypes.byref(timebase))
+        # The times are in Mach absolute time units, which are not nanoseconds on Apple silicon.
+        return (info.user_time + info.system_time) * timebase.numer // timebase.denom
+
+    class _Rect(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("width", ctypes.c_double),
+                    ("height", ctypes.c_double)]
+
+    def displays():
+        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        graphics.CGDisplayBounds.restype = _Rect
+        graphics.CGDisplayCopyDisplayMode.restype = ctypes.c_void_p
+        for name in ("CGDisplayModeGetPixelWidth", "CGDisplayModeGetPixelHeight"):
+            getattr(graphics, name).restype = ctypes.c_size_t
+            getattr(graphics, name).argtypes = (ctypes.c_void_p,)
+        graphics.CGDisplayModeGetRefreshRate.restype = ctypes.c_double
+        graphics.CGDisplayModeGetRefreshRate.argtypes = (ctypes.c_void_p,)
+        graphics.CGDisplayModeRelease.argtypes = (ctypes.c_void_p,)
+        ids, count = (ctypes.c_uint32 * 16)(), ctypes.c_uint32()
+        check(graphics.CGGetActiveDisplayList(16, ids, ctypes.byref(count)) == 0, "Could not list the displays")
+        if count.value == 0:
+            online = ctypes.c_uint32()
+            graphics.CGGetOnlineDisplayList(16, ids, ctypes.byref(online))
+            # A sleeping display is online but not active, and a window cannot fill it.
+            check(online.value == 0, "Every display is asleep: wake one and run again")
+        found = []
+        for display in ids[:count.value]:
+            bounds = graphics.CGDisplayBounds(display)
+            mode = graphics.CGDisplayCopyDisplayMode(display)
+            try:
+                pixels = (graphics.CGDisplayModeGetPixelWidth(mode), graphics.CGDisplayModeGetPixelHeight(mode))
+                # Displays with an adaptive refresh rate, such as ProMotion panels, report 0.
+                hz = graphics.CGDisplayModeGetRefreshRate(mode)
+            finally:
+                graphics.CGDisplayModeRelease(mode)
+            # Points, from the main display's top left, as --borderless takes them on macOS.
+            placement = tuple(round(value) for value in (bounds.x, bounds.y, bounds.width, bounds.height))
+            found.append(Display(f"display {display}", hz, placement, pixels, display))
+        return found
+
+
+def fastest_display():
+    """The display with the highest refresh rate, for native-resolution measurements."""
+    require_driver()
+    found = displays()
+    check(found, "Could not find a display for the benchmark")
+    return max(found, key=lambda display: display.hz)
+
+
+def placement_options(display):
+    """Launch options that make the engine window fill display at its native resolution."""
+    return ["--borderless", *(str(value) for value in display.bounds)]
+
+
+def wait_for_window(driver, process, timeout, log):
+    require_driver()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and process.poll() is None:
+        window = driver.find_window(process)
+        if window:
+            return window
+        time.sleep(.015)
+    raise RuntimeError(f"Timed out waiting for window. See {log}")
+
+
+def launch_environment(driver, env=None):
+    """The environment for one engine launch: the caller's, plus what the driver needs."""
+    return driver.environment(dict(os.environ if env is None else env))

@@ -328,6 +328,9 @@ namespace Raven
 			Log(LogLevel::Info, gaps.empty() ? std::string("Portability subset: every feature is supported")
 				: "Portability subset lacks: " + gaps);
 		}
+		// F7 skips the view (IsRenderViewAvailable); the line says why.
+		if (!m_PhysicalDevice.FillModeNonSolid)
+			Log(LogLevel::Info, "Wireframe view unavailable: the device lacks fillModeNonSolid");
 		if (constexpr auto bindless = BindlessTextureCapacity + BindlessSamplerCount;
 			m_PhysicalDevice.MaxPerSetDescriptors < bindless)
 			Log(LogLevel::Info, "The bindless set's " + std::to_string(bindless) + " descriptors exceed this driver's " +

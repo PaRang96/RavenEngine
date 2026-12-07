@@ -20,7 +20,7 @@ Test policy (owner, 2026-11-20): keep tests minimal. Add a tracked test only to 
 - [x] `HierarchyTests` (`Tests/Gpu`, local only) guards the M1 cached world transforms: nested composition with reflected scale, the draw pass matching direct composition, parent moves, reparent/detach keeping the local transform, cycle and foreign-entity rejection, and cascade destroy. It is GPU-labeled only because `Scene` needs an `AssetStore`, which needs a renderer.
 - [x] Test presets now fail when no tests are found. Both tests pass in `x64-debug` and `x64-release` (2026-11-21).
 
-Not planned unless a milestone changes the area: math/projection, scene binary codec, assets/AssetStore, game-module compatibility, and GPU tests in CTest. The existing `scripts/Test-Windows3D.ps1` smoke and `scripts/Benchmark-Windows3D.py` stay the manual checks for rendering and reload.
+Not planned unless a milestone changes the area: math/projection, scene binary codec, assets/AssetStore, game-module compatibility, and GPU tests in CTest. The existing `scripts/Test-Smoke3D.py` smoke, `scripts/Test-Live3D.py` live check and `scripts/Benchmark3D.py` stay the manual checks for rendering and reload.
 
 ### CI
 - [x] The first run of `.github/workflows/windows.yml` passed on `15e413a`: x64-debug and x64-release built with the runner's Visual Studio 2022 toolset, and `RegistryTests` passed ([run 44762913227](https://github.com/PaRang96/RavenEngine/actions/runs/44762913227), 2026-11-21).

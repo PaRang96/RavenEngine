@@ -127,7 +127,7 @@ namespace Samples
 		UpdateInteraction(context, ActiveCamera(context.World));
 	}
 
-	// Benchmarks read the first rotor's phase from the frame trace (scripts/Benchmark-Windows3D.py).
+	// Benchmarks read the first rotor's phase from the frame trace (scripts/Benchmark3D.py).
 	void TraceSystem(SystemContext& context)
 	{
 		if (const auto* rotor = context.World.TryGet<const ECS::TransformComponent>(context.World.Find("benchmark-rotor-0")))

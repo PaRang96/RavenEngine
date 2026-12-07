@@ -40,8 +40,8 @@ M5 is one commit, `8536ac0` ("Complete hot reload with a shared reload service (
 ```powershell
 cmake --build out/build/x64-debug
 ctest --test-dir out/build/x64-debug --output-on-failure
-python scripts/Test-Windows3DLive.py x64-release
-python scripts/Benchmark-Windows3D.py scale review --meshes 50000 --view wireframe --repeats 1
+python scripts/Test-Live3D.py x64-release
+python scripts/Benchmark3D.py scale review --meshes 50000 --view wireframe --repeats 1
 ```
 
 Set `RAVEN_RELOAD_TRACE=1` for per-phase timing, and `RAVEN_FRAME_TRACE=<file.csv>` for frame timing plus the `.systems.csv` and `.reloads.csv` files beside it.

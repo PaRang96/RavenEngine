@@ -30,7 +30,7 @@ namespace Raven
 			out << sample.Metrics.*Field;
 		}
 
-		// The frame trace's columns in order; scripts/Benchmark-Windows3D.py reads them by name. The GPU pass slots
+		// The frame trace's columns in order; scripts/Benchmark3D.py reads them by name. The GPU pass slots
 		// follow, one column each.
 		constexpr TraceColumn TraceColumns[]{
 			{ "start_ns", WriteMetric<&FrameMetrics::Start> },

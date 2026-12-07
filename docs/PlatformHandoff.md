@@ -88,7 +88,7 @@ M5 ([HotReloadDesign.md](HotReloadDesign.md)) moved every reload path onto share
 - **Build processes:** shader watching ([ShaderLibrary.cpp](../RavenEngine/Private/Renderer/Shaders/ShaderLibrary.cpp)) and game builds run `cmake -P` through `Platform::StartBuildProcess` ([PlatformProcess.hpp](../RavenEngine/Private/Platform/PlatformProcess.hpp)), which takes UTF-8 arguments. Windows implements it in `Platform/Windows/Win32BuildProcess.cpp` and macOS in `Platform/Posix/PosixBuildProcess.cpp`. Linux compiles the same Posix backend but keeps `Capabilities.BuildProcesses` false until it is verified there, so shader watching logs that it is off instead of failing. The generated `GameBuildConfig.hpp` and `ShaderWatchConfig.hpp` hold their paths as escaped UTF-8 (`raven_utf8_literal`), and `raven_capture_build_environment` records `CC`, `CXX` and `PATH` for non-MSVC toolchains.
 - **Game modules:** the shared `GameModule` builds and activates the DLL. Your loader backend replaces `Fallback/FallbackGameModule.cpp` and sets `Capabilities.GameModuleReload`.
 - **DXC on your host:** the watcher runs DXC twice per compile, a `-M -MF` dependency pass and then the compile. Check that your DXC build supports `-MF`.
-- **Verify:** `scripts/Test-Windows3DLive.py` drives the Windows executable. Its cases are the checklist for a native port: shader stages, rejections, views, DLL, scene, PNG and FBX.
+- **Verify:** `scripts/Test-Live3D.py` drives the stock executable. Its cases are the checklist for a native port: shader stages, rejections, views, DLL, scene, PNG and FBX. Each OS needs a window driver in `scripts/RavenHost.py` (Windows and macOS have one).
 
 ## New platform hook for common assets
 

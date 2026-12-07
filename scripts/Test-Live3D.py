@@ -1,10 +1,8 @@
-"""Exercise the stock Windows 3D executable in a disposable source snapshot."""
+"""Exercise the stock 3D executable in a disposable source snapshot. RavenHost drives its window on each OS."""
 
 import argparse
 import contextlib
 import csv
-import ctypes
-from ctypes import wintypes
 import json
 import math
 import os
@@ -15,26 +13,11 @@ import subprocess
 import time
 import uuid
 
+import RavenHost as host
+from RavenHost import check
 from RavenSnapshot import copy_source_tree
 
 
-USER = ctypes.WinDLL("user32", use_last_error=True)
-KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
-KERNEL.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-KERNEL.OpenProcess.restype = wintypes.HANDLE
-KERNEL.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-KERNEL.CloseHandle.argtypes = [wintypes.HANDLE]
-WINDOW_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-USER.EnumWindows.argtypes = [WINDOW_CALLBACK, wintypes.LPARAM]
-USER.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-USER.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-USER.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-USER.GetWindowRect.argtypes = USER.GetClientRect.argtypes
-USER.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-USER.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                             ctypes.c_int, ctypes.c_int, wintypes.UINT]
-USER.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 # Current validation layers leave the message ID out of the text, so every line the engine's debug messenger
 # logs counts, not only those naming a VUID or SYNC-HAZARD.
 DIAGNOSTIC = rb"\[ERROR\]|VUID-|SYNC-HAZARD|Validation (?:Error|Warning)|VulkanDebugMessenger\.cpp|Cannot play audio"
@@ -49,35 +32,6 @@ def diagnostics(text, warnings):
             or (warnings and b"[WARNING]" in line and not re.search(EXPECTED_WARNING, line))]
 
 
-def check(condition, message):
-    if not condition:
-        raise RuntimeError(message)
-
-
-def find_window(pid):
-    result = None
-
-    @WINDOW_CALLBACK
-    def match(window, _):
-        nonlocal result
-        owner = wintypes.DWORD()
-        USER.GetWindowThreadProcessId(window, ctypes.byref(owner))
-        name = ctypes.create_unicode_buffer(80)
-        if owner.value == pid and USER.GetClassNameW(window, name, len(name)) and name.value == "RavenEngineWindow":
-            result = window
-            return False
-        return True
-
-    USER.EnumWindows(match, 0)
-    return result
-
-
-def size(window, get_rect):
-    rect = wintypes.RECT()
-    check(get_rect(window, ctypes.byref(rect)), "Could not read window dimensions")
-    return rect.right - rect.left, rect.bottom - rect.top
-
-
 def save(path, data):
     temp = path.with_name(f".{path.name}.smoke-tmp")
     temp.write_bytes(data)
@@ -86,7 +40,7 @@ def save(path, data):
         while True:
             try:
                 os.replace(temp, path)
-                return time.perf_counter_ns()
+                return host.trace_clock_ns()
             except PermissionError:
                 if time.monotonic() >= deadline:
                     raise
@@ -96,12 +50,13 @@ def save(path, data):
 
 
 class Sample:
-    def __init__(self, process, directory):
+    def __init__(self, process, directory, driver):
         self.process = process
         self.directory = directory
         self.log = directory / "run.log"
         self.frames = directory / "frames"
-        self.window = self.wait(lambda: find_window(process.pid), "window")
+        # Pixels, origin at the top left of the client area, on every OS.
+        self.window = host.wait_for_window(driver, process, 12, self.log)
         self.marker(b"First Vulkan frame presented")
 
     def wait(self, predicate, message, timeout=12):
@@ -119,16 +74,12 @@ class Sample:
     def marker(self, text, count=1, timeout=12):
         self.wait(lambda: self.count(text) >= count, text, timeout)
 
-    def post(self, message, flags=0, value=0):
-        check(USER.PostMessageW(self.window, message, flags, value), f"Could not post {message:#x}")
+    def key(self, name, down):
+        self.window.key(name, down)
 
-    def key(self, vk, scan, down):
-        bits = 1 | (scan << 16) | (0 if down else 0xC0000000)
-        self.post(0x100 if down else 0x101, vk, bits)
-
-    def tap(self, vk, scan):
-        self.key(vk, scan, True)
-        self.key(vk, scan, False)
+    def tap(self, name):
+        self.key(name, True)
+        self.key(name, False)
 
     def level(self, name, limit=16):
         # F4 cycles the project's scene order, which can include benchmark scenes, so keep
@@ -137,7 +88,7 @@ class Sample:
         expected = self.count(marker) + 1
         for _ in range(limit):
             loads = self.count(b"Loaded level '") + 1
-            self.tap(0x73, 0x3E)
+            self.tap("F4")
             # The glTF test scenes load for well over the default wait in Debug under synchronization validation.
             self.marker(b"Loaded level '", loads, timeout=60)
             if self.count(marker) >= expected:
@@ -145,26 +96,22 @@ class Sample:
         raise RuntimeError(f"F4 did not reach {name} within {limit} levels. See {self.log}")
 
     def resize(self, width, height):
-        ow, oh = size(self.window, USER.GetWindowRect)
-        cw, ch = size(self.window, USER.GetClientRect)
-        if (cw, ch) == (width, height):
+        if self.window.client_size() == (width, height):
             return
         marker = f"Swapchain created: {width} x {height}".encode()
         expected = self.count(marker) + 1
-        check(USER.SetWindowPos(self.window, None, 0, 0, ow - cw + width, oh - ch + height, 0x0016),
-              "Could not resize sample")
+        self.window.resize(width, height)
         self.marker(marker, expected)
 
     def pickup(self, name, x, z, count):
-        width, height = size(self.window, USER.GetClientRect)
+        width, height = self.window.client_size()
         focal = height / (2 * math.tan(math.pi / 6))
         px = round(width / 2 + focal * x / 6)
         py = round(height / 2 - focal * (z - 1.6) / 6)
-        coordinates = px | (py << 16)
         picked = f"Picked pickup-{name}".encode()
         expected = self.count(picked) + 1
-        self.post(0x201, 1, coordinates)
-        self.post(0x202, 0, coordinates)
+        self.window.click(px, py, True)
+        self.window.click(px, py, False)
         self.marker(picked, expected)
         self.marker(f"Collected {count}/3".encode())
 
@@ -184,7 +131,7 @@ class Sample:
             if len(files) < 2 or int(files[-2].stem) <= previous:
                 return None
             data = files[-2].read_bytes()
-            width, height = size(self.window, USER.GetClientRect)
+            width, height = self.window.client_size()
             header = data[:100].split(maxsplit=4)
             if len(data) < width * height * 3 or header[:4] != [b"P6", str(width).encode(),
                                                                str(height).encode(), b"255"]:
@@ -217,19 +164,22 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
         # found the bloom chain's missing write access.
         env["VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC"] = "true"
     if capture:
-        env["VK_INSTANCE_LAYERS"] = "VK_LAYER_LUNARG_screenshot;VK_LAYER_KHRONOS_validation"
+        # The loader splits layer lists at the OS path separator: ";" on Windows, ":" elsewhere.
+        env["VK_INSTANCE_LAYERS"] = os.pathsep.join(("VK_LAYER_LUNARG_screenshot", "VK_LAYER_KHRONOS_validation"))
         env["VK_SCREENSHOT_FRAMES"] = "0-16000-20"
         env["VK_SCREENSHOT_DIR"] = str(directory / "frames")
         (directory / "frames").mkdir()
+    driver = host.Driver()
+    env = host.launch_environment(driver, env)
     with (directory / "run.log").open("wb") as log:
         # The warning panel stays off: transient warnings must not enter compared screenshots, and the
         # checks read every problem from the log instead.
         process = subprocess.Popen([str(executable), "--no-warning-panel", *args], cwd=directory, env=env,
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
-            sample = Sample(process, directory)
+            sample = Sample(process, directory, driver)
             yield sample
-            sample.post(0x10)
+            sample.window.close()
             check(process.wait(timeout=10) == 0, f"Sample did not exit cleanly. See {sample.log}")
             problems = diagnostics(sample.log.read_bytes(), validate)
             check(not problems, f"Native diagnostics in {sample.log}, first: "
@@ -238,11 +188,12 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
             if process.poll() is None:
                 process.kill()
                 process.wait()
+            driver.close()
 
 
 LIT_SHADER_PRESENTED = b"Lit shader reload presented:"
 # A comment marker after RavenShade's color sum, so edits to the sum itself never move the fixture.
-HEADER_MARKER = b"// live-check: the shaded result (scripts/Test-Windows3DLive.py inserts a tint after this line)"
+HEADER_MARKER = b"// live-check: the shaded result (scripts/Test-Live3D.py inserts a tint after this line)"
 
 
 class LiveFiles:
@@ -291,10 +242,10 @@ class LiveRun:
         self.measurements[name] = (start, int(lines[-1]), "presentation clock")
 
     def observed(self, name, start, unseen="observed publication", seen="observed changed screenshot"):
-        self.measurements[name] = (start, time.perf_counter_ns(), seen if self.capture else unseen)
+        self.measurements[name] = (start, host.trace_clock_ns(), seen if self.capture else unseen)
 
     def rejected(self, name, start):
-        self.rejections[name] = (start, time.perf_counter_ns())
+        self.rejections[name] = (start, host.trace_clock_ns())
 
 
 def tinted_header(original):
@@ -424,14 +375,17 @@ def render_views(run, warm_image):
     """F7 cycles every debug view once and returns to the shaded view."""
     app = run.app
     previous = warm_image
-    for view in ("unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
-                 "overdraw"):
+    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw"]
+    # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view; F7 skips it.
+    if app.count(b"Wireframe view unavailable") > 0:
+        views.remove("wireframe")
+    for view in views:
         count = app.count(b"Render view: ") + 1
-        app.tap(0x76, 0x41)
+        app.tap("F7")
         app.marker(f"Render view: {view}".encode(), 1)
         check(app.count(b"Render view: ") == count, "F7 did not select one view")
         previous = run.screenshot(f"view-{view}", previous, True)
-    app.tap(0x76, 0x41)
+    app.tap("F7")
     app.marker(b"Render view: shaded")
     run.screenshot("view-shaded", warm_image, False)
 
@@ -471,11 +425,11 @@ def game_and_scene_reloads(run, warm_image):
     run.rejected("failed-game-build", start)
     run.screenshot("failed-dll-retained", edited_image, False)
     app.pickup("center", 0, .85, 2)
-    app.key(0x57, 0x11, True)
+    app.key("W", True)
     try:
         app.marker(b"Goal completed.", timeout=6)
     finally:
-        app.key(0x57, 0x11, False)
+        app.key("W", False)
     check(app.count(b"Collected 3/3") == 0, "Revised two-pickup rule did not remain active")
 
     count = app.count(activation) + 1
@@ -575,6 +529,9 @@ def reload_report(run, trace):
 
 
 def live(executable, source, directory, capture=True):
+    # F4 passes through Materials and Sponza, which load only with the test models; without them it stops there.
+    check(any((source / "Games/Samples/Content/External/Khronos").glob("*/*")),
+          "The live check needs the glTF test models: run scripts/FetchTestModels.py with --tool first.")
     files = LiveFiles(source)
     originals = {path: path.read_bytes() for path in files.all()}
     try:
@@ -621,29 +578,17 @@ def summary(values):
     return {f"p{percent}": values[math.ceil(len(values) * percent / 100) - 1] for percent in (50, 95, 99)}
 
 
-def process_cpu_ns(pid):
-    process = KERNEL.OpenProcess(0x1000, False, pid)
-    check(process, "Could not open the benchmark process for timing")
-    try:
-        times = [wintypes.FILETIME() for _ in range(4)]
-        check(KERNEL.GetProcessTimes(process, *(ctypes.byref(value) for value in times)),
-              "Could not read benchmark CPU time")
-        return 100 * sum((value.dwHighDateTime << 32) | value.dwLowDateTime for value in times[2:])
-    finally:
-        KERNEL.CloseHandle(process)
-
-
 def idle(executable, directory, args):
     with run_sample(executable, directory, args) as app:
         app.resize(600, 400)
         for name in ("Gallery", "Assemblies", "Puzzle", "Collection"):
             app.level(name)
         time.sleep(2)
-        start = time.perf_counter_ns()
-        cpu_start = process_cpu_ns(app.process.pid)
+        start = host.trace_clock_ns()
+        cpu_start = host.process_cpu_ns(app.process.pid)
         time.sleep(8)
-        cpu_end = process_cpu_ns(app.process.pid)
-        end = time.perf_counter_ns()
+        cpu_end = host.process_cpu_ns(app.process.pid)
+        end = host.trace_clock_ns()
         if args:
             check(not re.search(rb"Watching (?:project|scene|asset|lit fragment)|Building game module in background",
                                 app.log.read_bytes()), "Source watcher ran under --no-watch")
@@ -669,7 +614,8 @@ def validated_graph(executable, directory, anti_aliasing):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("preset", choices=("x64-debug", "x64-release"))
+    host.require_driver()
+    parser.add_argument("preset", choices=host.PRESETS)
     preset = parser.parse_args().preset
     repo = Path(__file__).resolve().parent.parent
     report = repo / "out" / f"live3d-{preset}-{uuid.uuid4().hex[:7]}"
@@ -687,13 +633,13 @@ def main():
             raise RuntimeError(f"Isolated build failed. See {report / 'build.log'}") from error
 
     runtime = source / "out" / "build" / preset / "RavenEngine"
-    executable = runtime / "RavenEngine.exe"
+    executable = host.executable(runtime, "RavenEngine")
     results = {"reloads": live(executable, source, report / "live")}
     print("Default launch and live reload checks passed.", flush=True)
     for anti_aliasing in ("taa", "smaa"):
         validated_graph(executable, report / f"validated-{anti_aliasing}", anti_aliasing)
     print("Validated TAA and SMAA graphs passed.", flush=True)
-    if preset == "x64-release":
+    if preset == host.RELEASE:
         results["reloads_without_layers"] = live(executable, source, report / "live-no-layers", capture=False)
         results["idle_samples"] = []
         for index, args in enumerate((("--no-watch",), (), (), ("--no-watch",), ("--no-watch",), ())):
@@ -702,11 +648,11 @@ def main():
             results["idle_samples"].append({"mode": label, **sample})
         relocated = report / "relocated"
         relocated.mkdir()
-        for name in ("RavenEngine.exe", "RavenCore.dll", "Samples.dll"):
+        for name in (executable.name, host.core_library(), host.game_module("Samples")):
             shutil.copy2(runtime / name, relocated / name)
         shutil.copytree(runtime / "Content", relocated / "Content")
         shutil.copytree(runtime / "Games", relocated / "Games")
-        with run_sample(relocated / "RavenEngine.exe", report / "relocated-run", ("--no-watch",)) as app:
+        with run_sample(relocated / executable.name, report / "relocated-run", ("--no-watch",)) as app:
             app.marker(b"using staged content")
             for name in ("Gallery", "Assemblies", "Puzzle", "Collection"):
                 app.level(name)

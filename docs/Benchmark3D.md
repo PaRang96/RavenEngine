@@ -10,23 +10,23 @@ The benchmark scene IDs are registered in the development project. The public pr
 
 ## Repeat the measurements
 
-From the Visual Studio x64 developer shell, build the Release host and run the benchmark:
+From the Visual Studio x64 developer shell, build the Release host and run the benchmark. On macOS the same commands run after `source scripts/macos-env.sh` with the `macos-release` and `macos-debug` builds ([MacOSBuild.md](MacOSBuild.md#test-scripts)):
 
 ```powershell
 cmake --build out/build/x64-release --parallel 4
-python scripts/Benchmark-Windows3D.py measure current
+python scripts/Benchmark3D.py measure current
 ```
 
-For regeneration, run `python scripts/Benchmark-Windows3D.py generate` using the built scene tool. Rebuild to stage the regenerated source bytes. The direct launch uses the default watcher set. Adding `--no-watch` uses the staged copy of the same scene. The measurement command checks those copies before running.
+For regeneration, run `python scripts/Benchmark3D.py generate` using the built scene tool. Rebuild to stage the regenerated source bytes. The direct launch uses the default watcher set. Adding `--no-watch` uses the staged copy of the same scene. The measurement command checks those copies before running.
 
 The Release driver uses a 1280 × 720 drawable extent, a stationary camera, 1.5 seconds of warmup, and four seconds of capture per run. By default it covers all 12 workload, movement, and watch combinations three times and reverses the order on the middle repetition. The measured runs use the normal renderer without the validation and screenshot layers. Allow the benchmark to run without other simultaneous builds or captures.
 
 Each invocation writes an ignored `out/benchmark-measure-*` directory. Each run has a native log, `frames.csv`, and a percentile summary. The parent directory has `results.json`. Percentiles use nearest rank. Frame interval measures consecutive frame starts, including the default frame pacing. Stage timings measure elapsed host time in the measured scopes. The mesh-world column measures the full ancestor composition for submitted scene meshes. The remaining scene gather excludes that time. Renderer preparation, recording and submission, the frame-slot fence, image acquisition, and the present call are reported separately. GPU timestamps bracket the recorded render pass and are read without a query wait when a completed frame slot is reused. The raw trace names the originating frame of each GPU result.
 
 ```powershell
-python scripts/Benchmark-Windows3D.py reload
+python scripts/Benchmark3D.py reload
 cmake --build out/build/x64-debug --parallel 4
-python scripts/Benchmark-Windows3D.py validate
+python scripts/Benchmark3D.py validate
 ```
 
 The reload check uses an isolated source snapshot, modifies the continuous rotation speed in the existing game DLL, and compares the first new phase against the last old phase plus one update at the new speed. It also checks the original and replacement speeds and rejects unexpected scene recreation. Save-to-present measures the first successful presentation handoff with the updated motion. The validation command uses the Vulkan validation and screenshot layers for a separate 2,000-mesh Debug run.
@@ -77,9 +77,9 @@ Local evidence is under `out/benchmark-measure-3zwko8li` (baseline), `out/benchm
 From the Visual Studio x64 developer shell, use the `scale` command to build a disposable Release host in `out/`, open it on the fastest connected display at its current resolution, and run the 4,000-mesh animated level with the default watchers. The disposable host offers explicit tear-free presentation and graphics adapter selection, with its drawable-frame sleep disabled. `auto-fifo` selects the first compatible adapter and standard VSync. `auto-mailbox` selects the first compatible adapter and requests mailbox presentation. The command checks the actual presentation mode, resolution, animation speed, and 4,004 draw calls.
 
 ```powershell
-python scripts/Benchmark-Windows3D.py scale current --case intel-fifo --case nvidia-mailbox
-python scripts/Benchmark-Windows3D.py reload --meshes 4000
-python scripts/Benchmark-Windows3D.py validate --meshes 4000
+python scripts/Benchmark3D.py scale current --case intel-fifo --case nvidia-mailbox
+python scripts/Benchmark3D.py reload --meshes 4000
+python scripts/Benchmark3D.py validate --meshes 4000
 ```
 
 The scale example uses the Intel-connected 165 Hz display at 2560 × 1440, testing Intel with VSync and NVIDIA with mailbox in alternating order for three runs each. Use `--case auto-fifo` to measure a machine with a single adapter. The `validate` command uses the built `x64-debug` host. Each capture saves frame traces and result summaries. CPU preparation is frame work minus elapsed time measured in the frame-slot fence, image acquisition, and queue-present call. This measures elapsed time on the frame thread and can still include scheduling or driver work inside other calls. GPU timestamps cover the recorded render pass. Frame rates and intervals describe Raven's frame production and presentation handoff. Physical panel refresh and actual scanout would require a separate display timing capture.
