@@ -1,15 +1,16 @@
 #pragma once
 
-// macOS follows Windows through these interfaces (M4). Until a backend lands, Platform/Fallback/
-// provides it and the value here stays false; the backend's change sets it.
+// macOS follows Windows through these interfaces (M4). Build processes and game modules come from
+// Platform/Posix/, the directory watch, key names and crash reports from Platform/Mac/. An area
+// without a backend is provided by Platform/Fallback/ and stays false here until its backend lands.
 namespace Raven::Platform
 {
 	inline constexpr PlatformCapabilities Capabilities{
 		.Name = "macOS",
-		.BuildProcesses = false,
-		.GameModuleReload = false,
-		.NativeDirectoryWatch = false,
-		.NativeKeyNames = false,
-		.CrashDumps = false,
+		.BuildProcesses = true,
+		.GameModuleReload = true,
+		.NativeDirectoryWatch = true,
+		.NativeKeyNames = true,
+		.CrashDumps = true,
 	};
 }

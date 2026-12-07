@@ -64,7 +64,7 @@ namespace Raven
 		VkDescriptorPool m_BindlessPool = VK_NULL_HANDLE;
 		VkDescriptorSet m_BindlessSet = VK_NULL_HANDLE;
 		// Clamp and repeat (FD-21), at bindless binding 1.
-		static constexpr std::size_t SamplerCount = 2;
+		static constexpr std::size_t SamplerCount = BindlessSamplerCount;
 		std::array<VkSampler, SamplerCount> m_Samplers{};
 		struct ElementClass
 		{

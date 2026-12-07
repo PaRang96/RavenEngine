@@ -181,6 +181,10 @@ execute_process(
         [==[-DCMAKE_BUILD_TYPE=@CMAKE_BUILD_TYPE@]==]
         [==[-DCMAKE_CXX_COMPILER=@CMAKE_CXX_COMPILER@]==]
         [==[-DCMAKE_MAKE_PROGRAM=@CMAKE_MAKE_PROGRAM@]==]
+        # The host's macOS SDK, minimum system and architectures; empty, and so ignored, elsewhere.
+        [==[-DCMAKE_OSX_SYSROOT=@CMAKE_OSX_SYSROOT@]==]
+        [==[-DCMAKE_OSX_DEPLOYMENT_TARGET=@CMAKE_OSX_DEPLOYMENT_TARGET@]==]
+        [==[-DCMAKE_OSX_ARCHITECTURES=@CMAKE_OSX_ARCHITECTURES@]==]
         [==[-DCMAKE_CXX_FLAGS=@CMAKE_CXX_FLAGS@]==]
         [==[-DCMAKE_CXX_FLAGS_DEBUG=@CMAKE_CXX_FLAGS_DEBUG@]==]
         [==[-DCMAKE_CXX_FLAGS_RELEASE=@CMAKE_CXX_FLAGS_RELEASE@]==]

@@ -9,14 +9,25 @@ if(WIN32)
     endif()
 elseif(APPLE)
     set(raven_native_directory "Mac")
-    set(raven_platform_fallbacks FallbackBuildProcess FallbackDiagnostics FallbackGameModule FallbackKeyNames PollDirectoryWatch)
+    # Players are packaged where they have been checked: Apple silicon.
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" AND (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+        set(raven_player_platform "macos-arm64")
+        set(raven_player_readme "${PROJECT_SOURCE_DIR}/docs/MacPlayerReadme.txt")
+    endif()
     target_compile_options(RavenCore PRIVATE
         $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
     )
     find_library(COCOA_LIBRARY Cocoa REQUIRED)
     find_library(QUARTZCORE_LIBRARY QuartzCore REQUIRED)
+    # SecRandomCopyBytes for Platform::FillRandomBytes (Mac/MacRandom.cpp).
+    find_library(SECURITY_LIBRARY Security REQUIRED)
+    # FSEvents for Platform::DirectoryWatch (Mac/MacDirectoryWatch.cpp).
+    find_library(CORESERVICES_LIBRARY CoreServices REQUIRED)
+    # Text Input Sources and UCKeyTranslate for Platform::GetNativeKeyName (Mac/MacKeyNames.cpp).
+    find_library(CARBON_LIBRARY Carbon REQUIRED)
     target_compile_definitions(RavenCore PRIVATE _UNICODE)
-    target_link_libraries(RavenCore PRIVATE ${COCOA_LIBRARY} ${QUARTZCORE_LIBRARY})
+    target_link_libraries(RavenCore PRIVATE ${COCOA_LIBRARY} ${QUARTZCORE_LIBRARY} ${SECURITY_LIBRARY}
+        ${CORESERVICES_LIBRARY} ${CARBON_LIBRARY})
 
     # The loader opens the validation layer dynamically; Homebrew's manifest
     # names only the dylib, so Debug builds need its directory in the runpath.
@@ -35,8 +46,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-xkb)
     set(raven_native_directory "Linux")
-    set(raven_platform_fallbacks FallbackBuildProcess FallbackDiagnostics FallbackGameModule FallbackKeyNames PollDirectoryWatch)
-    target_link_libraries(RavenCore PRIVATE PkgConfig::XCB)
+    # Posix/ supplies build processes and game modules; their capabilities stay off until Linux verifies them.
+    set(raven_platform_fallbacks FallbackDiagnostics FallbackKeyNames PollDirectoryWatch)
+    target_link_libraries(RavenCore PRIVATE PkgConfig::XCB ${CMAKE_DL_LIBS})
 else()
     message(FATAL_ERROR "A window backend is not implemented for this platform yet")
 endif()

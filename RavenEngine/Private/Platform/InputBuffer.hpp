@@ -22,6 +22,8 @@ namespace Raven
 		void SetFocused(bool focused);
 		void ReleaseAllMouseButtons();
 		bool HasMouseButtonDown() const;
+		// The pending state, for backends whose events report a modifier change without saying which key.
+		bool IsKeyDown(Key key) const;
 
 	private:
 		InputState m_Pending{};

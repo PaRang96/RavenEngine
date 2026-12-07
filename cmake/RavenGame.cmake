@@ -35,6 +35,14 @@ function(raven_add_game name)
         # reloading, not by Edit and Continue.
         set_property(TARGET ${name} PROPERTY MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:ProgramDatabase>")
     endif()
+    if(APPLE)
+        # The host loads <Name><ModuleSuffix> (GameBuildConfig.hpp), so no "lib" prefix. Its dependencies
+        # resolve from the module's folder, then the application folder, as the Windows loader searches
+        # (AA2-HR-07); the run path is the same in the build tree and in players, so no build-tree path
+        # is written into the module.
+        set_target_properties(${name} PROPERTIES PREFIX ""
+            BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path;@executable_path" INSTALL_NAME_DIR "@rpath")
+    endif()
     # <format> dominates a one-file game edit; this PCH cut its compile from 1.75 to 1.0 s
     # (docs/HotReloadDesign.md, H5). Since M6C the game-facing engine headers (systems, input
     # mapping, UI, sound, physics) cost a one-file edit more than <format> did, so they are
@@ -46,14 +54,21 @@ function(raven_add_game name)
     raven_enable_precompiled_headers(${name} <cmath> <exception> <format> <numbers>
         <Raven/Core/GameSystems.hpp> <Raven/Core/Log.hpp> <Raven/Scene/SceneCommands.hpp>
         ${game_component_headers})
-    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RAVEN_GAME_OUTPUT}")
-
-    # Linker PDB files are not removed by Ninja's ordinary clean rule.
-    set(pdb "$<TARGET_PDB_FILE:${name}>")
-    set_property(TARGET ${name} APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${pdb}")
+    # A DLL is a runtime output on Windows; a shared library is a library output elsewhere.
+    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RAVEN_GAME_OUTPUT}"
+        LIBRARY_OUTPUT_DIRECTORY "${RAVEN_GAME_OUTPUT}")
 
     # Expected runtime artifacts are derived from the target, not registered by hand.
-    # The configurations in RAVEN_DEBUG_INFO_CONFIGS produce a linker PDB.
-    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/GameOutputs.txt" CONTENT
-        "$<TARGET_FILE:${name}>\n$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:${pdb}\n>")
+    if(MSVC)
+        # Linker PDB files are not removed by Ninja's ordinary clean rule.
+        set(pdb "$<TARGET_PDB_FILE:${name}>")
+        set_property(TARGET ${name} APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${pdb}")
+        # The configurations in RAVEN_DEBUG_INFO_CONFIGS produce a linker PDB.
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/GameOutputs.txt" CONTENT
+            "$<TARGET_FILE:${name}>\n$<$<CONFIG:${RAVEN_DEBUG_INFO_CONFIGS}>:${pdb}\n>")
+    else()
+        # Clang keeps debug information in the objects, which a debugger finds through the module's debug
+        # map; packaging gathers it into a dSYM beside the package (docs/PlayerBuild.md).
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/GameOutputs.txt" CONTENT "$<TARGET_FILE:${name}>\n")
+    endif()
 endfunction()

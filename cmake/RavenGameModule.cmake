@@ -1,11 +1,15 @@
 # Game roots (docs/DataModelDesign.md, FD-17): every Games/<Name> folder with a CMakeLists.txt is
 # one game with its own module, content and child build. The standalone child links a completed
-# import library, without a build edge back to a loaded RavenCore.dll or host executable.
-set(RAVEN_GAME_DEFAULT OFF)
-if(WIN32 AND MSVC AND CMAKE_GENERATOR STREQUAL "Ninja")
-    set(RAVEN_GAME_DEFAULT ON)
+# import library (Windows) or the engine's shared library (macOS), without a build edge back to a
+# loaded RavenCore or host executable.
+# The toolchains whose module loader is verified (docs/PlatformHandoff.md): MSVC on Windows and
+# AppleClang on macOS, each with single-config Ninja. Linux compiles the same POSIX loader but does
+# not build modules until it is verified there.
+set(RAVEN_GAME_SUPPORTED OFF)
+if(CMAKE_GENERATOR STREQUAL "Ninja" AND ((WIN32 AND MSVC) OR APPLE))
+    set(RAVEN_GAME_SUPPORTED ON)
 endif()
-option(RAVEN_BUILD_GAME_MODULE "Build the Windows development game modules" ${RAVEN_GAME_DEFAULT})
+option(RAVEN_BUILD_GAME_MODULE "Build the development game modules" ${RAVEN_GAME_SUPPORTED})
 set(RAVEN_DEFAULT_GAME "Samples" CACHE STRING "The game root RavenEngine runs without --game")
 
 set(RAVEN_GAMES)
@@ -26,8 +30,8 @@ set(RAVEN_GAME_BUILD_ROOT "${CMAKE_CURRENT_BINARY_DIR}/GameBuild")
 include("${PROJECT_SOURCE_DIR}/cmake/RavenBuildEnvironment.cmake")
 set(RAVEN_GAME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:RavenCore>")
 if(RAVEN_BUILD_GAME_MODULE)
-    if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_GENERATOR STREQUAL "Ninja")
-        message(FATAL_ERROR "Game module builds currently require Windows, MSVC and single-config Ninja")
+    if(NOT RAVEN_GAME_SUPPORTED)
+        message(FATAL_ERROR "Game module builds currently require single-config Ninja with MSVC on Windows or AppleClang on macOS")
     endif()
     set(RAVEN_GAME_ENABLED true)
     include("${PROJECT_SOURCE_DIR}/cmake/GameContract.cmake")

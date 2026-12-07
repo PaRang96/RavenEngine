@@ -298,11 +298,11 @@ namespace Raven
 		  m_FrameLayout(m_Device),
 		  m_Timeline(m_Device),
 		  m_Uploads(m_Device, m_PhysicalDevice, m_Timeline),
-		  m_GpuScene(m_Device, m_PhysicalDevice, m_Timeline,
+		  m_GpuScene(m_Device, m_Timeline,
 			  m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Cull)),
 		  m_DepthRange(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
 			  m_Shaders.Get(ShaderProgram::DepthRange)),
-		  m_Environment(m_Device, m_PhysicalDevice, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
+		  m_Environment(m_Device, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
 		  m_Exposure(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
 			  m_Shaders.Get(ShaderProgram::ExposureHistogram)),
 		  m_Lights(m_Device, m_Timeline, m_FrameLayout.Get(), m_Shaders.Get(ShaderProgram::LightClusters)),
@@ -312,14 +312,27 @@ namespace Raven
 			  m_Shaders.Get(ShaderProgram::BloomUp)),
 		  m_Outlines(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::OutlineEdges))
 	{
-		Log(LogLevel::Info,
-			std::string("Selected GPU: ") +
-			m_PhysicalDevice.Properties.deviceName);
+		Log(LogLevel::Info, std::string("Selected GPU: ") + m_PhysicalDevice.Properties.deviceName +
+			(m_PhysicalDevice.Driver.empty() ? "" : " (" + m_PhysicalDevice.Driver + ")"));
 
 		Log(LogLevel::Info,
 			"Vulkan " + std::to_string(VK_API_VERSION_MAJOR(m_PhysicalDevice.Properties.apiVersion)) + "." +
 			std::to_string(VK_API_VERSION_MINOR(m_PhysicalDevice.Properties.apiVersion)) +
 			" device");
+
+		if (m_PhysicalDevice.PortabilitySubset)
+		{
+			std::string gaps;
+			for (const auto& gap : m_PhysicalDevice.PortabilityGaps)
+				gaps += (gaps.empty() ? "" : ", ") + gap;
+			Log(LogLevel::Info, gaps.empty() ? std::string("Portability subset: every feature is supported")
+				: "Portability subset lacks: " + gaps);
+		}
+		if (constexpr auto bindless = BindlessTextureCapacity + BindlessSamplerCount;
+			m_PhysicalDevice.MaxPerSetDescriptors < bindless)
+			Log(LogLevel::Info, "The bindless set's " + std::to_string(bindless) + " descriptors exceed this driver's " +
+				"guaranteed " + std::to_string(m_PhysicalDevice.MaxPerSetDescriptors) + " per set; it creates the set " +
+				"anyway, and the validation layer reports VUID-vkCreateDescriptorSetLayout-support-09582");
 
 		Log(LogLevel::Info,
 			"Queue families: graphics=" +
@@ -396,11 +409,6 @@ namespace Raven
 
 	namespace
 	{
-		bool IsLitProgram(ShaderProgram program)
-		{
-			return GetReloadGroup(program) == ShaderReloadGroup::Lit;
-		}
-
 		std::string ProgramNames(const std::vector<ShaderLibrary::Candidate>& candidates)
 		{
 			std::string names;

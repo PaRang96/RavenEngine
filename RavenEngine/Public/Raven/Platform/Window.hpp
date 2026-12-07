@@ -24,10 +24,11 @@ namespace Raven
 		std::string Title = "RavenEngine";
 		std::uint32_t Width = 1280;
 		std::uint32_t Height = 720;
-		// Top-left corner in virtual-screen pixels; unset lets the system place the window.
+		// Top-left corner in virtual-screen pixels (on macOS, points from the primary display's top-left,
+		// the unit Width and Height use there); unset lets the system place the window.
 		std::optional<WindowPosition> Position;
 		// No frame, and kept above other windows, so Width x Height is the whole window (for
-		// measurements that must cover one display). Windows only so far; other backends ignore it.
+		// measurements that must cover one display). Windows and macOS; the Linux backend ignores it.
 		bool Borderless = false;
 	};
 

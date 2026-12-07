@@ -1,13 +1,12 @@
 #include "Platform/PlatformDiagnostics.hpp"
+#include "Platform/CrashReports.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Platform/Windows/Win32Error.hpp"
 
 #include <Windows.h>
 #include <DbgHelp.h>
 
-#include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -15,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <vector>
 
 // The Windows diagnostics area: the crash handler (docs/ReleaseDesign.md, R2) and the debugger break (R3). A crashed
 // thread may have almost no stack left (a stack overflow), so it only wakes a writer thread started at install and
@@ -27,13 +25,7 @@ namespace Raven::Platform
 {
 	namespace
 	{
-		// Crash reports kept in the folder, the new one included.
-		constexpr std::size_t KeptReports = 10;
-		// How long a crashed thread waits for the report before the process ends anyway. Shortening it waits for a
-		// forced crash measured in a full game (job workers, a larger dump, a scanned disk), not only the small R2 probe.
-		constexpr DWORD ReportTimeoutMs = 60'000;
-		// Report folders tried for one second's time stamp before giving up.
-		constexpr int MaxReportNameAttempts = 100;
+		constexpr auto ReportTimeoutMs = static_cast<DWORD>(CrashReportTimeout.count());
 		// The writer thread's stack: it runs the report on its own stack, never the crashed thread's.
 		constexpr SIZE_T WriterStackBytes = 256 * 1024;
 		// Exception codes the handler raises itself, so the fatal runtime checks reach the same filter
@@ -112,37 +104,6 @@ namespace Raven::Platform
 				reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(module));
 		}
 
-		// Keeps the newest KeptReports - 1 report folders, so the new one makes KeptReports.
-		void PruneReports(const std::filesystem::path& folder)
-		{
-			std::vector<std::filesystem::path> reports;
-			std::error_code error;
-			for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
-				if (entry->is_directory(error))
-					reports.push_back(entry->path());
-			// Names are UTC times, so name order is age order.
-			std::ranges::sort(reports);
-			while (reports.size() >= KeptReports)
-			{
-				std::filesystem::remove_all(reports.front(), error);
-				reports.erase(reports.begin());
-			}
-		}
-
-		std::filesystem::path MakeReportFolder(const std::filesystem::path& folder)
-		{
-			std::filesystem::create_directories(folder);
-			PruneReports(folder);
-			const auto stamp = std::format("{:%Y%m%d-%H%M%S}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
-			for (int attempt = 1; attempt <= MaxReportNameAttempts; ++attempt)
-			{
-				auto report = folder / PathFromUtf8(attempt == 1 ? stamp : std::format("{}-{}", stamp, attempt));
-				if (std::filesystem::create_directory(report))
-					return report;
-			}
-			throw std::runtime_error("no free crash report name");
-		}
-
 		bool WriteDump(const std::filesystem::path& path, EXCEPTION_POINTERS* pointers, DWORD threadId)
 		{
 			const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -169,7 +130,7 @@ namespace Raven::Platform
 		std::filesystem::path WriteReport(HandlerState& state)
 		{
 			const auto& record = *state.Pointers->ExceptionRecord;
-			const auto report = MakeReportFolder(state.Description.Folder);
+			const auto report = MakeCrashReportFolder(state.Description.Folder);
 			const bool dumped = WriteDump(report / "crash.dmp", state.Pointers, state.ThreadId);
 			// A raised exception's address is RaiseException itself; only a processor fault's address says
 			// where the code failed. The dump has the full stack either way.

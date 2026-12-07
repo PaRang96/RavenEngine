@@ -1,3 +1,5 @@
+// VkPhysicalDevicePortabilitySubsetFeaturesKHR is a provisional (beta) structure; only this file reads it.
+#define VK_ENABLE_BETA_EXTENSIONS
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
 #include "Renderer/Vulkan/VulkanCommands.hpp"
@@ -6,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Raven
@@ -76,6 +79,39 @@ namespace Raven
 			};
 		}
 
+		// The portability subset's features the device lacks, by name.
+		std::vector<std::string> QueryPortabilityGaps(VkPhysicalDevice device)
+		{
+			VkPhysicalDevicePortabilitySubsetFeaturesKHR subset{};
+			subset.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR;
+			VkPhysicalDeviceFeatures2 features{};
+			features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+			features.pNext = &subset;
+			vkGetPhysicalDeviceFeatures2(device, &features);
+			const std::pair<VkBool32, const char*> named[]
+			{
+				{ subset.constantAlphaColorBlendFactors, "constantAlphaColorBlendFactors" },
+				{ subset.events, "events" },
+				{ subset.imageViewFormatReinterpretation, "imageViewFormatReinterpretation" },
+				{ subset.imageViewFormatSwizzle, "imageViewFormatSwizzle" },
+				{ subset.imageView2DOn3DImage, "imageView2DOn3DImage" },
+				{ subset.multisampleArrayImage, "multisampleArrayImage" },
+				{ subset.mutableComparisonSamplers, "mutableComparisonSamplers" },
+				{ subset.pointPolygons, "pointPolygons" },
+				{ subset.samplerMipLodBias, "samplerMipLodBias" },
+				{ subset.separateStencilMaskRef, "separateStencilMaskRef" },
+				{ subset.shaderSampleRateInterpolationFunctions, "shaderSampleRateInterpolationFunctions" },
+				{ subset.tessellationIsolines, "tessellationIsolines" },
+				{ subset.tessellationPointMode, "tessellationPointMode" },
+				{ subset.triangleFans, "triangleFans" },
+				{ subset.vertexAttributeAccessBeyondStride, "vertexAttributeAccessBeyondStride" },
+			};
+			std::vector<std::string> gaps;
+			for (const auto& [supported, name] : named)
+				if (supported != VK_TRUE)
+					gaps.emplace_back(name);
+			return gaps;
+		}
 	}
 
 	VulkanPhysicalDevice SelectVulkanPhysicalDevice(
@@ -95,15 +131,20 @@ namespace Raven
 		std::vector<std::string> rejected;
 		// Prefer a discrete GPU, then an integrated one, or the reverse when asked; enumeration
 		// order breaks ties. Order alone is no preference: on hybrid laptops it depends on the driver.
+		// Between drivers for one kind of GPU, the one whose limits guarantee the bindless set wins (on macOS,
+		// KosmicKrisp over MoltenVK when both are installed).
 		const bool integratedFirst = preference == GpuPreference::Integrated;
-		const auto rank = [integratedFirst](VkPhysicalDeviceType type)
+		const auto rank = [integratedFirst](const VulkanPhysicalDevice& device)
 		{
-			switch (type)
+			int type = 0;
+			switch (device.Properties.deviceType)
 			{
-			case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return integratedFirst ? 1 : 2;
-			case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return integratedFirst ? 2 : 1;
-			default: return 0;
+			case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: type = integratedFirst ? 1 : 2; break;
+			case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: type = integratedFirst ? 2 : 1; break;
+			default: break;
 			}
+			const bool holdsBindless = device.MaxPerSetDescriptors >= BindlessTextureCapacity + BindlessSamplerCount;
+			return type * 2 + (holdsBindless ? 1 : 0);
 		};
 		std::optional<VulkanPhysicalDevice> best;
 
@@ -199,12 +240,19 @@ namespace Raven
 			// The bindless array's capacity must fit the update-after-bind limits, or the set layout
 			// fails at startup with no reason given (B0 contract 8).
 			{
+				VkPhysicalDeviceVulkan11Properties vulkan11{};
+				vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES;
 				VkPhysicalDeviceVulkan12Properties vulkan12{};
 				vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+				vulkan12.pNext = &vulkan11;
 				VkPhysicalDeviceProperties2 properties{};
 				properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
 				properties.pNext = &vulkan12;
 				vkGetPhysicalDeviceProperties2(device, &properties);
+				selected.MaxPerSetDescriptors = vulkan11.maxPerSetDescriptors;
+				selected.Driver = vulkan12.driverName;
+				if (vulkan12.driverInfo[0] != '\0')
+					selected.Driver += std::string(" ") + vulkan12.driverInfo;
 				const auto images = std::min(vulkan12.maxDescriptorSetUpdateAfterBindSampledImages,
 					vulkan12.maxPerStageDescriptorUpdateAfterBindSampledImages);
 				if (images < BindlessTextureCapacity)
@@ -227,13 +275,17 @@ namespace Raven
 			selected.Extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 			selected.Extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
 			if (hasPortabilitySubset)
+			{
 				selected.Extensions.push_back(PortabilitySubset);
+				selected.PortabilitySubset = true;
+				selected.PortabilityGaps = QueryPortabilityGaps(device);
+			}
 			selected.FillModeNonSolid = support.FillModeNonSolid;
 			selected.DepthClamp = support.DepthClamp;
 			selected.MaxAnisotropy = support.SamplerAnisotropy ?
 				std::min(16.0f, selected.Properties.limits.maxSamplerAnisotropy) : 0.0f;
 
-			if (!best || rank(selected.Properties.deviceType) > rank(best->Properties.deviceType))
+			if (!best || rank(selected) > rank(*best))
 				best = std::move(selected);
 		}
 

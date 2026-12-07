@@ -62,4 +62,9 @@ namespace Raven
 	{
 		return m_Pending.HasMouseButtonDown();
 	}
+
+	bool InputBuffer::IsKeyDown(Key key) const
+	{
+		return m_Pending.IsKeyDown(key);
+	}
 }

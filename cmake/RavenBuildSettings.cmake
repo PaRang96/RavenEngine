@@ -53,6 +53,10 @@ unset(raven_language)
 set(RAVEN_DEBUG_INFO_CONFIGS "Debug,RelWithDebInfo,Release")
 if(MSVC)
     add_link_options("$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF>")
+else()
+    # GCC and Clang: debug information leaves the generated code unchanged. On macOS packaging gathers
+    # it into dSYM bundles kept beside the package, the counterpart of the PDBs (docs/PlayerBuild.md).
+    add_compile_options("$<$<CONFIG:Release>:-g>")
 endif()
 
 # Checking builds (docs/ReleaseDesign.md, R4), each its own preset: x64-asan builds every target with
@@ -104,7 +108,10 @@ function(raven_apply_warnings target)
         # getenv is read once on the main thread; the _s variants add nothing here.
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra $<$<BOOL:${RAVEN_WARNINGS_AS_ERRORS}>:-Werror>)
+        # Designated initializers that leave fields to their default member initializers are Raven's
+        # style for records, which -Wextra's missing-field-initializers flags; MSVC's /W4 has no such warning.
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-missing-field-initializers
+            $<$<BOOL:${RAVEN_WARNINGS_AS_ERRORS}>:-Werror>)
     endif()
 endfunction()
 
