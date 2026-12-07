@@ -225,11 +225,26 @@ driver posts `WM_CLOSE`.
   screenshot-and-validation list now joins with the OS separator; and the frame trace's clock is not Python's
   `perf_counter` on macOS (`RavenHost.trace_clock_ns`).
 
+### Hand checks (2026-12-07)
+
+- **Unicode paths:** the `public-preview` player, copied to a read-only folder named with Korean, Japanese,
+  accented letters, an emoji and spaces, and started with an empty environment from `/`, read its content from
+  there, activated its module and presented frames.
+- **Minimize and restore** (Debug, KosmicKrisp, validation on), through a probe copy of `MacTestDriver.m` with
+  `miniaturize:` and `deminiaturize:`, as Windows checked it with posted messages: the size stayed 2560 x 1440,
+  frames ran undrawn at 26 per second while minimized (the 30 per second throttle), the first restored frames
+  presented and the rate returned to 120 per second; no validation message, no "fixed step dropped" warning, exit
+  code 0. One frame took about 580 ms on entering minimize and one on restore, while AppKit ran the window
+  animation; nothing is drawn then. Resizing is in every live check.
+- **A physical non-US keyboard** is not checked on Windows either ([InputProcessing.md](InputProcessing.md));
+  the layout-name check above covers AZERTY.
+
 Not checked yet:
 - The renamed scripts on Windows, and the game-module load moved to the build worker (Windows reloads go through it
   too).
-- The player message's buttons (Yes showing Finder) and a crash under an attached debugger: both wait on a person at
-  the Mac.
-- Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.
+- A crash under an attached debugger: the probe writes its report without one (exit code 139), but `lldb` waits
+  on macOS's Developer Tools Access prompt, which needs the owner's password.
+- The player message's buttons (Yes showing Finder); Windows records only that its message appeared.
 - The hardened runtime and notarization: both need the publisher's Developer ID ([PlayerBuild.md](PlayerBuild.md#sign-a-release)).
-- Audio is heard: the device opens (`Core Audio ... 48000 Hz, 2 channels`) and the engine mixes, but nobody listened.
+- Audio is heard: the device opens (`Core Audio ... 48000 Hz, 2 channels`) and the engine mixes, but nobody
+  listened. Windows captured it through endpoint loopback; macOS needs a permission prompt for that or a listener.
