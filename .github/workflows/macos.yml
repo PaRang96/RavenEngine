@@ -1,0 +1,63 @@
+name: macOS
+
+# The Windows job's checks on Apple silicon (planning decision 4): the same build with warnings as
+# errors and the same CPU tests, so shared changes made on Windows cannot break macOS unseen.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.preset }}
+    # Xcode 26, as docs/MacOSBuild.md lists; the log's compiler line shows which one the runner has.
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [macos-debug, macos-release]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vendored libraries unmodified
+        run: cmake -P scripts/CheckVendored.cmake
+
+      - name: Platform code encapsulated
+        run: cmake -P scripts/CheckPlatformCode.cmake
+
+      # The presets use the Ninja generator.
+      - name: Ninja
+        run: command -v ninja || brew install ninja
+
+      # The loader, DXC and spirv-val for shader builds. The version macOS is checked with
+      # (docs/MacOSBuild.md): older macOS SDKs' DXC lacks the -MF option the shader build uses.
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.0
+          cache: true
+
+      - name: Tool versions
+        run: |
+          cmake --version
+          clang++ --version
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DRAVEN_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      # Hosted runners have no Vulkan GPU for the engine; GPU-labeled tests run locally.
+      - name: CPU tests
+        run: ctest --preset ${{ matrix.preset }} -LE gpu

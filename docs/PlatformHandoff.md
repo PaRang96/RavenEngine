@@ -113,10 +113,9 @@ Generate an asset ID once for a new registration with `Generate()`, and read pre
 
 The macOS work order is done; [MacOSBuild.md](MacOSBuild.md) has the build steps, the backends, the
 verification record and the frame times (planning decision 19). Still open there, each needing a person at the
-Mac or a later stage:
+Mac:
 - The crash message's Yes button showing Finder, and a crash under an attached debugger.
 - Resize, minimize and restore by hand; Unicode paths; a physical non-US keyboard; audio heard.
-- A macOS CI job (planning decision 4).
 
 ## Linux contributor: work order
 

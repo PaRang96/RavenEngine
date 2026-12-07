@@ -23,7 +23,7 @@ ctest --preset x64-debug
 .\out\build\x64-debug\RavenEngine\RavenEngine.exe --game Arena
 ```
 
-`RavenEngine.exe` runs one game root, Samples by default, with live reload; `--no-watch` runs built content. `x64-release` builds optimized. `x64-asan` (AddressSanitizer on the CPU tests) and `x64-analyze` (MSVC code analysis) are checking builds ([ReleaseDesign.md](docs/ReleaseDesign.md), R4). CI builds Debug, Release and the sanitizer build and runs the CPU tests on every push ([workflow](.github/workflows/windows.yml)); a Linux job compiles the shared code.
+`RavenEngine.exe` runs one game root, Samples by default, with live reload; `--no-watch` runs built content. `x64-release` builds optimized. `x64-asan` (AddressSanitizer on the CPU tests) and `x64-analyze` (MSVC code analysis) are checking builds ([ReleaseDesign.md](docs/ReleaseDesign.md), R4). CI builds Debug, Release and the sanitizer build and runs the CPU tests on every push ([workflow](.github/workflows/windows.yml)); a macOS job builds Debug and Release and runs the same tests ([workflow](.github/workflows/macos.yml)), and a Linux job compiles the shared code.
 
 Package a game for players with `python scripts/BuildPlayer.py --preset x64-release --profile arena` ([PlayerBuild.md](docs/PlayerBuild.md)). On macOS, build with the `macos-debug` and `macos-release` presets after `source scripts/macos-env.sh`, and package with `--preset macos-release` ([MacOSBuild.md](docs/MacOSBuild.md)).
 

@@ -17,8 +17,8 @@ reports and relocatable players. Windows stays the head platform; macOS follows 
 
 ## Configure, build, test
 
-`scripts/macos-env.sh` sets up a shell: it finds the SDK (`$VULKAN_SDK`, or Homebrew's Vulkan packages), puts its
-`bin` on `PATH`, and points the loader at its drivers and validation layer. Source it in each new shell.
+`scripts/macos-env.sh` sets up a shell: it sets `SDKROOT` to Xcode's macOS SDK and points the loader at the
+validation layer (`$VULKAN_SDK`'s, or Homebrew's `vulkan-validationlayers`). Source it in each new shell.
 
 ```sh
 export VULKAN_SDK="$HOME/VulkanSDK/1.4.363.0/macOS"
@@ -34,6 +34,10 @@ Release uses `macos-release`. Both build with `-Wall -Wextra` (and `-Werror` und
 Release also writes debug information (`-g`), which the player build turns into dSYM bundles. A build tree from
 before game modules worked on macOS may still hold `RAVEN_BUILD_GAME_MODULE=OFF`: configure it once with
 `--fresh` or `-DRAVEN_BUILD_GAME_MODULE=ON`.
+
+CI ([macos.yml](../.github/workflows/macos.yml)) runs the Windows job's checks on an Apple-silicon runner with
+Xcode 26 and Vulkan SDK 1.4.363.0: the vendored and platform-code checks, Debug and Release with
+`RAVEN_WARNINGS_AS_ERRORS`, and the CPU tests. The runner has no GPU for the engine, so `gpu` tests run locally.
 
 ## Platform backends
 
@@ -178,4 +182,3 @@ Not checked yet:
   the Mac.
 - Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.
 - Audio is heard: the device opens (`Core Audio ... 48000 Hz, 2 channels`) and the engine mixes, but nobody listened.
-- A macOS CI job.
