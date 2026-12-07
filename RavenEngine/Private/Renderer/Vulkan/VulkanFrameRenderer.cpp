@@ -324,8 +324,7 @@ namespace Raven
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
-		  m_Extent(swapchain.GetExtent()),
-		  m_Quality(quality), m_AntiAliasing(antiAliasing)
+		  m_AntiAliasing(antiAliasing), m_Extent(swapchain.GetExtent()), m_Quality(quality)
 	{
 		if (m_Device == VK_NULL_HANDLE || swapchain.Get() == VK_NULL_HANDLE ||
 			swapchain.GetImageViews().empty() || m_Extent.width == 0 || m_Extent.height == 0)

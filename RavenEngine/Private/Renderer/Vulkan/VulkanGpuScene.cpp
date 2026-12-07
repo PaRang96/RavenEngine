@@ -58,10 +58,9 @@ namespace Raven
 		}
 	}
 
-	VulkanGpuScene::VulkanGpuScene(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
+	VulkanGpuScene::VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
 		std::span<const std::uint32_t> cullWords)
-		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Device(device.Get())
+		: m_DeviceOwner(device), m_Timeline(timeline), m_Device(device.Get())
 	{
 		try
 		{

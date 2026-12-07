@@ -63,8 +63,8 @@ namespace Raven
 		RenderWorldSync(RenderWorld::State& state, ECS::Registry& registry,
 			const RenderWorld::AssetResolver& resolveAsset, const RenderWorld::MeshResolver& resolveMesh,
 			const RenderWorld::ShaderResolver& resolveShader)
-			: m_State(state), m_Registry(registry), m_Resolve(resolveAsset), m_ResolveMesh(resolveMesh),
-			  m_ResolveShader(resolveShader),
+			: m_State(state), m_Registry(registry), m_Resolve(resolveAsset), m_ResolveShader(resolveShader),
+			  m_ResolveMesh(resolveMesh),
 			  m_Meshes(registry.GetPool(ECS::ComponentTraits<ECS::StaticMeshComponent>::Info)),
 			  m_Worlds(registry.GetPool(ECS::ComponentTraits<ECS::WorldTransformComponent>::Info)),
 			  m_Materials(registry.GetPool(ECS::ComponentTraits<ECS::MaterialComponent>::Info)),

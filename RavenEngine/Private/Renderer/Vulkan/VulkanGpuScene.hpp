@@ -25,7 +25,6 @@ namespace Raven
 	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
 	class VulkanUploadRing;
 	struct VulkanMeshData;
-	struct VulkanPhysicalDevice;
 
 	// GPU side of a RenderWorld (docs/GpuDrivenDesign.md, G2/G3/G5): resident object and material
 	// buffers, a resident per-group mesh table, compute culling into fixed-count indirect commands
@@ -43,8 +42,7 @@ namespace Raven
 		using MeshResolver = std::function<const VulkanMeshData*(MeshHandle)>;
 		static constexpr std::size_t FrameSlots = FramesInFlight;
 
-		VulkanGpuScene(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
+		VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
 			std::span<const std::uint32_t> cullWords);
 		~VulkanGpuScene();
 
@@ -212,7 +210,6 @@ namespace Raven
 		void Destroy() noexcept;
 
 		const VulkanDevice& m_DeviceOwner;
-		const VulkanPhysicalDevice& m_PhysicalDevice;
 		VulkanFrameTimeline& m_Timeline;
 		VkDevice m_Device = VK_NULL_HANDLE;
 		VkDescriptorSetLayout m_Layout = VK_NULL_HANDLE;

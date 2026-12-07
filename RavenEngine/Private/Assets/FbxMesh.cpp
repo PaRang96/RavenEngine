@@ -134,7 +134,9 @@ namespace Raven
 			if (!std::isfinite(length) || length == 0)
 				FbxError(path, "invalid mesh normal");
 			const auto uv = mesh.vertex_uv.exists ? ufbx_get_vertex_vec2(&mesh.vertex_uv, corner) : ufbx_vec2{};
-			ufbx_vec4 color{1, 1, 1, 1};
+			// White unless the mesh has vertex colors. ufbx_vec4 wraps its fields in an anonymous union.
+			ufbx_vec4 color{};
+			color.x = color.y = color.z = color.w = 1;
 			if (mesh.vertex_color.exists)
 				color = ufbx_get_vertex_vec4(&mesh.vertex_color, corner);
 			return {

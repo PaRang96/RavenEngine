@@ -87,9 +87,8 @@ namespace Raven
 		}
 	};
 
-	VulkanEnvironment::VulkanEnvironment(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanFrameTimeline& timeline, VulkanTextureDescriptors& bindless, const Programs& programs)
-		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless)
+	VulkanEnvironment::VulkanEnvironment(const VulkanDevice& device, VulkanFrameTimeline& timeline, VulkanTextureDescriptors& bindless, const Programs& programs)
+		: m_DeviceOwner(device), m_Timeline(timeline), m_Bindless(bindless)
 	{
 		ReplacePipelines(programs);
 		constexpr VkImageUsageFlags rendered = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |

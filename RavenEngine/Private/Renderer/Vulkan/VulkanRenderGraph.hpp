@@ -166,7 +166,6 @@ namespace Raven
 		VulkanTextureDescriptors& m_Bindless;
 		VkDevice m_Device = VK_NULL_HANDLE;
 		VkExtent2D m_Extent{};
-		VkFormat m_OutputFormat = VK_FORMAT_UNDEFINED;
 		std::vector<VkImage> m_OutputImages;
 		std::vector<VkImageView> m_OutputViews;
 		// Index 0 stands for the output; its slots stay empty.

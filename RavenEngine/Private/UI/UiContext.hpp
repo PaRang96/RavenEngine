@@ -118,8 +118,6 @@ namespace Raven::UI
 		std::uint64_t m_Focused = 0;
 		std::uint64_t m_Activated = 0;
 		std::uint64_t m_FocusRequest = 0;
-		bool m_PointerReleased = false;
-		bool m_PointerPressed = false;
 		float m_Width = 0.0f, m_Height = 0.0f, m_Scale = 1.0f;
 		float m_CursorX = -1.0f, m_CursorY = -1.0f;
 		bool m_RightToLeft = false;

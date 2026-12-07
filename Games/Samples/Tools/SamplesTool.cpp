@@ -700,7 +700,6 @@ namespace
 	// barrels, crates and a lit window.
 	void AddHall(SampleSceneBuilder& scene, SceneRandom& random)
 	{
-		const auto paint = Material(true);
 		const auto glow = Material(false);
 		constexpr Vec4 white = HallWhite, darkWood{ .7f, .62f, .55f, 1 };
 		constexpr Vec4 flame = HallFlame;

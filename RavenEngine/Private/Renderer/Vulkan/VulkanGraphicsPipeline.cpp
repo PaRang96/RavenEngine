@@ -70,6 +70,10 @@ namespace Raven
 		VkPipelineInputAssemblyStateCreateInfo assembly{};
 		assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
 		assembly.topology = desc.Topology;
+		// Restart affects only indexed draws. Metal cannot turn it off for strips, so strips ask for it and
+		// draw the same everywhere; lists cannot use it.
+		assembly.primitiveRestartEnable = desc.Topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+			desc.Topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ? VK_TRUE : VK_FALSE;
 		VkPipelineViewportStateCreateInfo viewport{};
 		viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
 		viewport.viewportCount = 1;

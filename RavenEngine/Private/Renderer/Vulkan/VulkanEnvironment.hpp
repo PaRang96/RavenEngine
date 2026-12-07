@@ -16,7 +16,6 @@
 namespace Raven
 {
 	class VulkanTextureDescriptors;
-	struct VulkanPhysicalDevice;
 
 	// The sky and the light it gives (docs/VisualQualityDesign.md, V4). Each frame slot holds a reflection
 	// map, an equirectangular image whose levels are the sky blurred for rising roughness, and a diffuse map,
@@ -69,7 +68,7 @@ namespace Raven
 			std::span<const std::uint32_t> Table;
 		};
 
-		VulkanEnvironment(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice, VulkanFrameTimeline& timeline,
+		VulkanEnvironment(const VulkanDevice& device, VulkanFrameTimeline& timeline,
 			VulkanTextureDescriptors& bindless, const Programs& programs);
 		~VulkanEnvironment();
 
@@ -119,7 +118,6 @@ namespace Raven
 		void Downsample(VkCommandBuffer commands, Image& image) const;
 
 		const VulkanDevice& m_DeviceOwner;
-		const VulkanPhysicalDevice& m_PhysicalDevice;
 		VulkanFrameTimeline& m_Timeline;
 		VulkanTextureDescriptors& m_Bindless;
 		std::shared_ptr<const PipelineSet> m_Pipelines;

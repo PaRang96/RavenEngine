@@ -531,7 +531,7 @@ namespace Raven
 			if (role == Role::None)
 				continue;
 			std::string line = Relative(it->path(), root) + '|' + std::to_string(it->file_size(error)) + '|' +
-				std::to_string(it->last_write_time(error).time_since_epoch().count());
+				std::to_string(static_cast<long long>(it->last_write_time(error).time_since_epoch().count()));
 			if (role == Role::Sidecar)
 			{
 				// Sidecars are small: their content, not only their size and time, decides.

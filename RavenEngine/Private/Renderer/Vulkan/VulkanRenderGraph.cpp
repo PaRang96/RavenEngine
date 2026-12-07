@@ -24,7 +24,7 @@ namespace Raven
 		VulkanTextureDescriptors& bindless, VkExtent2D extent, VkFormat outputFormat,
 		std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Bindless(bindless), m_Device(device.Get()),
-		  m_Extent(extent), m_OutputFormat(outputFormat), m_OutputImages(outputImages.begin(), outputImages.end()),
+		  m_Extent(extent), m_OutputImages(outputImages.begin(), outputImages.end()),
 		  m_OutputViews(outputViews.begin(), outputViews.end())
 	{
 		if (m_Device == VK_NULL_HANDLE || extent.width == 0 || extent.height == 0 || outputImages.empty() ||

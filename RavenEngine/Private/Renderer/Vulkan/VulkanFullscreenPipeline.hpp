@@ -9,6 +9,18 @@
 
 namespace Raven
 {
+	// Inside the scene pass (the sky, docs/VisualQualityDesign.md, V4): a second color target for motion, and
+	// the scene's depth, which the triangle tests at the far plane, so it fills only what nothing covers.
+	// Declared outside the class so its member initializers are complete where the constructor's default
+	// argument uses them; Clang rejects that use inside the enclosing class.
+	struct VulkanFullscreenSceneTargets
+	{
+		VkFormat Motion = VK_FORMAT_UNDEFINED;
+		VkFormat Depth = VK_FORMAT_UNDEFINED;
+		// The frame uniform's set, bound at set 1, for a pass that reads the frame (the sky's fog, V7).
+		VkDescriptorSetLayout Frame = VK_NULL_HANDLE;
+	};
+
 	// One full-screen triangle that reads images through the bindless array (set 0) and writes one color attachment,
 	// with its inputs in fragment push constants. Its users: the tone map (docs/VisualQualityDesign.md, T4), temporal
 	// anti-aliasing and the three SMAA passes (V-C), the sky (V4), the environment's atmosphere, prefilter,
@@ -16,15 +28,7 @@ namespace Raven
 	class VulkanFullscreenPipeline
 	{
 	public:
-		// Inside the scene pass (the sky, docs/VisualQualityDesign.md, V4): a second color target for motion, and
-		// the scene's depth, which the triangle tests at the far plane, so it fills only what nothing covers.
-		struct SceneTargets
-		{
-			VkFormat Motion = VK_FORMAT_UNDEFINED;
-			VkFormat Depth = VK_FORMAT_UNDEFINED;
-			// The frame uniform's set, bound at set 1, for a pass that reads the frame (the sky's fog, V7).
-			VkDescriptorSetLayout Frame = VK_NULL_HANDLE;
-		};
+		using SceneTargets = VulkanFullscreenSceneTargets;
 
 		VulkanFullscreenPipeline(const VulkanDevice& device, VkFormat outputFormat, VkDescriptorSetLayout bindlessLayout,
 			std::span<const std::uint32_t> vertexWords, std::span<const std::uint32_t> fragmentWords,
