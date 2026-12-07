@@ -71,18 +71,31 @@ python scripts/BuildPlayer.py --preset x64-release --profile arena --sign-comman
 
 `signtool` comes with the Windows SDK and is on PATH in a developer prompt. Every executable and DLL is signed after staging and before the package is replaced. A failed signature fails the build and keeps the previous package; the message names only the file, since the command may hold a password. Use your certificate provider's timestamp server, so signatures stay valid after the certificate expires. A cloud signing service works the same way: pass its signing command.
 
+On macOS, sign with a Developer ID Application certificate, which comes with the paid Apple Developer Program, and turn on the hardened runtime that notarization requires:
+
+```sh
+python3 scripts/BuildPlayer.py --preset macos-release --profile arena --sign-command 'codesign --force --options runtime --timestamp --sign "Developer ID Application: Your Name (TEAMID)" {file}'
+```
+
+Every executable and library in the package must carry that one identity: under the hardened runtime, macOS loads only libraries signed by the same team, so an ad-hoc or self-signed player with the hardened runtime does not start. Then notarize, so a downloaded copy opens without Gatekeeper's warning:
+
+1. Store the notarization login once: `xcrun notarytool store-credentials <name>` asks for the Apple ID, the team ID and an app-specific password and keeps them in the keychain.
+2. Zip the folder and submit it: `ditto -c -k --keepParent out/player/macos-arm64/arena arena.zip`, then `xcrun notarytool submit arena.zip --keychain-profile <name> --wait`. Ship the files that were submitted; signing them again needs a new submission.
+3. The player is a plain folder, and `xcrun stapler` attaches the ticket only to apps, disk images and installer packages, so Gatekeeper fetches it online the first time a downloaded copy opens. For players who may be offline, put the folder on a disk image (`hdiutil create`), sign and notarize the image, and staple it.
+
 ## Select a platform
 
 `--preset` selects the native CMake toolchain, architecture and build configuration; `--profile` selects the game and content independently. The packager uses the files the configured CMake backend declares (`cmake/RavenPlayer.cmake`), so a new platform supplies its executable, libraries and prerequisites through that backend and reuses the profiles. Each verified platform has its dependency check: imported DLLs on Windows, loaded libraries and run paths on macOS.
 
 Windows x64 Release and macOS arm64 Release (`macos-release`, 2026-12-06) are the verified player backends; Linux presets remain development presets (M4). A macOS player differs where the OS does ([MacOSBuild.md](MacOSBuild.md#players)):
 - It carries the Vulkan loader and MoltenVK with their manifest under `vulkan/icd.d/`, since a Mac has no Vulkan runtime. Their Apache-2.0 texts must be in `ThirdParty/VulkanRuntime/` before it builds.
-- The executable has no extension, the run paths become `@loader_path`, and images the packager changes are signed again ad hoc. `--sign-command` signs with the developer's identity instead, for example `codesign --force --options runtime --timestamp --sign "Developer ID Application: ..." {file}`; notarization is a separate step for the developer.
+- The executable has no extension, the run paths become `@loader_path`, and images the packager changes are signed again ad hoc. `--sign-command` signs with the developer's identity instead, and notarization follows ([Sign a release](#sign-a-release)).
 - Symbols are dSYM bundles made from each binary's debug map, in the same `<profile>.symbols/` folder.
 - The README is `docs/MacPlayerReadme.txt`, and the data folder is under `~/Library/Application Support`.
 
 ## Verification
 
+- 2026-12-07, macOS arm64: a throwaway self-signed identity, in a keychain deleted afterwards, signed all five images of `public-preview` through `--sign-command`; each verified, and the player started, presented and activated its game module. A missing identity failed the build (exit code 1, naming only the file) and left the previous package byte-identical. The hardened runtime and notarization need a Developer ID and are not checked: an ad-hoc signed copy with the hardened runtime is refused at launch, because its libraries have no team ID.
 - 2026-11-28 (docs/ReleaseDesign.md, R6): the Arena package was copied to a path with spaces, in a folder where the user cannot create or change files, and started from `C:\` with only Windows on PATH. It ran with the title "Arena", wrote its log to `%LOCALAPPDATA%\RavenEngine\Arena\Logs`, closed with exit code 0 and left its folder unchanged. A test certificate signed all three binaries, and a wrong password failed the build without touching the previous package. `public-preview` replaced its older folder.
 - 2026-11-21: the first public preview was copied to a path with spaces and launched from another working directory with the developer tool paths removed, and both levels completed and restarted. A private level added in an isolated build was included once explicitly, then removed with its mesh by the next build of the public profile. An unknown scene UUID failed staging and kept the previous player's files.
 - The clean-machine run is part of the M7 exit check (docs/ReleaseDesign.md, R8).

@@ -231,4 +231,5 @@ Not checked yet:
 - The player message's buttons (Yes showing Finder) and a crash under an attached debugger: both wait on a person at
   the Mac.
 - Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.
+- The hardened runtime and notarization: both need the publisher's Developer ID ([PlayerBuild.md](PlayerBuild.md#sign-a-release)).
 - Audio is heard: the device opens (`Core Audio ... 48000 Hz, 2 channels`) and the engine mixes, but nobody listened.

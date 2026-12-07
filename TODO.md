@@ -82,8 +82,9 @@ See [PlatformHandoff.md](docs/PlatformHandoff.md) for the interfaces and verific
 - [x] MoltenVK portability enumeration and subset handling (coordinate with M2). *2026-12-06: the subset's missing features are logged once; see [MacOSBuild.md](docs/MacOSBuild.md#vulkan-drivers).*
 - [ ] A Linux CI job with the build and CPU tests; macOS follows (planning decision 4). It needs the Linux `FillRandomBytes` and non-MSVC branches in the game CMake.
 - [ ] Native Debug/Release runs of the current 3D samples and reload paths. The parity pass is evaluated after M6A, which breaks the module contract and replaces the scene format. *macOS done 2026-12-06 ([record](docs/MacOSBuild.md#verification-2026-12-06)); its open checks are listed in [PlatformHandoff.md](docs/PlatformHandoff.md#macos-status-2026-12-06).*
-- [ ] macOS: add the Apache-2.0 texts of the Vulkan loader and MoltenVK to `ThirdParty/VulkanRuntime/` (needed for macOS players), and a macOS CI job. *Licenses added 2026-12-07; the CI job added 2026-12-07 (`.github/workflows/macos.yml`).*
+- [x] macOS: add the Apache-2.0 texts of the Vulkan loader and MoltenVK to `ThirdParty/VulkanRuntime/` (needed for macOS players), and a macOS CI job. *Licenses added 2026-12-07; the CI job added 2026-12-07 (`.github/workflows/macos.yml`).*
 - [x] macOS: game-module activation stalled one frame for about 375 ms, all in the first `dlopen` of the new execution copy. *2026-12-07 (owner chose the fix): the build worker loads the copy before the handoff; the longest reload frame is now 9.3 ms ([MacOSBuild.md](docs/MacOSBuild.md#test-scripts-2026-12-07)). Not yet run on Windows: module static initializers now run on the build worker there too.*
+- [ ] macOS player: a hardened-runtime run and notarization with a Developer ID, the publisher's account (owner, 2026-12-07: match Windows without an Apple account). *`--sign-command` checked 2026-12-07 with a throwaway identity; the steps are in [PlayerBuild.md](docs/PlayerBuild.md#sign-a-release).*
 
 Windows-side M4 items:
 
