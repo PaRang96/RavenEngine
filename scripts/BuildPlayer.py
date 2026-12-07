@@ -1,7 +1,7 @@
 """Build a relocatable RavenEngine player folder for a preset and content profile.
 
-The package goes to out/player/<platform>/<profile>/ and its symbols (PDB files, never shipped) to
-out/player/<platform>/<profile>.symbols/ (docs/PlayerBuild.md, docs/ReleaseDesign.md R6)."""
+The package goes to out/player/<platform>/<profile>/ and its symbols (PDB files on Windows, dSYM bundles on
+macOS, never shipped) to out/player/<platform>/<profile>.symbols/ (docs/PlayerBuild.md, docs/ReleaseDesign.md R6)."""
 
 import argparse
 from contextlib import contextmanager
@@ -225,8 +225,22 @@ def pe_imports(path):
     return names
 
 
+# Mach-O magic numbers: 64-bit images, and universal files holding several.
+MACH_O_MAGIC = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+
+
+def is_mach_o(path):
+    with path.open("rb") as file:
+        return file.read(4) in MACH_O_MAGIC
+
+
 def images(folder):
-    return sorted(path for path in folder.rglob("*") if path.suffix.lower() in (".dll", ".exe"))
+    """The package's executables and libraries: by extension on Windows; on macOS, where executables have
+    none, by their Mach-O header."""
+    files = sorted(path for path in folder.rglob("*") if path.is_file() and not path.is_symlink())
+    if any(path.suffix.lower() in (".dll", ".exe") for path in files):
+        return [path for path in files if path.suffix.lower() in (".dll", ".exe")]
+    return [path for path in files if is_mach_o(path)]
 
 
 def bundle_runtime(staging, runtime):
@@ -272,11 +286,79 @@ def check_dependencies(staging):
         print(f"Prerequisite: {prerequisite}")
 
 
+def otool(arch, *arguments):
+    """otool's report on the `arch` slice, the one a player runs (a universal library holds several)."""
+    return subprocess.run(["otool", "-arch", arch, *arguments], check=True, capture_output=True,
+                          text=True).stdout.splitlines()
+
+
+def mach_o_dependencies(image, arch):
+    """The libraries a Mach-O image loads, without its own install name."""
+    lines = otool(arch, "-L", str(image))[1:]
+    names = [line.strip().split(" (compatibility")[0] for line in lines if line.strip()]
+    own = otool(arch, "-D", str(image))[1:]
+    return [name for name in names if not own or name != own[0].strip()]
+
+
+def mach_o_rpaths(image, arch):
+    lines = otool(arch, "-l", str(image))
+    return [lines[index + 2].split()[1] for index, line in enumerate(lines)
+            if line.strip() == "cmd LC_RPATH" and index + 2 < len(lines)]
+
+
+def relocate_mach_o(staging, arch):
+    """Builds name the build tree and the Vulkan SDK in their runpaths. A player looks only beside each image
+    (the host for RavenCore, RavenCore for the Vulkan loader), so the builder's folders are replaced and
+    the images, whose ad-hoc signatures that edit breaks, are signed again ad hoc (Apple silicon runs only
+    signed code; --sign-command replaces it with the developer's signature)."""
+    for image in images(staging):
+        rpaths = mach_o_rpaths(image, arch)
+        changes = [argument for rpath in rpaths if not rpath.startswith("@")
+                   for argument in ("-delete_rpath", rpath)]
+        kept = [rpath for rpath in rpaths if rpath.startswith("@")]
+        if not kept and any(library.startswith("@rpath/") for library in mach_o_dependencies(image, arch)):
+            changes += ["-add_rpath", "@loader_path"]
+        if changes:
+            subprocess.run(["install_name_tool", *changes, str(image)], check=True, capture_output=True)
+            subprocess.run(["codesign", "--force", "--sign", "-", str(image)], check=True, capture_output=True)
+
+
+def check_mach_o_dependencies(staging, arch):
+    """Every library the package's images load is part of macOS or in the package, and no runpath names a
+    folder outside it (owner decision O4, the macOS counterpart of check_dependencies)."""
+    shipped = {path.name for path in images(staging)}
+    missing = []
+    for image in images(staging):
+        for rpath in mach_o_rpaths(image, arch):
+            if not rpath.startswith(("@loader_path", "@executable_path")):
+                missing.append(f"{image.name} searches {rpath}")
+        for library in mach_o_dependencies(image, arch):
+            if library.startswith(("/usr/lib/", "/System/Library/")):
+                continue
+            if library.startswith(("@rpath/", "@loader_path/", "@executable_path/")) and \
+                    library.split("/", 1)[1] in shipped:
+                continue
+            missing.append(f"{image.name} loads {library}")
+    if missing:
+        raise ValueError("The package needs libraries that a clean Mac lacks: " + "; ".join(missing))
+
+
+def keep_symbols(source, folder, platform, image_name=None):
+    """Keeps the symbols of one binary: its PDB on Windows; on macOS a dSYM made from the binary's debug map,
+    named after the packaged image, which `atos` and debuggers match to it by UUID."""
+    if not platform.startswith("macos-"):
+        shutil.copy2(source, folder / source.name)
+        return
+    target = folder / f"{image_name or source.name}.dSYM"
+    subprocess.run(["dsymutil", str(source), "-o", str(target)], check=True)
+
+
 def sign(staging, command, skipped):
     """Signs every executable and DLL with the game developer's command (owner decision O3); `{file}`
     in it is the file. A failed signature fails the build like any other check. A bundled runtime keeps
     Microsoft's own signature."""
-    template = shlex.split(command, posix=False)
+    # Windows commands keep their backslashes; POSIX ones lose the quotes around a name with spaces.
+    template = shlex.split(command, posix=os.name != "nt")
     if not any("{file}" in part for part in template):
         raise ValueError("The signing command needs {file} where the file to sign goes.")
     for image in (path for path in images(staging) if path.name.lower() not in skipped):
@@ -290,11 +372,11 @@ def sign(staging, command, skipped):
 def name_data_folder(readme, folder, platform):
     """The player README names the package's real data folder in place of the pattern it is written
     with, so players are sent to the right place."""
-    pattern = "RavenEngine\\<game>"
+    separator = "\\" if platform.startswith("windows-") else "/"
+    pattern = f"RavenEngine{separator}<game>"
     text = readme.read_bytes().decode("utf-8")
     if pattern not in text:
         raise ValueError(f"The player README no longer names its data folder as {pattern}.")
-    separator = "\\" if platform.startswith("windows-") else "/"
     readme.write_bytes(text.replace(pattern, folder.replace("/", separator)).encode("utf-8"))
 
 
@@ -336,9 +418,11 @@ def build_player(repo, preset, profile_name, sign_command=None):
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
-            # The symbols match these exact binaries; a debugger finds them by the GUID in each image.
-            for source in (host[1], module_symbols, *symbols):
-                shutil.copy2(source, symbols_staging / source.name)
+            # The symbols match these exact binaries; a debugger finds them by the GUID (Windows) or UUID (macOS)
+            # in each image.
+            keep_symbols(host[1], symbols_staging, platform, executable)
+            for source in (module_symbols, *symbols):
+                keep_symbols(source, symbols_staging, platform)
             (staging / MARKER).write_text(f"{MARKER_HEADER}\ngame {game}\ntitle {chosen_title or game}\ndata {folder}\n",
                                           encoding="utf-8", newline="\n")
             name_data_folder(staging / "README.txt", folder, platform)
@@ -347,6 +431,11 @@ def build_player(repo, preset, profile_name, sign_command=None):
             bundled = bundle_runtime(staging, runtime) if cpp_runtime == "bundled" else set()
             if platform.startswith("windows-"):
                 check_dependencies(staging)
+            elif platform.startswith("macos-"):
+                # The platform names the architecture, as in macos-arm64.
+                arch = platform.split("-", 1)[1]
+                relocate_mach_o(staging, arch)
+                check_mach_o_dependencies(staging, arch)
             if sign_command:
                 sign(staging, sign_command, bundled)
             with exclusive(parent / f".{profile_name}.lock"):
@@ -363,8 +452,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preset", required=True, type=name, help="native CMake configure preset")
     parser.add_argument("--profile", required=True, type=name, help="profile from BuildProfiles/")
-    parser.add_argument("--sign-command", help="signs each executable and DLL; {file} is the file "
-                        "(for example: signtool sign /fd SHA256 /f MyCert.pfx /p <password> {file})")
+    parser.add_argument("--sign-command", help="signs each executable and library; {file} is the file "
+                        "(for example: signtool sign /fd SHA256 /f MyCert.pfx /p <password> {file}, or on macOS "
+                        "codesign --force --options runtime --timestamp --sign \"Developer ID Application: ...\" {file})")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
     try:

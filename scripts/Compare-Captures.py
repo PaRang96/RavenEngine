@@ -31,11 +31,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCENES = ("Perspective", "Gallery", "Assemblies", "Puzzle", "Collection", "Benchmark-500")
 HEADER = re.compile(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s")
+# Captures are compared only with references from the same machine and driver, so each OS captures its own
+# build; its presets are the choices.
+EXECUTABLE_SUFFIX = ".exe" if os.name == "nt" else ""
+PRESETS = {"win32": ("x64-debug", "x64-release"), "darwin": ("macos-debug", "macos-release")}.get(
+    sys.platform, ("linux-debug", "linux-release"))
 
 
 def scene_ids(preset):
     # The project lists only the scene order; the scene files carry their IDs (raven-project 3).
-    tool = ROOT / "out/build" / preset / "RavenEngine/RavenSceneTool.exe"
+    tool = ROOT / "out/build" / preset / f"RavenEngine/RavenSceneTool{EXECUTABLE_SUFFIX}"
     listing = subprocess.run([str(tool), str(ROOT / "Games/Samples/Content"), "list"], check=True,
                              capture_output=True, text=True).stdout
     ids = {}
@@ -78,7 +83,7 @@ def wait_for_frame(path, process, timeout):
 
 
 def capture(directory, preset, timeout, scenes=SCENES, quality="high"):
-    executable = ROOT / "out/build" / preset / "RavenEngine/RavenEngine.exe"
+    executable = ROOT / "out/build" / preset / f"RavenEngine/RavenEngine{EXECUTABLE_SUFFIX}"
     if not executable.is_file():
         raise SystemExit(f"Build {preset} first: {executable} is missing")
     ids = scene_ids(preset)
@@ -177,7 +182,7 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     capture_mode = modes.add_parser("capture", help="capture frame 0 of each 3D scene")
     capture_mode.add_argument("directory", type=Path)
-    capture_mode.add_argument("--preset", default="x64-release", choices=("x64-debug", "x64-release"))
+    capture_mode.add_argument("--preset", default=PRESETS[1], choices=PRESETS)
     capture_mode.add_argument("--timeout", type=float, default=60)
     capture_mode.add_argument("--quality", choices=("low", "medium", "high"), default="high")
     capture_mode.add_argument("--scenes", nargs="+", default=list(SCENES),
