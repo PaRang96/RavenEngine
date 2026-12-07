@@ -204,8 +204,9 @@ Unlit shading already exists: `MaterialComponent::Lit = false` makes `RavenApply
     - settle (the reload service's line for the game sources)
     - the wait before the build starts
     - lock, contract and input hashing, child configure (or its skip), compile and link, and artifact verification (`AutoBuild.log`)
+    - stamp, copy and load, on the build worker since 2026-12-07 (on the frame thread for F5)
     - the hand-off to the frame thread
-    - stamp, copy, load and system registration; the next frame presents the result
+    - system registration; the next frame presents the result
 - **Fixes are chosen from that breakdown.** Of the candidates, in order of expected value:
   - *Landed:* start the build as soon as the reload service settles the change. This replaced the 500 ms poll and 350 ms debounce.
   - *Landed:* give the game target the standard-library PCH it lacked.
@@ -239,7 +240,7 @@ Unlit shading already exists: `MaterialComponent::Lit = false` makes `RavenApply
   - Scenes: `Reloaded scene <path>; …`
   - The project: `Published project metadata; …`
   - Shaders, one line per published group: `<group> shader reload presented: <programs>; trigger <includes>; compile …, pipelines …`
-  - The DLL: `Game module activated, generation N, … ms after the change was seen, activation … ms`
+  - The DLL: `Game module activated, generation N, … ms after the change was seen, activation … ms`, where activation is the frame thread's time; an automatic reload adds `, loaded on the build thread in … ms`
   - Rejections: `Cannot reload <consumer>: <diagnostic>`
   - Superseded imports: `Reload superseded: <consumer>`
 - **On-screen display** of diagnostics waits for text rendering, which v1 does not have.

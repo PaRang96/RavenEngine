@@ -210,12 +210,14 @@ driver posts `WM_CLOSE`.
   per frame, frame p95 9.1-9.3 ms at 120 Hz) and the relocated `--no-watch` launch. Layer-free save to visible:
   shaders 300-430 ms, compute 158 ms, PNG 133 ms, FBX 175 ms, materials 181-418 ms, scene recovery 151 ms; game
   rule 1.95 s to activation (build 1.4 s).
-- **Open: game-module activation stalls one frame for about 375 ms** (M5's limit is 100 ms on every reload path,
-  met on Windows at 61 ms or less; macOS is not gated by it, planning decision 19). The reload trace puts it all in
-  `load`: macOS spends about 180 ms on the first `dlopen` of any new file, even one byte-identical to a file it
-  already loaded, and about 9 ms on later loads of the same file. Every activation loads a fresh execution copy,
-  so every activation pays it on the main thread. Reading the file first does not help. A fix would load the copy
-  on the build thread before the handoff, which changes the shared activation order, so it waits for the owner.
+- **Fixed: game-module activation stalled one frame for about 375 ms** (M5's limit is 100 ms on every reload path,
+  met on Windows at 61 ms or less). The reload trace put it all in `load`: macOS spends about 180 ms on the first
+  `dlopen` of any new file, even one byte-identical to a file it already loaded, and every activation loads a fresh
+  execution copy. The build worker now copies and loads the module before the handoff
+  ([EngineModules.md](EngineModules.md#reload-scope)). Rerun: the load (373-377 ms) runs on the build thread,
+  the frame thread spends 0-1 ms, and the longest frame during a game-rule reload is 9.3 ms (Debug: 9.2 ms, from
+  382.6 ms); both live checks pass in full. Startup and F5 still
+  load on the main thread (about 210 ms at startup).
 - `Benchmark3D.py`: `validate` (2,000 meshes, Debug, validation and screenshots), `measure` (12 cases, frame
   p95 9.5-10.2 ms at 120 Hz), `reload` (save to present 933 ms) and `showcase` (3456 x 2234 borderless, Overlook
   41.5 FPS, Hall 27.5 FPS on KosmicKrisp) passed.
@@ -224,7 +226,8 @@ driver posts `WM_CLOSE`.
   `perf_counter` on macOS (`RavenHost.trace_clock_ns`).
 
 Not checked yet:
-- The renamed scripts on Windows.
+- The renamed scripts on Windows, and the game-module load moved to the build worker (Windows reloads go through it
+  too).
 - The player message's buttons (Yes showing Finder) and a crash under an attached debugger: both wait on a person at
   the Mac.
 - Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.

@@ -16,6 +16,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -224,6 +225,37 @@ namespace Raven
 				}
 			}
 		};
+
+		// A module copied and loaded but not yet registered. The build worker prepares what it offers,
+		// so the frame that activates it only checks and registers it: the first load of a new file
+		// takes about 180 ms on macOS (docs/MacOSBuild.md).
+		struct PreparedGame
+		{
+			FileStamp File{};
+			std::unique_ptr<LoadedGame> Game;
+			bool OnWorker = false;
+			ReloadTrace::Time Started{};
+			ReloadTrace::Time Stamped{};
+			ReloadTrace::Time Copied{};
+			ReloadTrace::Time Loaded{};
+		};
+
+		// The message of the exception being handled.
+		std::string CurrentError()
+		{
+			try
+			{
+				throw;
+			}
+			catch (const std::exception& error)
+			{
+				return error.what();
+			}
+			catch (...)
+			{
+				return "Game module activation failed";
+			}
+		}
 	}
 
 	struct GameModule::Impl
@@ -234,6 +266,8 @@ namespace Raven
 			std::string Error;
 			std::uint64_t Revision = 0;
 			BuildTrace Trace{};
+			// An offer's module, loaded by the worker; empty when it failed (Error) or was already active.
+			std::optional<PreparedGame> Prepared;
 		};
 
 		GameInstance* Game = nullptr;
@@ -250,6 +284,8 @@ namespace Raven
 		std::uint64_t Generation = 0;
 		std::string Error;
 		bool AutoBuild = false;
+		// The active module's stamp. Written on the main thread under EventMutex, so the build worker
+		// can read it there.
 		FileStamp AttemptedFile{};
 		std::atomic<bool> Building{ false };
 		std::mutex EventMutex;
@@ -265,21 +301,30 @@ namespace Raven
 			Error = error;
 		}
 
+		// A replaced or discarded event may hold a loaded module; it unloads after the lock is released.
 		void Publish(WatchEvent event)
 		{
+			std::optional<WatchEvent> replaced(std::move(event));
 			const std::scoped_lock lock(EventMutex);
-			Pending = std::move(event);
+			Pending.swap(replaced);
 			HasEvent.store(true, std::memory_order_release);
 		}
 
 		void DiscardCandidate()
 		{
+			std::optional<WatchEvent> discarded;
 			const std::scoped_lock lock(EventMutex);
 			if (Pending && Pending->File)
 			{
-				Pending.reset();
+				Pending.swap(discarded);
 				HasEvent.store(false, std::memory_order_release);
 			}
+		}
+
+		bool IsActive(const FileStamp& file)
+		{
+			const std::scoped_lock lock(EventMutex);
+			return file == AttemptedFile;
 		}
 
 		std::optional<WatchEvent> TakeEvent()
@@ -291,7 +336,15 @@ namespace Raven
 			return std::exchange(Pending, std::nullopt);
 		}
 
-		bool Activate(std::optional<FileStamp> expected = {}, std::uint64_t revision = 0, const BuildTrace& trace = {});
+		// Stamps, copies and loads the module; nothing if it no longer matches `expected`. Reads only
+		// Path and AutoBuild, so the build worker can run it.
+		std::optional<PreparedGame> Prepare(std::optional<FileStamp> expected) const;
+		// F5 and startup: prepared and registered here.
+		bool Activate();
+		// The build worker's offer, normally prepared there.
+		bool Activate(WatchEvent& offer);
+		// Checks the contract and registers the systems; throws, leaving the active module, on failure.
+		bool Register(PreparedGame& prepared, const WatchEvent* offer = nullptr);
 
 		// The build worker's state (CQ-CORE-02). These are independent facts, not one exclusive state:
 		// a build can run while a rebuild is already pending. The transitions:
@@ -453,123 +506,165 @@ namespace Raven
 		}
 	}
 
-	bool GameModule::Impl::Activate(std::optional<FileStamp> expected, std::uint64_t revision, const BuildTrace& trace)
+	std::optional<PreparedGame> GameModule::Impl::Prepare(std::optional<FileStamp> expected) const
 	{
-		if (expected && (*expected == AttemptedFile || SourceRevision.load() != revision))
-			return false;
+		PreparedGame prepared;
+		prepared.Started = ReloadTrace::Now();
+		prepared.File = Stamp(Path);
+		if (expected && prepared.File != *expected)
+			return std::nullopt;
+		prepared.Game = std::make_unique<LoadedGame>();
+		prepared.Stamped = ReloadTrace::Now();
+		if (AutoBuild)
+		{
+			// The build output is never loaded, so the linker can replace it at any time.
+			// create_directory reserves a unique directory across hosts and processes.
+			std::filesystem::path directory;
+			do
+			{
+				directory = Path.parent_path() / (".raven-game-" + std::to_string(++NextCopy));
+			} while (!std::filesystem::create_directory(directory));
+			prepared.Game->Copy = directory / Path.filename();
+			std::filesystem::copy_file(Path, prepared.Game->Copy);
+			if (!(Stamp(Path) == prepared.File) || Stamp(prepared.Game->Copy).Digest != prepared.File.Digest)
+				throw std::runtime_error("Game DLL changed during copy; retry reload");
+		}
+		prepared.Copied = ReloadTrace::Now();
+		// Without automatic builds (players, --no-watch) nothing replaces the module, so it loads
+		// in place: no copy, and a read-only install folder works (AA2-HR-05).
+		prepared.Game->Library = Platform::LoadGameLibrary(prepared.Game->Copy.empty() ? Path : prepared.Game->Copy);
+		prepared.Loaded = ReloadTrace::Now();
+		return prepared;
+	}
+
+	bool GameModule::Impl::Activate()
+	{
 		try
 		{
-			const auto started = ReloadTrace::Now();
-			const auto before = Stamp(Path);
-			if (expected && before != *expected)
-				return false;
-			auto candidate = std::make_unique<LoadedGame>();
-			const auto stamped = ReloadTrace::Now();
-			if (AutoBuild)
-			{
-				// The build output is never loaded, so the linker can replace it at any time.
-				// create_directory reserves a unique directory across hosts and processes.
-				std::filesystem::path directory;
-				do
-				{
-					directory = Path.parent_path() / (".raven-game-" + std::to_string(++NextCopy));
-				} while (!std::filesystem::create_directory(directory));
-				candidate->Copy = directory / Path.filename();
-				std::filesystem::copy_file(Path, candidate->Copy);
-				if (!(Stamp(Path) == before) || Stamp(candidate->Copy).Digest != before.Digest)
-					throw std::runtime_error("Game DLL changed during copy; retry reload");
-			}
-			const auto copied = ReloadTrace::Now();
-			// Without automatic builds (players, --no-watch) nothing replaces the module, so it loads
-			// in place: no copy, and a read-only install folder works (AA2-HR-05).
-			candidate->Library = Platform::LoadGameLibrary(candidate->Copy.empty() ? Path : candidate->Copy);
-			const auto loaded = ReloadTrace::Now();
-			const auto contract = reinterpret_cast<GetGameContractFunction>(
-				Platform::FindGameEntryPoint(candidate->Library, GameContractEntryPoint));
-			const char* value = contract();
-			if (!value || std::string_view(value) != GameBuild::Contract)
-				throw std::runtime_error("Game contract changed: rebuild and restart the host; existing game remains active");
-			const auto registerSystems = reinterpret_cast<RegisterSystemsFunction>(
-				Platform::FindGameEntryPoint(candidate->Library, RegisterSystemsEntryPoint));
-			SystemTable table;
-			// Translate a module exception while the candidate is still loaded: unwinding past
-			// `candidate` unloads it, and the exception's what() and destructor live in its image.
-			try
-			{
-				struct Registering
-				{
-					explicit Registering(void* image) noexcept { RegisteringImage = image; }
-					~Registering() { RegisteringImage = nullptr; }
-				} registering(candidate->Library);
-				registerSystems(table);
-			}
-			catch (const std::exception& error)
-			{
-				throw std::runtime_error(std::string("Game system registration failed: ") + error.what());
-			}
-			catch (...)
-			{
-				throw std::runtime_error("Game system registration threw a non-standard exception");
-			}
-			candidate->Systems = LoadSystems(table);
-			for (const auto& preview : table.GetPreviews())
-			{
-				if (!preview.Name || !*preview.Name || !preview.Run)
-					throw std::runtime_error("Game DLL registered a UI preview without a name or function");
-				candidate->Previews.push_back({ preview.Name, preview.Run });
-			}
-			if (candidate->Systems.empty())
-				throw std::runtime_error("Game DLL registered no systems");
-			auto& registry = Game->GetRegistry();
-			CheckComponents(table, registry);
-			if (expected && SourceRevision.load() != revision)
-				return false;
-			for (const auto& migration : registry.Migrate(table.GetComponents()))
-				Log(LogLevel::Info, Describe(migration));
-			for (const auto& schema : table.GetComponents())
-				registry.RegisterSchema(schema);
-			if (Active)
-				LogSystemChanges(Active->Systems, candidate->Systems);
-			// A new generation starts every system again, including ones suspended before.
-			for (auto& [name, stats] : Stats)
-				stats.Suspended = false;
-			InputContexts = table.GetInputContexts();
-			InputActions = table.GetActions();
-			Active.swap(candidate);
-			AttemptedFile = before;
-			++Generation;
-			Error.clear();
-			const auto activated = ReloadTrace::Now();
-			std::string message = "Game module activated, generation " + std::to_string(Generation);
-			if (const auto total = ReloadTrace::Milliseconds(trace.Observed, activated); total >= 0)
-				message += ", " + std::to_string(total) + " ms after the change was seen";
-			// The H7 summary's publish time: stamping, copying, loading and registering.
-			message += ", activation " + std::to_string(ReloadTrace::Milliseconds(started, activated)) + " ms";
-			Log(LogLevel::Info, message);
-			if (ReloadTrace::Enabled())
-			{
-				Log(LogLevel::Info, "Reload trace game: " +
-					ReloadTrace::Span("wait", trace.Observed, trace.BuildStarted) + ", " +
-					ReloadTrace::Span("build", trace.BuildStarted, trace.BuildFinished) + ", " +
-					ReloadTrace::Span("offer", trace.BuildFinished, trace.Offered) + ", " +
-					ReloadTrace::Span("handoff", trace.Offered, started) + ", " +
-					ReloadTrace::Span("stamp", started, stamped) + ", " +
-					ReloadTrace::Span("copy", stamped, copied) + ", " +
-					ReloadTrace::Span("load", copied, loaded) + ", " +
-					ReloadTrace::Span("register", loaded, activated) + " ms");
-			}
-			return true;
-		}
-		catch (const std::exception& error)
-		{
-			Report(error.what());
-			return false;
+			auto prepared = Prepare({});
+			return Register(*prepared);
 		}
 		catch (...)
 		{
-			Report("Game module activation failed");
+			Report(CurrentError());
 			return false;
 		}
+	}
+
+	bool GameModule::Impl::Activate(WatchEvent& offer)
+	{
+		if (*offer.File == AttemptedFile || SourceRevision.load() != offer.Revision)
+			return false;
+		if (!offer.Error.empty())
+		{
+			Report(offer.Error);
+			return false;
+		}
+		try
+		{
+			// Not loaded by the worker: it was the active module when the worker looked (F5 has changed
+			// that since), or the file changed after its stamp, which Prepare rejects.
+			if (!offer.Prepared)
+				offer.Prepared = Prepare(offer.File);
+			return offer.Prepared && Register(*offer.Prepared, &offer);
+		}
+		catch (...)
+		{
+			Report(CurrentError());
+			return false;
+		}
+	}
+
+	bool GameModule::Impl::Register(PreparedGame& prepared, const WatchEvent* offer)
+	{
+		const auto registerStarted = ReloadTrace::Now();
+		auto& candidate = prepared.Game;
+		const auto contract = reinterpret_cast<GetGameContractFunction>(
+			Platform::FindGameEntryPoint(candidate->Library, GameContractEntryPoint));
+		const char* value = contract();
+		if (!value || std::string_view(value) != GameBuild::Contract)
+			throw std::runtime_error("Game contract changed: rebuild and restart the host; existing game remains active");
+		const auto registerSystems = reinterpret_cast<RegisterSystemsFunction>(
+			Platform::FindGameEntryPoint(candidate->Library, RegisterSystemsEntryPoint));
+		SystemTable table;
+		// Translate a module exception while the candidate is still loaded: unwinding past
+		// `candidate` unloads it, and the exception's what() and destructor live in its image.
+		try
+		{
+			struct Registering
+			{
+				explicit Registering(void* image) noexcept { RegisteringImage = image; }
+				~Registering() { RegisteringImage = nullptr; }
+			} registering(candidate->Library);
+			registerSystems(table);
+		}
+		catch (const std::exception& error)
+		{
+			throw std::runtime_error(std::string("Game system registration failed: ") + error.what());
+		}
+		catch (...)
+		{
+			throw std::runtime_error("Game system registration threw a non-standard exception");
+		}
+		candidate->Systems = LoadSystems(table);
+		for (const auto& preview : table.GetPreviews())
+		{
+			if (!preview.Name || !*preview.Name || !preview.Run)
+				throw std::runtime_error("Game DLL registered a UI preview without a name or function");
+			candidate->Previews.push_back({ preview.Name, preview.Run });
+		}
+		if (candidate->Systems.empty())
+			throw std::runtime_error("Game DLL registered no systems");
+		auto& registry = Game->GetRegistry();
+		CheckComponents(table, registry);
+		if (offer && SourceRevision.load() != offer->Revision)
+			return false;
+		for (const auto& migration : registry.Migrate(table.GetComponents()))
+			Log(LogLevel::Info, Describe(migration));
+		for (const auto& schema : table.GetComponents())
+			registry.RegisterSchema(schema);
+		if (Active)
+			LogSystemChanges(Active->Systems, candidate->Systems);
+		// A new generation starts every system again, including ones suspended before.
+		for (auto& [name, stats] : Stats)
+			stats.Suspended = false;
+		InputContexts = table.GetInputContexts();
+		InputActions = table.GetActions();
+		Active.swap(candidate);
+		{
+			const std::scoped_lock lock(EventMutex);
+			AttemptedFile = prepared.File;
+		}
+		++Generation;
+		Error.clear();
+		const auto activated = ReloadTrace::Now();
+		const BuildTrace trace = offer ? offer->Trace : BuildTrace{};
+		std::string message = "Game module activated, generation " + std::to_string(Generation);
+		if (const auto total = ReloadTrace::Milliseconds(trace.Observed, activated); total >= 0)
+			message += ", " + std::to_string(total) + " ms after the change was seen";
+		// The H7 summary's publish time: the frame thread's share of stamping, copying, loading and
+		// registering.
+		const auto load = ReloadTrace::Milliseconds(prepared.Started, prepared.Loaded);
+		const auto registered = ReloadTrace::Milliseconds(registerStarted, activated);
+		if (prepared.OnWorker)
+			message += ", activation " + std::to_string(registered) + " ms, loaded on the build thread in " +
+				std::to_string(load) + " ms";
+		else
+			message += ", activation " + std::to_string(load + registered) + " ms";
+		Log(LogLevel::Info, message);
+		if (ReloadTrace::Enabled())
+		{
+			Log(LogLevel::Info, "Reload trace game: " +
+				ReloadTrace::Span("wait", trace.Observed, trace.BuildStarted) + ", " +
+				ReloadTrace::Span("build", trace.BuildStarted, trace.BuildFinished) + ", " +
+				ReloadTrace::Span("offer", trace.BuildFinished, prepared.Started) + ", " +
+				ReloadTrace::Span("stamp", prepared.Started, prepared.Stamped) + ", " +
+				ReloadTrace::Span("copy", prepared.Stamped, prepared.Copied) + ", " +
+				ReloadTrace::Span("load", prepared.Copied, prepared.Loaded) + ", " +
+				ReloadTrace::Span("handoff", trace.Offered, registerStarted) + ", " +
+				ReloadTrace::Span("register", registerStarted, activated) + " ms");
+		}
+		return true;
 	}
 
 	void GameModule::Impl::ReportBuild(WatchState& state, const std::string& error)
@@ -603,9 +698,24 @@ namespace Raven
 			state.PublishedFile = file;
 			state.PublishedRevision = revision;
 			state.LastError.clear();
-			state.Trace.Offered = ReloadTrace::Now();
-			Publish({ file, {}, revision, state.Trace });
-			state.Trace = {};
+			WatchEvent offer{ file, {}, revision, std::exchange(state.Trace, {}) };
+			// Copied and loaded here, so the frame that activates it only checks and registers it.
+			// The module's static initializers therefore run on this thread (docs/EngineModules.md).
+			if (!IsActive(file))
+			{
+				try
+				{
+					offer.Prepared = Prepare(file);
+					if (offer.Prepared)
+						offer.Prepared->OnWorker = true;
+				}
+				catch (...)
+				{
+					offer.Error = CurrentError();
+				}
+			}
+			offer.Trace.Offered = ReloadTrace::Now();
+			Publish(std::move(offer));
 		}
 		else if (successfulBuild && !state.LastError.empty())
 		{
@@ -667,7 +777,7 @@ namespace Raven
 		state.RebuildPending = AutoBuild;
 
 		// The shared reload service settles source and DLL changes (docs/HotReloadDesign.md, H1).
-		// This worker only starts and polls the build process.
+		// This worker starts and polls the build process, and loads each module it offers.
 		std::mutex wakeMutex;
 		std::condition_variable_any wakeup;
 		bool sourcesSettled = false;
@@ -790,7 +900,7 @@ namespace Raven
 				if (*event->File == state.AttemptedFile && event->Revision == state.SourceRevision.load())
 					state.Error.clear();
 				else
-					state.Activate(event->File, event->Revision, event->Trace);
+					state.Activate(*event);
 			}
 			else if (event->Error.empty())
 				state.Error.clear();
