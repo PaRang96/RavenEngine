@@ -83,6 +83,7 @@ See [PlatformHandoff.md](docs/PlatformHandoff.md) for the interfaces and verific
 - [ ] A Linux CI job with the build and CPU tests; macOS follows (planning decision 4). It needs the Linux `FillRandomBytes` and non-MSVC branches in the game CMake.
 - [ ] Native Debug/Release runs of the current 3D samples and reload paths. The parity pass is evaluated after M6A, which breaks the module contract and replaces the scene format. *macOS done 2026-12-06 ([record](docs/MacOSBuild.md#verification-2026-12-06)); its open checks are listed in [PlatformHandoff.md](docs/PlatformHandoff.md#macos-status-2026-12-06).*
 - [ ] macOS: add the Apache-2.0 texts of the Vulkan loader and MoltenVK to `ThirdParty/VulkanRuntime/` (needed for macOS players), and a macOS CI job. *Licenses added 2026-12-07; the CI job added 2026-12-07 (`.github/workflows/macos.yml`).*
+- [ ] macOS: game-module activation stalls one frame for about 375 ms, all in the first `dlopen` of the new execution copy ([MacOSBuild.md](docs/MacOSBuild.md#test-scripts-2026-12-07)). Owner decision: load the copy on the build thread before the handoff (shared activation order), or accept it on macOS.
 
 Windows-side M4 items:
 
