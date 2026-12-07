@@ -73,9 +73,13 @@ python scripts/BuildPlayer.py --preset x64-release --profile arena --sign-comman
 
 ## Select a platform
 
-`--preset` selects the native CMake toolchain, architecture and build configuration; `--profile` selects the game and content independently. The packager uses the files the configured CMake backend declares (`cmake/RavenPlayer.cmake`), so a new platform supplies its executable, libraries and prerequisites through that backend and reuses the profiles. The dependency check is Windows-only for now.
+`--preset` selects the native CMake toolchain, architecture and build configuration; `--profile` selects the game and content independently. The packager uses the files the configured CMake backend declares (`cmake/RavenPlayer.cmake`), so a new platform supplies its executable, libraries and prerequisites through that backend and reuses the profiles. Each verified platform has its dependency check: imported DLLs on Windows, loaded libraries and run paths on macOS.
 
-Windows x64 Release is the verified player backend. The macOS and Linux presets remain development presets until their game-module and player runtime support is ready (M4).
+Windows x64 Release and macOS arm64 Release (`macos-release`, 2026-12-06) are the verified player backends; Linux presets remain development presets (M4). A macOS player differs where the OS does ([MacOSBuild.md](MacOSBuild.md#players)):
+- It carries the Vulkan loader and MoltenVK with their manifest under `vulkan/icd.d/`, since a Mac has no Vulkan runtime. Their Apache-2.0 texts must be in `ThirdParty/VulkanRuntime/` before it builds.
+- The executable has no extension, the run paths become `@loader_path`, and images the packager changes are signed again ad hoc. `--sign-command` signs with the developer's identity instead, for example `codesign --force --options runtime --timestamp --sign "Developer ID Application: ..." {file}`; notarization is a separate step for the developer.
+- Symbols are dSYM bundles made from each binary's debug map, in the same `<profile>.symbols/` folder.
+- The README is `docs/MacPlayerReadme.txt`, and the data folder is under `~/Library/Application Support`.
 
 ## Verification
 

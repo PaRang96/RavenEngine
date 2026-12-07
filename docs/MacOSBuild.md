@@ -1,57 +1,181 @@
 # Building on macOS
 
-Status as of 2026-10-14: Cocoa window/input/framebuffer support, executable paths, and build presets are implemented. The latest shared asset code requires `Platform::FillRandomBytes`, which is not yet implemented or connected on macOS. The contributor must add that hook and its CMake source/system dependencies, then verify current Debug/Release builds and both perspective/orthographic samples. The 2026-10-10 execution/input records below describe an earlier revision and do not establish current complete build support. Follow the [platform handoff](PlatformHandoff.md) for remaining work.
+Status as of 2026-12-06: macOS on Apple silicon runs what Windows runs, through the platform interfaces
+(planning decision 21): the engine, the Samples and Arena games, game-module, shader, asset and scene reload, crash
+reports and relocatable players. Windows stays the head platform; macOS follows it and adds nothing it lacks. The
+[verification record](#verification-2026-12-06) below lists what was checked and what was not. Linux is separate
+([PlatformHandoff.md](PlatformHandoff.md)).
 
-## Dependencies and configuration
+## Tools
 
-Install Xcode Command Line Tools with C++23 support for both C++ and Objective-C++, CMake 3.28 or newer, Ninja, Vulkan development libraries, DXC with SPIR-V support (`dxc`), and SPIRV-Tools (`spirv-val`).
+| Tool | Version checked | Notes |
+| --- | --- | --- |
+| Xcode or its Command Line Tools | Apple clang 21 (Xcode 26) | C++23 and Objective-C++23, with the macOS SDK. |
+| CMake, Ninja | CMake 3.28 or newer | Game modules need the Ninja generator, as on Windows. |
+| [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac) | 1.4.363.0 | The loader, MoltenVK, KosmicKrisp, the validation layer, `dxc` (with `-MF`) and `spirv-val`. Homebrew's `shaderc` has no DXC. |
+| Python | 3.10 or newer | The packaging and capture scripts. Xcode's `python3` is 3.9, which is too old. |
 
-The [official macOS Vulkan SDK](https://vulkan.lunarg.com/doc/view/latest/mac/getting_started.html) includes DXC. Homebrew's `shaderc`/`glslang` alone do not provide the DXC command used by this project.
+## Configure, build, test
 
-After installing the SDK, set the environment variables to its actual location. `VULKAN_SDK` points to the SDK's `macOS` directory; the tools directory is lowercase `bin`.
+`scripts/macos-env.sh` sets up a shell: it finds the SDK (`$VULKAN_SDK`, or Homebrew's Vulkan packages), puts its
+`bin` on `PATH`, and points the loader at its drivers and validation layer. Source it in each new shell.
 
 ```sh
-export VULKAN_SDK="/path/to/VulkanSDK/<version>/macOS"
-export PATH="$VULKAN_SDK/bin:$PATH"
+export VULKAN_SDK="$HOME/VulkanSDK/1.4.363.0/macOS"
+source scripts/macos-env.sh
 cmake --preset macos-debug
-cmake --build out/build/macos-debug
-```
-
-If the build already uses Homebrew Vulkan loader/headers, you can specify only the DXC path.
-
-```sh
-cmake --preset macos-debug -DRAVEN_DXC_EXECUTABLE="$VULKAN_SDK/bin/dxc"
-cmake --build out/build/macos-debug
-```
-
-`RAVEN_DXC_EXECUTABLE-NOTFOUND` is a CMake dependency-discovery failure before C++ compilation. Install `dxc` or point the option to its actual executable, then configure again. Do not substitute `glslc`: its command-line options differ and shader compilation will fail.
-
-The earlier macOS validation workspace prepared SDK 1.4.363.0 under `out/tools/vulkan-sdk/1.4.363.0` without a system installation. If that local path exists in your environment, run the following from the repository root to use its DXC.
-
-```sh
-cmake --preset macos-debug \
-    -DRAVEN_DXC_EXECUTABLE="$PWD/out/tools/vulkan-sdk/1.4.363.0/macOS/bin/dxc"
-cmake --build out/build/macos-debug
-```
-
-`out/` is ignored by Git. A fresh checkout or deletion of `out/` requires installing and configuring the tools again. Release uses the `macos-release` preset and build directory.
-
-The executable is generated at `out/build/macos-debug/RavenEngine/RavenEngine`.
-
-```sh
+cmake --build --preset macos-debug
+ctest --preset macos-debug
 ./out/build/macos-debug/RavenEngine/RavenEngine
+./out/build/macos-debug/RavenEngine/RavenEngine --game Arena
 ```
 
-## Validation layer lookup
+Release uses `macos-release`. Both build with `-Wall -Wextra` (and `-Werror` under `RAVEN_WARNINGS_AS_ERRORS`);
+Release also writes debug information (`-g`), which the player build turns into dSYM bundles. A build tree from
+before game modules worked on macOS may still hold `RAVEN_BUILD_GAME_MODULE=OFF`: configure it once with
+`--fresh` or `-DRAVEN_BUILD_GAME_MODULE=ON`.
 
-Debug uses `VK_LAYER_KHRONOS_validation`. Homebrew's layer manifest specifies only a library name, so layer enumeration can succeed while dylib lookup fails, producing `vkCreateInstance failed: -6` (`VK_ERROR_LAYER_NOT_PRESENT`). CMake locates the installed validation dylib and adds its directory to Debug `BUILD_RPATH`. This supports development runs from the build directory; installed package paths still need separate configuration.
+## Platform backends
 
-## Earlier native and input validation
+The port contract is in [PlatformHandoff.md](PlatformHandoff.md#port-contract-2026-11-27). On macOS every area
+has a native backend and every capability is on:
 
-On 2026-10-10, the Debug sample ran on an Apple M4 Pro without environment variables. Logs confirmed GPU selection, a 2560 × 1440 swapchain, and the first perspective frame. Those startup logs contained no Vulkan warnings/errors. The macOS instance extensions also include `VK_KHR_get_physical_device_properties2`, required by portability subset under Vulkan 1.0.
+| Area | Files |
+| --- | --- |
+| Build processes, game modules | `Platform/Posix/PosixBuildProcess.cpp` (`posix_spawn` in its own process group, so cancelling a build ends its tree), `Platform/Posix/PosixGameModule.cpp` (`dlopen`; `ImageContains` through `dladdr`) |
+| Directory watch | `Platform/Mac/MacDirectoryWatch.cpp`: one FSEvents stream per watch, a wake-up only, as on Windows |
+| Key names | `Platform/Mac/MacKeyNames.cpp`: the active layout's character through `UCKeyTranslate`; `MacKeyCodes.cpp` holds the one key-code table input and names share |
+| Window, input | `Platform/Mac/CocoaWindow.mm`, `CocoaInput.mm`: `InputBuffer` with key repeat and focus, Retina content scale, `WindowDesc::Position` and `Borderless` |
+| Crash reports | `Platform/Mac/MacDiagnostics.cpp` (below) |
+| Random bytes, paths | `Platform/Mac/MacRandom.cpp` (`SecRandomCopyBytes`), `MacPaths.cpp` |
 
-`CocoaInput.mm` translates keyboard/mouse input into shared `InputState`. Keys use physical key codes instead of input-language or IME text, and repeated key-down does not create a new `Pressed` transition. Left/right Shift/Control/Option/Command map to the corresponding shared modifier keys. Focus loss, minimization, and closing release held keys and buttons.
+Game modules are `<Game>.dylib` with the run paths `@loader_path` and `@executable_path`, so a module finds its
+own libraries beside it first, then the host's (AA2-HR-07).
 
-Mouse coordinates use actual pixels with the content area's top-left origin, matching Windows. Horizontal wheel values are positive to the right and vertical values positive upward; macOS natural-scroll reversal is normalized to those directions. Precise trackpad deltas map 10 points to one wheel step while preserving fractional values. This scale converts to the engine's step unit; see [Apple's scrollingDeltaY documentation](https://developer.apple.com/documentation/appkit/nsevent/scrollingdeltay) for AppKit delta units.
+## Vulkan drivers
 
-A temporary input-conversion probe passed 47 checks covering Space repeat/short taps, arrows/Home/R, left/right modifiers, wheel accumulation/reversal, Retina cursor coordinates, dragging/releasing outside the content area, and focus cleanup. Its log is `out/validation/cocoa-input-probe.log`. In the actual Debug window, two paused screenshots matched, and scroll zoom and R reset were observed. Native verification used a temporary `out/validation/RavenInputCheck.app` bundle. Multiple input devices/keyboard layouts and remaining resize/minimize/restore checks are tracked in the [platform handoff](PlatformHandoff.md).
+The SDK installs two Vulkan drivers for Apple GPUs, MoltenVK and KosmicKrisp, and both report the same GPU.
+Selection prefers, among GPUs of one kind, the driver whose `maxPerSetDescriptors` holds the 4,098-descriptor
+bindless set; with both installed that is KosmicKrisp (Vulkan 1.4, no validation messages). The log names the
+driver: `Selected GPU: Apple M1 Pro (MoltenVK 1.4.2)`.
+
+MoltenVK guarantees only 1,212 descriptors per set and answers `vkGetDescriptorSetLayoutSupport` from that figure,
+but it creates and runs the bindless set (Metal argument buffers). On MoltenVK the Debug log therefore shows one
+validation error, `VUID-vkCreateDescriptorSetLayout-support-09582`, followed by an info line that explains it. The
+portability subset's missing features are logged once at startup (B0 contract 8); the engine uses none of them.
+Six reference scenes captured on both drivers matched within the renderer's image tolerance.
+
+To try one driver, name its manifest: `VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"`.
+
+## Crash reports
+
+`MacDiagnostics.cpp` implements R2 ([ReleaseDesign.md](ReleaseDesign.md)) as `Win32Diagnostics.cpp` does, with
+macOS means:
+- Processor faults (bad memory access, stack overflow on any thread, illegal and trap instructions) reach a Mach
+  exception port that a writer thread receives on, so nothing runs on the crashed thread's stack. `std::abort`,
+  which every `std::terminate` reaches (uncaught exceptions, exceptions leaving a thread or a `noexcept` function,
+  pure virtual calls, a failed `RAVEN_ASSERT`), is caught by a SIGABRT handler that hands the thread to the
+  writer. A terminate hook names the exception that nothing caught.
+- Each report is `<user data>/Crashes/<UTC time>/` (ten kept, `Platform/CrashReports.cpp` shared with Windows) with
+  `crash.txt` and the run's log. macOS has no minidump: `crash.txt` holds every thread's stack, the loaded
+  images with their load addresses and UUIDs, and the crash line. Frames below the innermost point inside their
+  call, so `atos -o <binary or .dSYM> -l <load address> <address>` prints the calling source line.
+- Players see the same message as on Windows (C3) as a system alert; Yes shows the report in Finder
+  (`open -R`). The process then ends with `128 + signal` and no system crash dialog. A watchdog ends it after
+  60 s if the writer stalls.
+- With a debugger attached at install, faults go to the debugger. `BreakIntoDebugger` checks `P_TRACED`.
+
+## Players
+
+`scripts/BuildPlayer.py --preset macos-release --profile <profile>` packages `out/player/macos-arm64/<profile>/`
+([PlayerBuild.md](PlayerBuild.md)). A Mac has no Vulkan runtime, so the folder carries the SDK's loader
+(`libvulkan.1.dylib`) and MoltenVK (`libMoltenVK.dylib`) with `vulkan/icd.d/MoltenVK_icd.json`. The loader finds
+that manifest beside the executable, which it reads as the main bundle's resources, so the player sets no
+environment. The packager replaces the build's run paths with `@loader_path`, signs the changed images ad hoc
+(or with `--sign-command`), checks that every library loads from macOS or the package, and writes dSYM bundles to
+`<profile>.symbols/`. The loader's and MoltenVK's Apache-2.0 texts must be in `ThirdParty/VulkanRuntime/` first
+([README](../ThirdParty/VulkanRuntime/README.md)); without them the player build stops and names the file.
+The player README is `docs/MacPlayerReadme.txt`.
+
+## Verification (2026-12-06)
+
+MacBook Pro, Apple M1 Pro, macOS 26.5.1, Apple clang 21, Vulkan SDK 1.4.363.0.
+
+- **Builds and tests:** Debug and Release build warning-free with `-Werror`; `ctest` passes 9 of 9 in both (the
+  CPU tests and the GPU test). `scripts/CheckPlatformCode.cmake` passes. Release `PhysicsTests` aborted
+  intermittently with "pure virtual function called" until `JoltJobs` waited for its queued jobs on destruction;
+  50 runs then passed.
+- **Game modules:** Samples and Arena build as dylibs exporting only `RavenGetGameContract` and
+  `RavenRegisterSystems`. Generation 1 activates in about 400 ms. Editing `Games/Samples/Source/Rotators.cpp`
+  activated generation 2 (837 ms after the change was seen), and reverting it generation 3.
+- **Reload (M5 platform exit):** with the Collection scene running in Debug, `Cull.comp.hlsl` reloaded (compile
+  40 ms, pipelines 32 ms) and reloaded again when restored; `Color.vert.hlsl` reloaded (compile 48 ms, pipelines
+  229 ms); a `numthreads` change was rejected with "numthreads is (32, 1, 1); the engine dispatches (64, 1, 1)"
+  and the running shader kept; a texture reloaded both ways; a malformed scene was refused while the world kept
+  running, and the restored file reloaded (import 0.1 ms, publish 2.0 ms). A comment-only shader edit compiles to
+  the same code and correctly publishes nothing.
+- **Directory watch:** a probe of the FSEvents backend passed its 10 checks in each of three runs. FSEvents may
+  report a change made just before the stream started; the reload service treats any wake-up as a hint only.
+- **Games (M6 platform exit):** Samples and Arena run in Debug and Release; the six reference scenes, including
+  Benchmark-500, render on MoltenVK and KosmicKrisp.
+- **Input and window:** key names follow the layout (ABC: A, Q, Z, 1, -, ;, `, §, and numpad 5 as "5"; AZERTY maps
+  the physical Q key to "A"); keys that print nothing fall back to English names; other threads get the cached
+  name. A probe window showed the default placement centered (640 x 360 points, a 1280 x 720 framebuffer at scale
+  2), a positioned window at exactly (120, 80), and a borderless one at level 25 (above the menu bar) with no frame.
+  The host with `--borderless 120 80 800 500` made a 1600 x 1000 swapchain.
+- **Crash reports:** a probe linked to Debug and to Release RavenCore wrote a report for an access violation on the
+  main thread and on a worker, an uncaught exception, `std::abort`, an exception leaving a thread and a `noexcept`
+  function, a pure virtual call, a stack overflow on the main thread and on a worker, a trap instruction and a
+  failed `RAVEN_ASSERT`. Each named its cause, for example `Crash: bad memory access writing address 0x0
+  (EXC_BAD_ACCESS, SIGSEGV) at probe-release+0x109C` and `C++ exception that nothing caught (std::runtime_error:
+  nothing caught this)`. `atos` with the dSYMs printed `probe.cpp:80` for the asserting line and `Log.cpp:236`
+  inside `FailAssertion`. Twelve crashes in one folder left ten reports. The player message was shown (the writer
+  waited in `CFUserNotificationDisplayAlert`).
+- **Player:** the `public-preview` package, copied to a read-only folder whose path has spaces and started with an
+  empty environment (no Vulkan SDK variables), selected its bundled MoltenVK, read its own content, wrote to
+  `~/Library/Application Support/RavenEngine/Samples` and presented frames. The license texts were added on
+  2026-12-07 and the package rebuilt with them.
+
+### Frame times (2026-12-07)
+
+Planning decision 19 asks macOS to run the samples at interactive rates and record the numbers, with no budget.
+Every measured scene runs at 54 FPS or more. Same machine, on AC power, built-in 120 Hz display, Release
+`RavenEngine --no-watch --scene <id>`, `RAVEN_FRAME_TRACE`, the default 1280 x 720 drawable (640 x 360 points at
+scale 2), FIFO, default quality. As in [Benchmark3D.md](Benchmark3D.md): 1.5 s warmup after the scene first
+draws, 4 s capture, three runs per case with the middle one in reverse order, nearest-rank percentiles, median
+of the three. The benchmark scenes are animated. Overlook and Hall are measured at 1280 x 720 rather than
+at native resolution. The host has no quit key, so a test-only library closed the window on SIGTERM, as the Windows
+driver posts `WM_CLOSE`.
+
+| Driver | Scene | FPS | Frame interval p50 / p95 (ms) | CPU preparation p50 / p95 (ms) | GPU p50 / p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| KosmicKrisp | Benchmark-100 | 120.0 | 8.34 / 9.08 | 1.35 / 1.80 | 5.65 / 6.58 |
+| KosmicKrisp | Benchmark-500 | 120.0 | 8.33 / 9.08 | 1.50 / 1.90 | 5.50 / 6.44 |
+| KosmicKrisp | Benchmark-2000 | 120.0 | 8.34 / 9.07 | 1.66 / 2.13 | 5.64 / 6.42 |
+| KosmicKrisp | Benchmark-4000 | 120.0 | 8.33 / 8.55 | 0.59 / 0.75 | 6.84 / 6.99 |
+| KosmicKrisp | Overlook | 69.5 | 16.63 / 17.59 | 0.35 / 0.44 | 14.05 / 14.12 |
+| KosmicKrisp | Hall | 54.8 | 16.67 / 25.31 | 0.24 / 0.34 | 17.93 / 17.99 |
+| MoltenVK | Benchmark-100 | 120.0 | 8.32 / 8.90 | 8.25 / 8.82 | 5.77 / 7.17 |
+| MoltenVK | Benchmark-500 | 120.0 | 8.33 / 8.86 | 8.24 / 8.77 | 5.64 / 6.97 |
+| MoltenVK | Benchmark-2000 | 119.8 | 8.33 / 8.78 | 8.25 / 8.69 | 6.09 / 7.31 |
+| MoltenVK | Benchmark-4000 | 120.0 | 8.33 / 8.67 | 8.25 / 8.60 | 6.22 / 7.20 |
+| MoltenVK | Overlook | 93.4 | 8.33 / 17.64 | 5.44 / 9.63 | 10.62 / 11.03 |
+| MoltenVK | Hall | 68.3 | 16.69 / 17.59 | 5.85 / 9.62 | 14.61 / 14.68 |
+
+- **CPU preparation** is frame work minus the fence, acquire and present waits, as on Windows. KosmicKrisp waits
+  for the display in image acquisition (about 6.6 ms of the 8.3 ms frame at 2,000 meshes), so its figure is the
+  engine's own work. MoltenVK waits inside submission instead (`record_submit_ns` about 7.1 ms), so its figure
+  includes that wait; the engine's own stages (gameplay, scene gather, renderer preparation) are about 1 ms
+  on either driver.
+- **GPU:** the benchmark scenes are bound by the 120 Hz display on both drivers. The lit showcases are GPU-bound.
+  MoltenVK is faster there (Overlook 11.0 vs 14.1 ms, Hall 14.7 vs 18.0 ms p95), and KosmicKrisp is selected by
+  default only because it holds the bindless set within its reported limits (see Vulkan drivers). The draw-call
+  column reads 4 and 2 because meshes are drawn indirectly.
+- Each run logged one "Fixed step dropped" warning while the scene loaded, and none during capture.
+
+Not checked yet:
+- The player message's buttons (Yes showing Finder) and a crash under an attached debugger: both wait on a person at
+  the Mac.
+- Resize, minimize and restore by hand; Unicode (not only space-containing) paths; a physical non-US keyboard.
+- Audio is heard: the device opens (`Core Audio ... 48000 Hz, 2 channels`) and the engine mixes, but nobody listened.
+- A macOS CI job.

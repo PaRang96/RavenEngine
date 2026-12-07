@@ -6,9 +6,11 @@ RavenEngine is a C++23 game engine on Vulkan, built for fast iteration: game cod
 
 ## State
 
-Windows x64 is the head platform and runs everything below. macOS and Linux follow through the platform interfaces and do not run games yet ([PlatformHandoff.md](docs/PlatformHandoff.md)). Milestones, exit criteria and decisions are in [ROADMAP.md](ROADMAP.md); active tasks in [TODO.md](TODO.md); past evidence in [MilestoneHistory.md](docs/MilestoneHistory.md).
+Windows x64 is the head platform and runs everything below. macOS on Apple silicon follows it through the platform interfaces and runs the same games, reload paths, crash reports and players ([MacOSBuild.md](docs/MacOSBuild.md), 2026-12-06). Linux does not run games yet ([PlatformHandoff.md](docs/PlatformHandoff.md)). Milestones, exit criteria and decisions are in [ROADMAP.md](ROADMAP.md); active tasks in [TODO.md](TODO.md); past evidence in [MilestoneHistory.md](docs/MilestoneHistory.md).
 
 Tested with Visual Studio 2026 (MSVC 14.51) on the test laptop and Visual Studio 2022 on CI, CMake 3.28 to 4.3.1, Ninja, Vulkan SDK 1.4.309 and 1.4.357, and Python 3.10. The test laptop (i7-12700H, RTX 3070 Ti Laptop GPU) is the minimum spec: every performance target is met there.
+
+macOS is tested on an Apple M1 Pro (macOS 26.5.1) with Apple clang 21, CMake and Ninja from Homebrew, Vulkan SDK 1.4.363 (MoltenVK and KosmicKrisp) and Python 3.15. Its frame times are recorded, not held to the laptop's budgets ([MacOSBuild.md](docs/MacOSBuild.md#frame-times-2026-12-07)).
 
 ## Build and run
 
@@ -23,7 +25,7 @@ ctest --preset x64-debug
 
 `RavenEngine.exe` runs one game root, Samples by default, with live reload; `--no-watch` runs built content. `x64-release` builds optimized. `x64-asan` (AddressSanitizer on the CPU tests) and `x64-analyze` (MSVC code analysis) are checking builds ([ReleaseDesign.md](docs/ReleaseDesign.md), R4). CI builds Debug, Release and the sanitizer build and runs the CPU tests on every push ([workflow](.github/workflows/windows.yml)); a Linux job compiles the shared code.
 
-Package a game for players with `python scripts/BuildPlayer.py --preset x64-release --profile arena` ([PlayerBuild.md](docs/PlayerBuild.md)).
+Package a game for players with `python scripts/BuildPlayer.py --preset x64-release --profile arena` ([PlayerBuild.md](docs/PlayerBuild.md)). On macOS, build with the `macos-debug` and `macos-release` presets after `source scripts/macos-env.sh`, and package with `--preset macos-release` ([MacOSBuild.md](docs/MacOSBuild.md)).
 
 ## Layout
 

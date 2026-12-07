@@ -75,13 +75,14 @@ Not planned unless a milestone changes the area: math/projection, scene binary c
 
 See [PlatformHandoff.md](docs/PlatformHandoff.md) for the interfaces and verification steps.
 
-- [ ] macOS/Linux `Platform::FillRandomBytes`.
-- [ ] macOS/Linux game-module backend, replacing `UnsupportedGameModule.cpp`.
-- [ ] macOS/Linux native directory watch, or a confirmed `PollDirectoryWatch` fallback.
+- [ ] macOS/Linux `Platform::FillRandomBytes`. *macOS done 2026-12-06.*
+- [ ] macOS/Linux game-module backend, replacing `FallbackGameModule.cpp`. *macOS done 2026-12-06 (`Platform/Posix/`); Linux compiles it with the capability off until verified.*
+- [ ] macOS/Linux native directory watch, or a confirmed `PollDirectoryWatch` fallback. *macOS done 2026-12-06 (FSEvents).*
 - [ ] macOS/Linux native verification of audio through the shared miniaudio device layer (added 2026-11-25, replacing `UnsupportedAudio.cpp`). No native audio backend is written (planning decision 6, provisional).
-- [ ] MoltenVK portability enumeration and subset handling (coordinate with M2).
+- [x] MoltenVK portability enumeration and subset handling (coordinate with M2). *2026-12-06: the subset's missing features are logged once; see [MacOSBuild.md](docs/MacOSBuild.md#vulkan-drivers).*
 - [ ] A Linux CI job with the build and CPU tests; macOS follows (planning decision 4). It needs the Linux `FillRandomBytes` and non-MSVC branches in the game CMake.
-- [ ] Native Debug/Release runs of the current 3D samples and reload paths. The parity pass is evaluated after M6A, which breaks the module contract and replaces the scene format.
+- [ ] Native Debug/Release runs of the current 3D samples and reload paths. The parity pass is evaluated after M6A, which breaks the module contract and replaces the scene format. *macOS done 2026-12-06 ([record](docs/MacOSBuild.md#verification-2026-12-06)); its open checks are listed in [PlatformHandoff.md](docs/PlatformHandoff.md#macos-status-2026-12-06).*
+- [ ] macOS: add the Apache-2.0 texts of the Vulkan loader and MoltenVK to `ThirdParty/VulkanRuntime/` (needed for macOS players), and a macOS CI job. *Licenses added 2026-12-07; the CI job is open.*
 
 Windows-side M4 items:
 

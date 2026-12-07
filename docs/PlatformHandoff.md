@@ -1,6 +1,6 @@
 # macOS / Linux contributor handoff
 
-Status as of 2026-10-14. The goal is to **run the engine and perspective/orthographic samples currently verified on Windows through the same shared interfaces**. Each platform contributor implements and verifies the work below on the target OS. Check items only after recording verification results. Platform services and current sample checks can proceed alongside Windows ECS development; gameplay and reload paths receive their final platform checks once those features exist.
+Status as of 2026-10-14; macOS updated 2026-12-06. **macOS has reached parity with Windows:** every area below has a native backend and every capability is on ([MacOSBuild.md](MacOSBuild.md), with its verification record). The rest of this page is the Linux work. The goal is to **run the engine and perspective/orthographic samples currently verified on Windows through the same shared interfaces**. Each platform contributor implements and verifies the work below on the target OS. Check items only after recording verification results. Platform services and current sample checks can proceed alongside Windows ECS development; gameplay and reload paths receive their final platform checks once those features exist.
 
 ## Current baseline and ownership
 
@@ -20,16 +20,18 @@ Reuse the shared renderer, math, samples, and image decoder. If a shared API nee
 
 Windows is the head platform, and platform code is only ever encapsulated (planning decision 21). The layer's shape is decided in [PlatformLayerDesign.md](PlatformLayerDesign.md): each area is one header in `RavenEngine/Private/Platform/`, every function lives in `Raven::Platform`, and a port implements the areas in its own folder. Shared code never names an OS: `scripts/CheckPlatformCode.cmake`, a step of Windows CI, fails on an OS macro or OS header outside the platform folders.
 
-| Area | Header | A port implements | Windows | macOS and Linux today | Capability |
-| --- | --- | --- | --- | --- | --- |
-| Process | `PlatformProcess.hpp` | `StartBuildProcess`, `PollBuildProcess`, `DestroyBuildProcess`; `LoadGameLibrary`, `FindGameEntryPoint`, `UnloadGameLibrary`, `ImageContains` | `Win32BuildProcess.cpp`, `Win32GameModule.cpp` | `Fallback/FallbackBuildProcess.cpp`, `Fallback/FallbackGameModule.cpp` | `BuildProcesses`, `GameModuleReload` |
-| Files | `PlatformFiles.hpp` | `ReplaceSavedFile`; `DirectoryWatch` | `Win32AtomicFile.cpp`, `Win32DirectoryWatch.cpp` | `Posix/PosixAtomicFile.cpp` (shared); `Fallback/PollDirectoryWatch.cpp` | `NativeDirectoryWatch` |
-| Paths | `PlatformPaths.hpp` | `GetExecutablePath`, `GetUserDataDirectory` | `Win32Paths.cpp` | `Mac/MacPaths.cpp`, `Linux/LinuxPaths.cpp` | — |
-| Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | missing: connect it first (M4) | — |
-| Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
-| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below | `Win32Window.cpp` | `Mac/CocoaWindow.mm`, `Linux/XcbWindow.cpp` | — |
-| Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
-| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all false | — |
+| Area | Header | A port implements | Windows | macOS (2026-12-06) | Linux today | Capability |
+| --- | --- | --- | --- | --- | --- | --- |
+| Process | `PlatformProcess.hpp` | `StartBuildProcess`, `PollBuildProcess`, `DestroyBuildProcess`; `LoadGameLibrary`, `FindGameEntryPoint`, `UnloadGameLibrary`, `ImageContains` | `Win32BuildProcess.cpp`, `Win32GameModule.cpp` | `Posix/PosixBuildProcess.cpp`, `Posix/PosixGameModule.cpp` | the same Posix files, compiled but unverified (capabilities off) | `BuildProcesses`, `GameModuleReload` |
+| Files | `PlatformFiles.hpp` | `ReplaceSavedFile`; `DirectoryWatch` | `Win32AtomicFile.cpp`, `Win32DirectoryWatch.cpp` | `Posix/PosixAtomicFile.cpp`; `Mac/MacDirectoryWatch.cpp` (FSEvents) | `Posix/PosixAtomicFile.cpp`; `Fallback/PollDirectoryWatch.cpp` | `NativeDirectoryWatch` |
+| Paths | `PlatformPaths.hpp` | `GetExecutablePath`, `GetUserDataDirectory` | `Win32Paths.cpp` | `Mac/MacPaths.cpp` | `Linux/LinuxPaths.cpp` | — |
+| Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | `Mac/MacRandom.cpp` | missing: connect it first (M4) | — |
+| Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Mac/MacKeyNames.cpp`; `CocoaInput.mm` feeds `InputBuffer` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
+| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below | `Win32Window.cpp` | `Mac/CocoaWindow.mm` | `Linux/XcbWindow.cpp` | — |
+| Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Mac/MacDiagnostics.cpp`: `crash.txt` with every thread's stack instead of a minidump | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
+| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true | all false | — |
+
+What every OS's crash handler shares (report folder names, ten kept, the 60 s wait) is in `Platform/CrashReports.cpp`.
 
 `LoadGameLibrary` searches the module's folder, then the application folder, never PATH or the current directory (AA2-HR-07): a game's own native DLLs sit beside the executable. The macOS and Linux loaders get the same order from an `@loader_path` or `$ORIGIN` run path on the game module.
 
@@ -53,7 +55,7 @@ const InputState& GetInputState() const override;
 VkSurfaceKHR CreateVulkanSurface(VkInstance instance) const override;
 ```
 
-`Window::Create(const WindowDesc&)` creates the selected backend on each OS. Keep `RAVEN_API` on its public declaration and ensure backend objects are correctly destroyed through the virtual `Window` destructor. Pass the UTF-8 `WindowDesc::Title` string to the native title. `WindowDesc::Position` and `WindowDesc::Borderless` (2026-11-24) place a frameless topmost window for native-resolution benchmarks; Win32 implements them, and other backends may ignore them until a contributor needs the benchmark there. `RendererConfig` (present mode, GPU preference) and `ApplicationConfig::MaxFrameRate` are shared code; the frame cap sleeps with `std::this_thread::sleep_until` on every OS.
+`Window::Create(const WindowDesc&)` creates the selected backend on each OS. Keep `RAVEN_API` on its public declaration and ensure backend objects are correctly destroyed through the virtual `Window` destructor. Pass the UTF-8 `WindowDesc::Title` string to the native title. `WindowDesc::Position` and `WindowDesc::Borderless` (2026-11-24) place a frameless topmost window for native-resolution benchmarks; Win32 and Cocoa implement them (on macOS, Position is in points from the primary display's top-left, the unit Width and Height use there); the XCB backend may ignore them until a contributor needs the benchmark there. `RendererConfig` (present mode, GPU preference) and `ApplicationConfig::MaxFrameRate` are shared code; the frame cap sleeps with `std::this_thread::sleep_until` on every OS.
 
 Follow [InputProcessing.md](InputProcessing.md) for Windows input ownership and execution order. Shared `InputState` provides mouse-button, cursor, and focus-recovery methods; private `InputBuffer` manages per-window pending input and published snapshots. Even when another window's poll processes an event, preserve that event's transitions until its own window calls `PollEvents()`. Windows uses this structure; Linux/macOS contributors must connect and verify their native implementations. Existing public and virtual signatures are preserved.
 
@@ -83,7 +85,7 @@ M5 ([HotReloadDesign.md](HotReloadDesign.md)) moved every reload path onto share
 - **Directory watching:** the reload service ([ReloadService.cpp](../RavenEngine/Private/Core/ReloadService.cpp)) watches assets, scenes, the project, game sources, the game DLL and shaders through `Platform::DirectoryWatch`.
   - Notifications are only wake-ups: the service compares sizes and write times, and reads contents every 2 s as an audit.
   - `Platform/Fallback/PollDirectoryWatch.cpp` works everywhere as a fallback. FSEvents or inotify only make detection faster.
-- **Build processes:** shader watching ([ShaderLibrary.cpp](../RavenEngine/Private/Renderer/Shaders/ShaderLibrary.cpp)) and game builds run `cmake -P` through `Platform::StartBuildProcess` ([PlatformProcess.hpp](../RavenEngine/Private/Platform/PlatformProcess.hpp)), which takes UTF-8 arguments. Windows implements it in `Platform/Windows/Win32BuildProcess.cpp`; other systems get `Platform/Fallback/FallbackBuildProcess.cpp` with `Capabilities.BuildProcesses` false, so shader watching logs that it is off instead of failing. A POSIX backend replaces that fallback (port contract above). The generated `GameBuildConfig.hpp` and `ShaderWatchConfig.hpp` hold their paths as escaped UTF-8 (`raven_utf8_literal`), and `raven_capture_build_environment` records `CC`, `CXX` and `PATH` for non-MSVC toolchains.
+- **Build processes:** shader watching ([ShaderLibrary.cpp](../RavenEngine/Private/Renderer/Shaders/ShaderLibrary.cpp)) and game builds run `cmake -P` through `Platform::StartBuildProcess` ([PlatformProcess.hpp](../RavenEngine/Private/Platform/PlatformProcess.hpp)), which takes UTF-8 arguments. Windows implements it in `Platform/Windows/Win32BuildProcess.cpp` and macOS in `Platform/Posix/PosixBuildProcess.cpp`. Linux compiles the same Posix backend but keeps `Capabilities.BuildProcesses` false until it is verified there, so shader watching logs that it is off instead of failing. The generated `GameBuildConfig.hpp` and `ShaderWatchConfig.hpp` hold their paths as escaped UTF-8 (`raven_utf8_literal`), and `raven_capture_build_environment` records `CC`, `CXX` and `PATH` for non-MSVC toolchains.
 - **Game modules:** the shared `GameModule` builds and activates the DLL. Your loader backend replaces `Fallback/FallbackGameModule.cpp` and sets `Capabilities.GameModuleReload`.
 - **DXC on your host:** the watcher runs DXC twice per compile, a `-M -MF` dependency pass and then the compile. Check that your DXC build supports `-MF`.
 - **Verify:** `scripts/Test-Windows3DLive.py` drives the Windows executable. Its cases are the checklist for a native port: shader stages, rejections, views, DLL, scene, PNG and FBX.
@@ -107,49 +109,14 @@ The macOS contributor should implement an OS provider such as `SecRandomCopyByte
 
 Generate an asset ID once for a new registration with `Generate()`, and read preserved strings with `Parse(std::string_view)`. Do not regenerate IDs on every load. Preserve types, value passing, and const qualifiers for `AssetCatalog::Register(const AssetRecord&)`, `Register(const TextureAssetDesc&)`, `GetTexture(AssetRef<TextureAsset>) const`, and `AssetResources::LoadTexture(AssetRef<TextureAsset>)`. `Parse` currently accepts UUIDv4 only; `ToString` uses the lowercase 36-character form. See [AssetSystem.md](AssetSystem.md) for ownership and validation scope.
 
-## macOS contributor: work order
+## macOS: status (2026-12-06)
 
-1. **Connect the random-byte hook required by current asset code**
-
-   - [ ] Implement `Platform::FillRandomBytes` in a Mac private source and connect the source and required system dependencies in CMake's APPLE branch.
-   - [ ] Call `AssetId::Generate` from a public client to verify linking, UUID version/variant bits, parsing round trips, and random-provider failure propagation.
-   - [ ] Verify that existing `CocoaWindow.hpp` and `.mm` compile against the current public window signatures. `GetInputState` and `GetFramebufferState` already exist; check their compatibility with the latest code.
-
-2. **Verify Cocoa input and drawable state**
-
-   - [ ] Verify existing `CocoaInput.mm` key/modifier/mouse/wheel conversion against current shared `InputState`. Distinguish the 2026-10-10 input checks from the current snapshot ownership/publication contract.
-   - [ ] Verify drawable pixel dimensions and persistent framebuffer revisions across Retina scaling, resize, minimize, and restore.
-   - [ ] Process events on the window thread and ensure a close request does not destroy the native window before the Vulkan surface is released.
-
-3. **Verify the existing executable-path hook**
-
-   - [ ] Verify that `Raven::Platform::GetExecutablePath()` in the already-connected `MacPaths.cpp` returns the absolute host executable path.
-   - [ ] Check Unicode and space-containing paths, different working directories, ContentRoot overrides, and relocation through the shared path checks.
-
-4. **Verify Vulkan / MoltenVK execution**
-
-   - [ ] Verify Metal surface creation, GPU enumeration, graphics/present queue selection, swapchain creation, and presentation on an actual Mac.
-   - [ ] Check existing shared portability enumeration flags and portability subset device-extension handling. Coordinate additional requirements with the Windows contributor rather than duplicating the shared renderer.
-   - [ ] Query `VkPhysicalDevicePortabilitySubsetFeaturesKHR` during device selection and log it once (M6B contract 8, [RenderingContentDesign.md](RenderingContentDesign.md#8-device-limits-and-bindless-classes-aa2-rnd-07)). It needs `VK_ENABLE_BETA_EXTENSIONS` for that translation unit only.
-   - [ ] Verify current HLSL/SPIR-V, depth formats, and RGBA8 Linear/SRGB uploads on the target GPU. Record unsupported-capability errors.
-
-5. **Verify builds and library placement**
-
-   - [ ] Complete native builds with `macos-debug` / `macos-release`. Verify the Apple Silicon target architecture, C++23/Objective-C++23, ARC, and Cocoa/QuartzCore linkage.
-   - [ ] Document reproducible DXC, `spirv-val`, and Vulkan loader/MoltenVK discovery/runtime settings. Keep developer-specific absolute paths out of sources.
-   - [ ] Verify that the relocated sample finds the `RavenCore` shared library, `Content/Shaders`, and `Licenses/stb-LICENSE.txt`. Check shared-library runtime search paths.
-
-After connecting the random-byte hook, use these build/run paths and record native results for the latest shared code.
-
-```sh
-cmake --preset macos-debug
-cmake --build out/build/macos-debug
-./out/build/macos-debug/RavenEngine/RavenEngine
-
-cmake --preset macos-release
-cmake --build out/build/macos-release
-./out/build/macos-release/RavenEngine/RavenEngine
-```
+The macOS work order is done; [MacOSBuild.md](MacOSBuild.md) has the build steps, the backends, the
+verification record and the frame times (planning decision 19). Still open there, each needing a person at the
+Mac or a later stage:
+- The crash message's Yes button showing Finder, and a crash under an attached debugger.
+- Resize, minimize and restore by hand; Unicode paths; a physical non-US keyboard; audio heard.
+- A macOS CI job (planning decision 4).
 
 ## Linux contributor: work order
 

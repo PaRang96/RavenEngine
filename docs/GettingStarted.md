@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-This walks a new developer from a fresh clone to a running, changed and packaged game, in order. Each step says what you should see. Windows x64 is the head platform; macOS and Linux follow through the platform interfaces ([PlatformHandoff.md](PlatformHandoff.md)) and do not run games yet.
+This walks a new developer from a fresh clone to a running, changed and packaged game, in order. Each step says what you should see. Windows x64 is the head platform. macOS follows it with the same steps in its own shell commands ([MacOSBuild.md](MacOSBuild.md)); Linux does not run games yet ([PlatformHandoff.md](PlatformHandoff.md)).
 
 ## 1. Install the tools
 

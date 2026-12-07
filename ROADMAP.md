@@ -71,8 +71,8 @@ Owner decision 10. Each item stays possible later without rework; its trigger is
 Verified on Windows only, on the minimum-spec RTX 3070 Ti Laptop (presentation and device checks also used its Intel iGPU):
 
 - **Platform:** Win32 window, input with focus state, key repeat and stable HID key IDs, DPI awareness, frame clock and pacing, files/paths, atomic files, directory watch. Audio plays through the engine mixer over the private `AudioDevice` interface, with miniaudio as the backend (M6C C8, 2026-11-25). Device selection prefers a discrete GPU.
-  - macOS (Cocoa) and Linux (XCB) windows and input are merged.
-  - They have no random-byte hook, game-module loader or native watcher yet, and no current native verification (M4). Audio builds the shared miniaudio backend there, unverified.
+  - macOS (Cocoa, Apple silicon) has every platform backend and runs the games, reload paths, crash reports and players (2026-12-06, [MacOSBuild.md](docs/MacOSBuild.md)). Its audio device opens through miniaudio; nobody has listened yet. Frame times on an M1 Pro are recorded (2026-12-07, no budget, planning decision 19).
+  - Linux (XCB) has its window and input merged, but no random-byte hook, native watcher or native verification yet (M4); the shared Posix process and module backends compile there with their capabilities off.
 - **Vulkan (M2, M3 done):** Vulkan 1.2 with dynamic rendering, synchronization2 and timeline retirement, plus persistent per-frame rings and a frame uniform.
   - Lit meshes come from a host-owned render world, are culled on the GPU into fixed-count indirect draws, and use bindless textures behind `Raven/Material.hlsli`.
   - 50k lit meshes with 20% animated ran at 126.5 FPS ([GpuDrivenDesign.md](docs/GpuDrivenDesign.md)).
@@ -162,13 +162,13 @@ Captures match M2, and Debug validation is clean at 50k. See [the exit record](d
 
 Run the same engine on Linux and macOS. Platform contributors own native implementation and verification and can start now. M4 ports against the public contract as it stands at the end of M6B, and it closes every stage's platform exit (planning decision 9): the list below collects what each stage still owes on macOS and Linux.
 
-- [ ] macOS/Linux: random-byte hook for `AssetId::Generate`.
-- [ ] macOS/Linux: native game-module load/unload/replace (`dlopen`), with build-toolchain capture for game-only builds.
-- [ ] macOS/Linux: native directory watching (FSEvents/inotify), or a confirmed polling fallback.
+- [ ] macOS/Linux: random-byte hook for `AssetId::Generate`. *macOS done 2026-12-06.*
+- [ ] macOS/Linux: native game-module load/unload/replace (`dlopen`), with build-toolchain capture for game-only builds. *macOS done 2026-12-06 (`Platform/Posix/`).*
+- [ ] macOS/Linux: native directory watching (FSEvents/inotify), or a confirmed polling fallback. *macOS done 2026-12-06 (FSEvents).*
 - [ ] macOS/Linux: native verification of audio through the shared miniaudio device layer, added in M6C on 2026-11-25 (planning decision 6). No native audio backend is written.
-- [ ] Shader toolchain (DXC/spirv-val) on all hosts, plus the MoltenVK portability subset.
-- [ ] Platform exit of M5: code, every shader stage and supported assets reload on macOS and Linux with recorded timings and failure recovery.
-- [ ] Platform exit of M6: the small 3D game and the stress sample run on macOS and Linux using only engine APIs.
+- [ ] Shader toolchain (DXC/spirv-val) on all hosts, plus the MoltenVK portability subset. *macOS done 2026-12-06: the subset is logged once, and selection prefers a driver whose limits hold the bindless set.*
+- [ ] Platform exit of M5: code, every shader stage and supported assets reload on macOS and Linux with recorded timings and failure recovery. *macOS met 2026-12-06 ([record](docs/MacOSBuild.md#verification-2026-12-06)).*
+- [ ] Platform exit of M6: the small 3D game and the stress sample run on macOS and Linux using only engine APIs. *macOS met 2026-12-06: Arena and the Samples scenes, Benchmark-500 included.*
 - [ ] CI builds and CPU tests on Windows, Linux and macOS. *A non-blocking Linux compile-only job lands before M4 (planning decision 4, amended 2026-11-26); M4 adds linking, running and the CPU tests. A read-only g++ 13/clang 18 syntax check of the shared sources on 2026-11-24 passed 65 of 67 files; see the [pre-M6 list](#pre-m6-hardening) for the one real defect.*
 - [ ] Finish Win32 key translation, repeat/text input and focus state, and verify mixed-DPI movement. Bring the other backends to the same input contract. *Windows focus state, key repeat and stable key IDs landed on 2026-11-23 ([InputProcessing.md](docs/InputProcessing.md#focus-key-repeat-and-stable-key-ids-2026-11-23)). Text input waits for a caller. Mixed DPI and real-keyboard checks remain.*
 - [ ] Verify queue-family configurations beyond the single-family device, and document GPU requirements. *Requirements documented, discrete GPUs preferred and the Intel Iris Xe verified on 2026-11-23 ([PlatformHandoff.md](docs/PlatformHandoff.md#gpu-requirements)). No tested device has separate graphics and present families.*
