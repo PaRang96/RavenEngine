@@ -1,0 +1,3 @@
+raven-vendor-manifest 1
+d645695673349e3947e8e5ae42332d0ac3164cd7 MoltenVK-LICENSE.txt
+6599e310a4c90160e93b1f260fa33df4d1424a86 Vulkan-Loader-LICENSE.txt

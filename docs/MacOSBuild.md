@@ -239,9 +239,11 @@ driver posts `WM_CLOSE`.
 - **A physical non-US keyboard** is not checked on Windows either ([InputProcessing.md](InputProcessing.md));
   the layout-name check above covers AZERTY.
 
+Checked on Windows on 2026-12-08, after the merge: the renamed scripts (`Test-Live3D.py`, `Test-Smoke3D.py`) pass in
+Debug and Release on the test laptop, and Windows reloads go through the build worker's load: 86–210 ms on the build
+thread, 0–1 ms on the frame thread, no validation message.
+
 Not checked yet:
-- The renamed scripts on Windows, and the game-module load moved to the build worker (Windows reloads go through it
-  too).
 - A crash under an attached debugger: the probe writes its report without one (exit code 139), but `lldb` waits
   on macOS's Developer Tools Access prompt, which needs the owner's password.
 - The player message's buttons (Yes showing Finder); Windows records only that its message appeared.

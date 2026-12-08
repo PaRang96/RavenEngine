@@ -10,5 +10,7 @@ player build copies these two files into the package's `Licenses/` folder and re
 | `Vulkan-Loader-LICENSE.txt` | `LICENSE.txt` of https://github.com/KhronosGroup/Vulkan-Loader |
 | `MoltenVK-LICENSE.txt` | `LICENSE` of https://github.com/KhronosGroup/MoltenVK |
 
-The SDK's `VERSIONS.txt` names the commit of each that it was built from. Update the files when a new SDK
-changes either license.
+The SDK's `VERSIONS.txt` names the commit of each that it was built from. When a new SDK changes either
+license, replace both with `cmake -DLOADER=<Vulkan-Loader checkout> -DMOLTENVK=<MoltenVK checkout> -P
+scripts/UpdateVulkanRuntime.cmake`, which copies them unmodified under these names and writes `MANIFEST.txt`
+for `scripts/CheckVendored.cmake`.
