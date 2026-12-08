@@ -8,6 +8,7 @@
 #include <charconv>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace Raven::UI
 {
@@ -19,6 +20,36 @@ namespace Raven::UI
 		// The toggle's box: a square of this many font sizes, then a gap.
 		constexpr float ToggleBox = 1.0f;
 		constexpr float ToggleGap = 0.5f;
+		// A text field without a set width is this many font sizes wide.
+		constexpr float FieldWidth = 12.0f;
+		// The caret is shown for half of each blink.
+		constexpr std::chrono::milliseconds BlinkPeriod{ 1060 };
+
+		bool IsDeveloperKey(Key key) noexcept
+		{
+			return (key >= Key::F1 && key <= Key::F12) || (key >= Key::F13 && key <= Key::F24);
+		}
+
+		// Erases events, keeping each typed text's place among the events that remain.
+		template <typename Predicate>
+		void EraseEvents(InputState& input, Predicate erase)
+		{
+			std::uint32_t kept = 0;
+			std::size_t typed = 0;
+			for (std::size_t index = 0; index < input.Events.size(); ++index)
+			{
+				for (; typed < input.Typed.size() && input.Typed[typed].Before <= index; ++typed)
+					input.Typed[typed].Before = kept;
+				if (erase(input.Events[index]))
+					continue;
+				if (kept != index)
+					input.Events[kept] = std::move(input.Events[index]);
+				++kept;
+			}
+			for (; typed < input.Typed.size(); ++typed)
+				input.Typed[typed].Before = kept;
+			input.Events.resize(kept);
+		}
 
 		std::uint64_t Mix(std::uint64_t hash, std::string_view text) noexcept
 		{
@@ -128,11 +159,21 @@ namespace Raven::UI
 			Text::TextStyle Style;
 			float Scale = 1.0f;
 			float Extra = 0.0f;
+			// A text field: its width comes from the layout, not its text, so it never grows while typing.
+			bool Field = false;
 		};
 
 		YGSize MeasureText(YGNodeConstRef node, float width, YGMeasureMode widthMode, float, YGMeasureMode)
 		{
 			const auto& context = *static_cast<const MeasureContext*>(YGNodeGetContext(node));
+			if (context.Field)
+			{
+				const auto& sample = context.Text->Layout("Ag", context.Style);
+				const float fieldWidth = widthMode == YGMeasureModeUndefined ?
+					context.Style.Size / context.Scale * FieldWidth : width;
+				const float fieldHeight = std::max(sample.Height, sample.LineHeight) / context.Scale;
+				return { std::ceil(fieldWidth), std::ceil(fieldHeight) };
+			}
 			auto style = context.Style;
 			if (widthMode != YGMeasureModeUndefined && style.WrapWidth > 0.0f)
 				style.WrapWidth = std::max(1.0f, (width - context.Extra) * context.Scale);
@@ -251,11 +292,21 @@ namespace Raven::UI
 		return style;
 	}
 
+	Text::TextStyle UiContext::FieldStyleOf(const Style& look) const
+	{
+		Text::TextStyle style;
+		style.Size = look.FontSize * m_Scale;
+		style.LineHeight = look.LineHeight;
+		style.Direction = m_RightToLeft ? Text::TextDirection::RightToLeft : Text::TextDirection::LeftToRight;
+		style.KeepTrailingSpaces = true;
+		return style;
+	}
+
 	void UiContext::FilterInput(InputState& input) const
 	{
 		const auto strip = [&input](InputCode code)
 		{
-			std::erase_if(input.Events, [code](const InputEvent& event)
+			EraseEvents(input, [code](const InputEvent& event)
 			{
 				return event.Code.Device == code.Device && event.Code.Value == code.Value &&
 					event.Transition != InputTransition::Released;
@@ -283,7 +334,24 @@ namespace Raven::UI
 				}
 			}
 		}
-		if (m_Focused != 0 && std::find(m_NextOrder.begin(), m_NextOrder.end(), m_Focused) != m_NextOrder.end())
+		const bool focusDeclared = m_Focused != 0 &&
+			std::find(m_NextOrder.begin(), m_NextOrder.end(), m_Focused) != m_NextOrder.end();
+		// A focused text field takes the whole keyboard and the typed text; the developer keys still work.
+		if (focusDeclared && m_TextFields.contains(m_Focused))
+		{
+			EraseEvents(input, [](const InputEvent& event)
+			{
+				return event.Code.Device == InputDevice::Keyboard && event.Transition != InputTransition::Released &&
+					!IsDeveloperKey(event.Code.GetKey());
+			});
+			for (std::size_t key = 0; key < input.Keys.size(); ++key)
+				if (!IsDeveloperKey(static_cast<Key>(key)))
+					input.Keys[key].Pressed = input.Keys[key].Down = false;
+			input.Typed.clear();
+			input.Composition = {};
+			return;
+		}
+		if (focusDeclared)
 			for (const Key key : { Key::Tab, Key::Enter, Key::Space, Key::NumpadEnter, Key::Up, Key::Down, Key::Left, Key::Right })
 				strip(InputCode::FromKey(key));
 	}
@@ -291,6 +359,7 @@ namespace Raven::UI
 	void UiContext::BeginFrame(const InputState& raw, float width, float height, float scale)
 	{
 		++m_Frame;
+		m_Input = &raw;
 		m_Elements.clear();
 		m_Scopes.clear();
 		m_Order.swap(m_NextOrder);
@@ -317,6 +386,29 @@ namespace Raven::UI
 		const auto left = raw.GetMouseButtonState(MouseButton::Left);
 		if (left.Pressed && m_Hovered != 0)
 			m_Active = m_Hovered;
+		// The field edited last frame, and the event at which focus first moves away from it.
+		const auto editing = m_EditId;
+		const bool focusedOnEdit = editing != 0 && m_Focused == editing;
+		std::optional<std::size_t> moved;
+		const auto noteMove = [&](std::size_t event)
+		{
+			if (!moved && focusedOnEdit && m_Focused != editing)
+				moved = event;
+		};
+		// A press focuses a text field; a press anywhere else leaves the focused one, keeping its value.
+		if (left.Pressed)
+		{
+			if (m_Hovered != 0 && m_TextFields.contains(m_Hovered))
+				m_Focused = m_Hovered;
+			else if (m_TextFields.contains(m_Focused))
+				m_Focused = 0;
+			const auto press = std::find_if(raw.Events.begin(), raw.Events.end(), [](const InputEvent& event)
+			{
+				return event.Code.Device == InputDevice::Mouse && event.Code.Value == static_cast<std::uint16_t>(MouseButton::Left) &&
+					event.Transition == InputTransition::Pressed;
+			});
+			noteMove(static_cast<std::size_t>(press - raw.Events.begin()));
+		}
 		if (left.Released)
 		{
 			if (m_Active != 0 && m_Active == m_Hovered)
@@ -342,12 +434,16 @@ namespace Raven::UI
 			m_Focused = m_Order[static_cast<std::size_t>((index + direction + count) % count)];
 		};
 		// From the events, in order, with the modifiers held at each one; held arrows repeat.
-		for (const auto& event : raw.Events)
+		for (std::size_t index = 0; index < raw.Events.size(); ++index)
 		{
+			const auto& event = raw.Events[index];
 			if (event.Code.Device != InputDevice::Keyboard || event.Transition == InputTransition::Released)
 				continue;
 			const auto key = event.Code.GetKey();
 			const bool repeated = event.Transition == InputTransition::Repeated;
+			// A text field uses the arrows, Enter and Space itself; Tab still moves on.
+			if (key != Key::Tab && m_TextFields.contains(m_Focused))
+				continue;
 			if (key == Key::Tab)
 				step((event.Modifiers & Modifier::Shift) != Modifier::None ? -1 : 1);
 			else if (key == Key::Down)
@@ -356,6 +452,20 @@ namespace Raven::UI
 				step(-1);
 			else if (!repeated && m_Focused != 0 && (key == Key::Enter || key == Key::Space || key == Key::NumpadEnter))
 				m_Activated = m_Focused;
+			noteMove(index);
+		}
+		// Focus that moved without an event (Focus, or the field was not declared) leaves this frame's events to the new one.
+		m_Leaving = editing != 0 && m_Focused != editing ? editing : 0;
+		m_Handoff = moved.value_or(0);
+		m_HandoffByEvent = moved.has_value();
+		m_DropComposition = m_Leaving != 0 && raw.Composition.IsActive();
+		// Its editor waits for its declaration, which may come after the newly focused field's.
+		m_LeavingEdit.reset();
+		if (m_Leaving != 0 && m_Edit)
+		{
+			m_LeavingEdit.emplace(std::move(*m_Edit));
+			m_Edit.reset();
+			m_EditId = 0;
 		}
 	}
 
@@ -400,6 +510,104 @@ namespace Raven::UI
 		return result;
 	}
 
+	Interaction UiContext::TextField(std::string_view id, std::string& value, const Style& style)
+	{
+		const auto key = MakeId(id);
+		const auto index = Add(key, ElementKind::TextField, style, {});
+		auto result = Interact(key);
+		const auto fieldStyle = FieldStyleOf(style);
+		const auto layout = [this, &fieldStyle](std::string_view text) -> const Text::TextBlock&
+		{
+			return m_Text.Layout(text, fieldStyle);
+		};
+		if (m_Focused != key || !m_Input)
+		{
+			// Focus moved on this frame: the keys and text typed before the move, and the composition shown, stay.
+			if (m_Leaving == key && m_LeavingEdit && m_Input)
+			{
+				auto& edit = *m_LeavingEdit;
+				edit.Sync(value);
+				const auto end = m_HandoffByEvent ? edit.Apply(*m_Input, layout, m_RightToLeft, { 0, m_Handoff, true })
+					: TextEditEnd::None;
+				if (end == TextEditEnd::None && m_Input->Composition.IsActive())
+					edit.Commit(m_Input->Composition.Text);
+				value = edit.GetValue();
+				m_LeavingEdit.reset();
+			}
+			if (m_EditId == key)
+			{
+				m_Edit.reset();
+				m_EditId = 0;
+			}
+			m_Elements[index].Content = value;
+			m_Elements[index].State = result;
+			return result;
+		}
+		const auto now = std::chrono::steady_clock::now();
+		if (!m_Edit || m_EditId != key)
+		{
+			m_Edit.emplace(m_Text, value);
+			m_EditId = key;
+			m_BlinkStart = now;
+		}
+		else
+			m_Edit->Sync(value);
+		auto& edit = *m_Edit;
+		const auto caret = edit.GetCaret();
+		const auto anchor = edit.GetAnchor();
+		const auto before = edit.GetValue();
+		const auto& input = *m_Input;
+		// Taking focus from another field this frame: only the events after the move are this field's, and the
+		// composition is the other field's.
+		const TextEditSpan span{ m_Leaving != 0 && m_HandoffByEvent ? m_Handoff + 1 : 0, static_cast<std::size_t>(-1),
+			m_Leaving == 0 };
+		static const TextComposition none{};
+		const auto& composition = span.Composition ? input.Composition : none;
+		// The pointer: a press places the caret (Shift extends), a drag extends, by last frame's text position.
+		const auto entry = m_Cache.find(key);
+		const auto left = input.GetMouseButtonState(MouseButton::Left);
+		if (entry != m_Cache.end() && input.HasCursorPosition && !composition.IsActive() &&
+			((left.Pressed && m_Hovered == key) || (left.Down && !left.Pressed && m_Active == key)))
+		{
+			const auto offset = Text::OffsetAt(layout(edit.GetValue()), (m_CursorX - entry->second.TextX) * m_Scale,
+				(m_CursorY - entry->second.TextY) * m_Scale);
+			edit.Place(offset, !left.Pressed || (input.GetModifiers() & Modifier::Shift) != Modifier::None);
+		}
+		const auto end = edit.Apply(input, layout, m_RightToLeft, span);
+		value = edit.GetValue();
+		if (end != TextEditEnd::None)
+		{
+			result.Clicked = end == TextEditEnd::Keep;
+			result.Focused = false;
+			m_Focused = 0;
+			m_Edit.reset();
+			m_EditId = 0;
+			m_Elements[index].Content = value;
+			m_Elements[index].State = result;
+			return result;
+		}
+		if (edit.GetCaret() != caret || edit.GetAnchor() != anchor || edit.GetValue() != before || !input.Typed.empty())
+			m_BlinkStart = now;
+		auto& element = m_Elements[index];
+		std::uint32_t compositionStart = 0;
+		std::uint32_t displayCaret = 0;
+		element.Content = edit.Display(composition, compositionStart, displayCaret);
+		element.Editing = true;
+		element.Caret = displayCaret;
+		element.Anchor = composition.IsActive() ? displayCaret : edit.GetAnchor();
+		element.CompositionStart = compositionStart;
+		element.CompositionEnd = compositionStart + static_cast<std::uint32_t>(composition.Text.size());
+		element.TargetStart = compositionStart + composition.TargetStart;
+		element.TargetEnd = compositionStart + composition.TargetEnd;
+		element.State = result;
+		return result;
+	}
+
+	CursorShape UiContext::GetCursorShape() const noexcept
+	{
+		return m_Hovered != 0 && m_TextFields.contains(m_Hovered) ? CursorShape::Text : CursorShape::Arrow;
+	}
+
 	void UiContext::Image(std::string_view id, AssetRef<TextureAsset> texture, const Style& style)
 	{
 		const auto index = Add(MakeId(id), ElementKind::Image, style, {});
@@ -440,7 +648,17 @@ namespace Raven::UI
 			YGNodeRef node = YGNodeNewWithConfig(config);
 			nodes[index] = node;
 			Apply(node, element.Look);
-			if (element.Kind == ElementKind::Text || element.Kind == ElementKind::Button || element.Kind == ElementKind::Toggle)
+			if (element.Kind == ElementKind::TextField)
+			{
+				auto& measure = measures[index];
+				measure.Text = &m_Text;
+				measure.Style = FieldStyleOf(element.Look);
+				measure.Scale = m_Scale;
+				measure.Field = true;
+				YGNodeSetContext(node, &measure);
+				YGNodeSetMeasureFunc(node, &MeasureText);
+			}
+			else if (element.Kind == ElementKind::Text || element.Kind == ElementKind::Button || element.Kind == ElementKind::Toggle)
 			{
 				auto& measure = measures[index];
 				measure.Text = &m_Text;
@@ -496,6 +714,11 @@ namespace Raven::UI
 			Color fill = look.Background;
 			Color border = look.BorderColor;
 			float borderWidth = look.BorderWidth;
+			if (element.Kind == ElementKind::TextField && element.State.Focused)
+			{
+				border = border.A > 0.0f ? border : Color{ 1.0f, 1.0f, 1.0f, 0.9f };
+				borderWidth = std::max(borderWidth, 2.0f);
+			}
 			if (element.Kind == ElementKind::Button || element.Kind == ElementKind::Toggle)
 			{
 				if (element.State.Pressed)
@@ -532,6 +755,11 @@ namespace Raven::UI
 				quad.Flags = OverlayFlags::Image;
 				quad.CornerRadius = look.CornerRadius * m_Scale;
 				out.push_back(quad);
+			}
+			if (element.Kind == ElementKind::TextField)
+			{
+				DrawField(element, contentX, contentY, contentWidth, contentHeight, out);
+				continue;
 			}
 			if (element.Content.empty() && element.Kind != ElementKind::Toggle)
 				continue;
@@ -573,15 +801,105 @@ namespace Raven::UI
 		}
 	}
 
+	void UiContext::DrawField(const Element& element, float x, float y, float width, float height,
+		std::vector<OverlayQuad>& out)
+	{
+		const auto& look = element.Look;
+		const auto& block = m_Text.Layout(element.Content, FieldStyleOf(look));
+		const float textWidth = block.Width / m_Scale;
+		const auto place = Text::CaretAt(block, element.Caret);
+		// Text that fits sits at the start edge; longer text scrolls so the caret stays inside.
+		float textX = m_RightToLeft ? x + width - textWidth : x;
+		if (element.Editing && m_Edit && textWidth > width)
+		{
+			auto& scroll = m_Edit->Scroll;
+			const float caretX = place.X / m_Scale;
+			scroll = std::min(std::max(scroll, caretX - width + 1.0f), caretX);
+			scroll = std::clamp(scroll, 0.0f, textWidth - width + 1.0f);
+			textX = x - scroll;
+		}
+		else if (m_Edit && element.Editing)
+			m_Edit->Scroll = 0.0f;
+		const float textY = y + (height - block.Height / m_Scale) * 0.5f;
+		auto& entry = m_Cache[element.Id];
+		entry.TextX = textX;
+		entry.TextY = textY;
+		const std::array<float, 4> clip{ std::floor(x * m_Scale), std::floor(y * m_Scale), std::ceil((x + width) * m_Scale),
+			std::ceil((y + height) * m_Scale) };
+		const float originX = std::round(textX * m_Scale);
+		const float originY = std::round(textY * m_Scale);
+		const auto solid = [&](float left, float top, float w, float h, const Color& color)
+		{
+			OverlayQuad quad;
+			quad.Rect[0] = left;
+			quad.Rect[1] = top;
+			quad.Rect[2] = w;
+			quad.Rect[3] = h;
+			const auto linear = Linear(color);
+			std::copy(linear.begin(), linear.end(), quad.Color);
+			std::copy(clip.begin(), clip.end(), quad.Clip);
+			out.push_back(quad);
+		};
+		std::vector<std::array<float, 4>> rects;
+		if (element.Editing && element.Caret != element.Anchor)
+		{
+			Text::SelectionRects(block, element.Caret, element.Anchor, rects);
+			Color selection = look.TextColor;
+			selection.A *= 0.35f;
+			for (const auto& rect : rects)
+				solid(originX + rect[0], originY + rect[1], rect[2], rect[3], selection);
+		}
+		m_Text.AppendQuads(block, originX, originY, Linear(look.TextColor), clip, out);
+		if (!element.Editing)
+			return;
+		// The composition is underlined; the part the IME converts now, more heavily.
+		const float thin = std::max(1.0f, std::round(m_Scale));
+		const auto underline = [&](std::uint32_t start, std::uint32_t end, float thickness)
+		{
+			rects.clear();
+			Text::SelectionRects(block, start, end, rects);
+			for (const auto& rect : rects)
+				solid(originX + rect[0], originY + rect[1] + rect[3] - thickness - thin, rect[2], thickness, look.TextColor);
+		};
+		if (element.CompositionEnd > element.CompositionStart)
+		{
+			underline(element.CompositionStart, element.CompositionEnd, thin);
+			if (element.TargetEnd > element.TargetStart)
+				underline(element.TargetStart, element.TargetEnd, 2.0f * thin);
+		}
+		const float caretWidth = std::max(1.0f, std::round(1.5f * m_Scale));
+		const float caretX = originX + std::round(place.X) - std::floor(caretWidth * 0.5f);
+		const auto elapsed = std::chrono::steady_clock::now() - m_BlinkStart;
+		if (elapsed % BlinkPeriod < BlinkPeriod / 2)
+			solid(caretX, originY + place.Top, caretWidth, place.Height, look.TextColor);
+		m_TextArea = TextInputArea{ static_cast<std::int32_t>(caretX), static_cast<std::int32_t>(originY + place.Top),
+			static_cast<std::int32_t>(caretWidth), static_cast<std::int32_t>(std::ceil(place.Height)) };
+	}
+
 	void UiContext::EndFrame(std::vector<OverlayQuad>& out)
 	{
 		Layout();
+		m_TextFields.clear();
 		for (const auto& element : m_Elements)
 		{
 			auto& entry = m_Cache[element.Id];
+			const float textX = entry.TextX;
+			const float textY = entry.TextY;
 			entry = { element.X, element.Y, element.Width, element.Height, m_Frame,
-				element.Kind == ElementKind::Button || element.Kind == ElementKind::Toggle };
+				element.Kind == ElementKind::Button || element.Kind == ElementKind::Toggle ||
+				element.Kind == ElementKind::TextField, textX, textY };
+			if (element.Kind == ElementKind::TextField)
+				m_TextFields.insert(element.Id);
 		}
+		// A focused field that was not declared this frame ends its edit.
+		if (m_Edit && m_Focused != m_EditId)
+		{
+			m_Edit.reset();
+			m_EditId = 0;
+		}
+		m_LeavingEdit.reset();
+		m_TextArea.reset();
+		m_Input = nullptr;
 		if (m_FocusRequest != 0)
 		{
 			m_Focused = m_FocusRequest;

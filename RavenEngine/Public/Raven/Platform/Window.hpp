@@ -44,6 +44,34 @@ namespace Raven
 		}
 	};
 
+	// Where a focused text field types (docs/EditorDesign.md, section 3.4): the caret's rectangle in framebuffer
+	// pixels, so the IME's candidate window opens beside it.
+	struct TextInputArea
+	{
+		std::int32_t X = 0;
+		std::int32_t Y = 0;
+		std::int32_t Width = 1;
+		std::int32_t Height = 1;
+
+		bool operator==(const TextInputArea&) const = default;
+	};
+
+	// The pointer's look over the window. Hidden while the editor camera flies.
+	enum class CursorShape : std::uint8_t
+	{
+		Arrow,
+		Text,
+		Hand,
+		Move,
+		ResizeHorizontal,
+		ResizeVertical,
+		// Top-left to bottom-right, and top-right to bottom-left.
+		ResizeDiagonalDown,
+		ResizeDiagonalUp,
+		NotAllowed,
+		Hidden,
+	};
+
 	class Window
 	{
 	public:
@@ -65,6 +93,14 @@ namespace Raven
 		virtual const InputState& GetInputState() const = 0;
 		// The display's scale for UI: 1 at 96 DPI on Windows. Backends that cannot tell return 1.
 		virtual float GetContentScale() const { return 1.0f; }
+		// Turns the IME on at `area` while a text field has focus, and off with null, which also ends a composition,
+		// so game keys never open one. Typed text arrives in InputState::Typed either way. Backends without an IME
+		// ignore it. On the window thread.
+		virtual void SetTextInput(const TextInputArea* area) { static_cast<void>(area); }
+		// Drops the IME's open composition without delivering it: a text field that lost focus has kept what it
+		// showed, and the next field must not receive it again.
+		virtual void CancelComposition() {}
+		virtual void SetCursorShape(CursorShape shape) { static_cast<void>(shape); }
 
 		virtual VkSurfaceKHR CreateVulkanSurface(VkInstance instance) const = 0;
 

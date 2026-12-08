@@ -41,6 +41,8 @@ namespace Raven::Text
 		float WrapWidth = 0.0f;
 		TextDirection Direction = TextDirection::LeftToRight;
 		TextAlignment Align = TextAlignment::Start;
+		// Trailing spaces of a line normally take no width; text being edited keeps them, so the caret follows them.
+		bool KeepTrailingSpaces = false;
 	};
 
 	// One glyph placed in a laid-out block, in pixels from the block's top-left corner.
@@ -52,6 +54,28 @@ namespace Raven::Text
 		float Baseline = 0.0f;
 	};
 
+	// One piece of laid-out text the caret moves over (docs/EditorDesign.md, section 3.4): a grapheme, or an equal share
+	// of a ligature that joins several. Offsets are UTF-8 bytes into the laid-out text; edges are pixels from the block's
+	// left.
+	struct TextCluster
+	{
+		std::uint32_t Start = 0;
+		std::uint32_t End = 0;
+		float Left = 0.0f;
+		float Right = 0.0f;
+		std::uint32_t Line = 0;
+		bool RightToLeft = false;
+	};
+
+	// Where the caret is drawn, in pixels from the block's top-left.
+	struct CaretPlace
+	{
+		float X = 0.0f;
+		float Top = 0.0f;
+		float Height = 0.0f;
+		std::uint32_t Line = 0;
+	};
+
 	struct TextBlock
 	{
 		std::vector<PlacedGlyph> Glyphs;
@@ -59,7 +83,31 @@ namespace Raven::Text
 		float Height = 0.0f;
 		std::uint32_t Lines = 0;
 		float Size = 16.0f;
+		float LineHeight = 0.0f;
+		// In visual order within each line, lines in order.
+		std::vector<TextCluster> Clusters;
+		// Every caret position: the grapheme boundaries (UAX #29), ascending, from 0 to the text's size.
+		std::vector<std::uint32_t> Stops;
+		// Per line: the offset it starts at, and the caret's x on it when it holds nothing.
+		std::vector<std::uint32_t> LineStarts;
+		std::vector<float> LineCaretX;
+		// The paragraph direction it was laid out with.
+		bool RightToLeft = false;
 	};
+
+	// Caret and hit-testing on a laid-out block, for text fields (docs/EditorDesign.md, F3). At a boundary between runs
+	// of different direction one offset has two places; the caret goes with the run in the paragraph's direction, and
+	// where only a run of the other direction touches it (the line's first or last offset), to the line's edge. Inside
+	// a run of the other direction it is drawn at the leading edge of the cluster that starts there.
+	CaretPlace CaretAt(const TextBlock& block, std::uint32_t offset);
+	// The caret stop drawn nearest to a point in the block, so a click and the caret drawn for it agree.
+	std::uint32_t OffsetAt(const TextBlock& block, float x, float y);
+	// The rectangles (x, y, width, height) covering [start, end), merged where they touch, in visual order.
+	void SelectionRects(const TextBlock& block, std::uint32_t start, std::uint32_t end, std::vector<std::array<float, 4>>& out);
+	// The next caret stop to the left (direction -1) or right (+1) on the caret's line, by where stops are drawn, so
+	// arrows move visually through mixed-direction text; stops drawn at the caret's own place are passed over. The same
+	// offset at either end of the line.
+	std::uint32_t MoveVisually(const TextBlock& block, std::uint32_t offset, int direction);
 
 	// The engine's text stack (docs/UIDesign.md, section 4; decisions U2, U4 and U5): ICU for bidi,
 	// script runs and line breaks; HarfBuzz for shaping with font fallback; msdfgen and msdf-atlas-gen
@@ -85,6 +133,9 @@ namespace Raven::Text
 		// nothing appended, while some glyph is still being generated: text never draws half-formed.
 		bool AppendQuads(const TextBlock& block, float x, float y, const std::array<float, 4>& color,
 			const std::array<float, 4>& clip, std::vector<OverlayQuad>& out);
+
+		// The next word boundary (UAX #29) after (forward) or before `offset`, in UTF-8 bytes, for Ctrl with the arrows.
+		std::uint32_t WordStop(std::string_view utf8, std::uint32_t offset, bool forward) const;
 
 		// Once per frame before drawing: places finished glyphs into pages and lists their uploads.
 		RAVEN_API std::span<const OverlayTextureUpload> TakeUploads();

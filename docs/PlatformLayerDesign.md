@@ -71,6 +71,7 @@ Status: **decided (owner, 2026-11-27): option C**, Raven's link-time layer forma
    | Paths | `PlatformPaths.hpp` | executable path, per-user data folder |
    | Random | `PlatformRandom.hpp` | OS random bytes |
    | Input | `PlatformInput.hpp` | native key names, and the window's input buffer |
+   | Clipboard | `PlatformClipboard.hpp` | text on the system clipboard (M9 F3) |
    | Window | `Public/Raven/Platform/Window.hpp` | the window and surface (a runtime interface, as in Unreal and Godot) |
    | Capabilities | `PlatformCapabilities.hpp` | constexpr facts per platform, below |
 

@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace Raven
@@ -177,6 +179,30 @@ namespace Raven
 		std::uint32_t FramebufferHeight;
 	};
 
+	// Text typed this snapshot (docs/EditorDesign.md, section 3.4; T9), kept apart from physical keys: what the
+	// keyboard layout or the IME committed, in UTF-8, never control characters (Enter, Tab, Backspace and Esc stay
+	// keys). Before is how many of the snapshot's Events came before it, so text fields apply keys and text in the
+	// order they were typed.
+	struct TypedText
+	{
+		std::string Text;
+		std::uint32_t Before = 0;
+	};
+
+	// The IME's text being composed (a Korean syllable, a Japanese phrase before conversion), shown in place by the
+	// focused text field and not yet part of its value. Offsets are UTF-8 bytes into Text.
+	struct TextComposition
+	{
+		std::string Text;
+		std::uint32_t Caret = 0;
+		// The part the IME is converting now, drawn with a thicker underline; empty when none.
+		std::uint32_t TargetStart = 0;
+		std::uint32_t TargetEnd = 0;
+
+		bool IsActive() const noexcept { return !Text.empty(); }
+		bool operator==(const TextComposition&) const = default;
+	};
+
 	struct InputState
 	{
 		static constexpr std::size_t KeyCount = 256;
@@ -201,6 +227,20 @@ namespace Raven
 
 		float ScrollX = 0.0f;
 		float ScrollY = 0.0f;
+
+		// Committed text in typing order. Cleared per snapshot.
+		std::vector<TypedText> Typed{};
+		// The current composition. Persistent, not cleared per snapshot; empty when the IME composes nothing.
+		TextComposition Composition{};
+
+		void AddTypedText(std::string_view text)
+		{
+			const auto before = static_cast<std::uint32_t>(Events.size());
+			if (!Typed.empty() && Typed.back().Before == before)
+				Typed.back().Text += text;
+			else
+				Typed.push_back({ std::string(text), before });
+		}
 
 		ButtonState GetKeyState(Key key) const
 		{
@@ -389,6 +429,7 @@ namespace Raven
 
 		void HandleFocusLost()
 		{
+			Composition = {};
 			ReleaseAllKeys();
 			ReleaseAllMouseButtons();
 			ResetCursorTracking();
@@ -414,6 +455,7 @@ namespace Raven
 			}
 
 			Events.clear();
+			Typed.clear();
 			CursorDeltaX = 0;
 			CursorDeltaY = 0;
 			ScrollX = 0.0f;

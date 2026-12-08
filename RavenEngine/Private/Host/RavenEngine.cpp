@@ -217,7 +217,7 @@ namespace
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
-		"[--edit] [--edit-check [frames]] [--<game option>...]";
+		"[--edit] [--edit-check [frames]] [--ui-probe] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -288,6 +288,8 @@ int main(int argc, char* argv[])
 				if (config.EditCheckFrames == 0)
 					throw std::invalid_argument("--edit-check expects at least one frame");
 			}
+			else if (option == "--ui-probe" && !playerBuild)
+				config.UiProbe = true;
 			// Anything else is the game's: `--orbit` becomes the option "orbit".
 			else if (option.starts_with("--") && option.size() > 2)
 				config.GameOptions.emplace_back(option.substr(2));

@@ -16,6 +16,7 @@
 #include <unicode/uscript.h>
 #include <unicode/ustring.h>
 #include <unicode/utf16.h>
+#include <unicode/utf8.h>
 
 #include <msdf-atlas-gen/AtlasGenerator.h>
 #include <msdf-atlas-gen/GlyphGeometry.h>
@@ -27,6 +28,7 @@
 #include <bit>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -61,6 +63,42 @@ namespace Raven::Text
 		std::uint64_t Bits(float value) noexcept
 		{
 			return std::bit_cast<std::uint32_t>(value);
+		}
+
+		// UTF-16 text as ICU and HarfBuzz take it, invalid bytes replaced by U+FFFD.
+		std::u16string ToUtf16(std::string_view utf8)
+		{
+			UErrorCode status = U_ZERO_ERROR;
+			std::int32_t length = 0;
+			u_strFromUTF8WithSub(nullptr, 0, &length, utf8.data(), static_cast<std::int32_t>(utf8.size()), 0xFFFD, nullptr,
+				&status);
+			status = U_ZERO_ERROR;
+			std::u16string text(static_cast<std::size_t>(length), u'\0');
+			u_strFromUTF8WithSub(text.data(), length, nullptr, utf8.data(), static_cast<std::int32_t>(utf8.size()), 0xFFFD,
+				nullptr, &status);
+			if (U_FAILURE(status))
+				throw std::runtime_error(std::string("text is not UTF-8: ") + u_errorName(status));
+			return text;
+		}
+
+		// The UTF-8 offset of every UTF-16 index, and of the end.
+		std::vector<std::uint32_t> Utf8Offsets(const std::u16string& text)
+		{
+			std::vector<std::uint32_t> offsets(text.size() + 1, 0);
+			const auto* units = reinterpret_cast<const UChar*>(text.data());
+			const auto length = static_cast<std::int32_t>(text.size());
+			std::uint32_t bytes = 0;
+			for (std::int32_t index = 0; index < length;)
+			{
+				const auto start = index;
+				UChar32 codepoint = 0;
+				U16_NEXT(units, index, length, codepoint);
+				for (auto unit = start; unit < index; ++unit)
+					offsets[static_cast<std::size_t>(unit)] = bytes;
+				bytes += static_cast<std::uint32_t>(U8_LENGTH(codepoint));
+			}
+			offsets[text.size()] = bytes;
+			return offsets;
 		}
 	}
 
@@ -118,6 +156,9 @@ namespace Raven::Text
 		std::vector<ShapedRun> Runs;
 		// Per UTF-16 index: a line may break before it.
 		std::vector<std::uint8_t> BreakBefore;
+		// Per UTF-16 index and the end: a grapheme starts there (UAX #29), and its UTF-8 offset.
+		std::vector<std::uint8_t> Grapheme;
+		std::vector<std::uint32_t> Utf8;
 		// The advance of the glyphs whose cluster starts at each UTF-16 index, in em.
 		std::vector<float> Advance;
 		std::uint64_t LastUsed = 0;
@@ -279,8 +320,20 @@ namespace Raven::Text
 			const auto* text = shaped->Text.data();
 			shaped->BreakBefore.assign(shaped->Text.size() + 1, 0);
 			shaped->Advance.assign(shaped->Text.size() + 1, 0.0f);
+			shaped->Utf8 = Utf8Offsets(shaped->Text);
+			shaped->Grapheme.assign(shaped->Text.size() + 1, 0);
+			shaped->Grapheme.front() = shaped->Grapheme.back() = 1;
 			if (length == 0)
 				return shaped;
+
+			// Caret stops: grapheme boundaries, so a Korean syllable, an accented letter or an emoji is one step.
+			if (UBreakIterator* graphemes = ubrk_open(UBRK_CHARACTER, "", text, length, &status); U_SUCCESS(status))
+			{
+				for (auto position = ubrk_first(graphemes); position != UBRK_DONE; position = ubrk_next(graphemes))
+					shaped->Grapheme[static_cast<std::size_t>(position)] = 1;
+				ubrk_close(graphemes);
+			}
+			status = U_ZERO_ERROR;
 
 			// Line-break opportunities (UAX #14, with the dictionaries for Thai, Lao, Khmer and Burmese).
 			if (UBreakIterator* breaks = ubrk_open(UBRK_LINE, "", text, length, &status); U_SUCCESS(status))
@@ -389,12 +442,17 @@ namespace Raven::Text
 		{
 			TextBlock block;
 			block.Size = style.Size;
+			for (std::size_t index = 0; index < shaped.Grapheme.size(); ++index)
+				if (shaped.Grapheme[index])
+					block.Stops.push_back(shaped.Utf8[index]);
 			const auto& primary = *Fonts.front();
 			const float size = style.Size;
 			const float lineHeight = style.LineHeight > 0.0f ? style.LineHeight * size :
 				(primary.Ascender - primary.Descender + primary.LineGap) * size;
 			const float ascent = primary.Ascender * size + 0.5f * (lineHeight - (primary.Ascender - primary.Descender) * size);
 			const float wrap = style.WrapWidth > 0.0f ? style.WrapWidth / size : 0.0f;
+			block.LineHeight = lineHeight;
+			block.RightToLeft = style.Direction == TextDirection::RightToLeft;
 
 			// Lines as UTF-16 ranges, breaking at the last opportunity that fits.
 			const auto& text = shaped.Text;
@@ -428,13 +486,16 @@ namespace Raven::Text
 			}
 			lines.emplace_back(start, length);
 
-			struct Line { float Width; std::size_t First; std::size_t End; };
+			struct Line { float Width; std::size_t First; std::size_t End; std::size_t FirstCluster; std::size_t EndCluster; };
 			std::vector<Line> placed;
+			std::vector<std::uint32_t> clusterStarts;
 			for (std::size_t lineIndex = 0; lineIndex < lines.size(); ++lineIndex)
 			{
 				auto [lineStart, lineEnd] = lines[lineIndex];
-				// Trailing spaces neither take width nor shift aligned text.
-				while (lineEnd > lineStart && (text[lineEnd - 1] == u' ' || text[lineEnd - 1] == u'\t'))
+				block.LineStarts.push_back(shaped.Utf8[lineStart]);
+				// Trailing spaces neither take width nor shift aligned text, unless the text is being edited.
+				while (!style.KeepTrailingSpaces && lineEnd > lineStart &&
+					(text[lineEnd - 1] == u' ' || text[lineEnd - 1] == u'\t'))
 					--lineEnd;
 				// Pieces of runs in this line, then their visual order from the bidi levels.
 				struct Piece { const ShapedRun* Run; std::uint32_t Start; std::uint32_t End; };
@@ -452,21 +513,70 @@ namespace Raven::Text
 				const float baseline = ascent + static_cast<float>(lineIndex) * lineHeight;
 				float pen = 0.0f;
 				const std::size_t first = block.Glyphs.size();
+				const std::size_t firstCluster = block.Clusters.size();
 				for (const auto logical : order)
 				{
 					const auto& piece = pieces[static_cast<std::size_t>(logical)];
+					const bool rtl = (piece.Run->Level & 1) != 0;
+					// The cluster values in this piece, so each cluster knows where the next one starts.
+					clusterStarts.clear();
+					for (std::uint32_t index = 0; index < piece.Run->Count; ++index)
+					{
+						const auto cluster = shaped.Glyphs[piece.Run->First + index].Cluster;
+						if (cluster >= piece.Start && cluster < piece.End)
+							clusterStarts.push_back(cluster);
+					}
+					std::sort(clusterStarts.begin(), clusterStarts.end());
+					clusterStarts.erase(std::unique(clusterStarts.begin(), clusterStarts.end()), clusterStarts.end());
+					// One caret cluster per grapheme of a shaping cluster: a ligature's width is shared equally.
+					const auto emit = [&](std::uint32_t cluster, float from, float to)
+					{
+						const auto next = std::upper_bound(clusterStarts.begin(), clusterStarts.end(), cluster);
+						const auto end = next == clusterStarts.end() ? piece.End : *next;
+						std::vector<std::uint32_t> bounds{ cluster };
+						for (auto index = cluster + 1; index < end; ++index)
+							if (shaped.Grapheme[index])
+								bounds.push_back(index);
+						bounds.push_back(end);
+						const auto parts = bounds.size() - 1;
+						const float share = (to - from) / static_cast<float>(parts);
+						for (std::size_t visual = 0; visual < parts; ++visual)
+						{
+							const auto part = rtl ? parts - 1 - visual : visual;
+							block.Clusters.push_back({ shaped.Utf8[bounds[part]], shaped.Utf8[bounds[part + 1]],
+								(from + share * static_cast<float>(visual)) * size,
+								(from + share * static_cast<float>(visual + 1)) * size,
+								static_cast<std::uint32_t>(lineIndex), rtl });
+						}
+					};
+					bool open = false;
+					std::uint32_t spanCluster = 0;
+					float spanStart = 0.0f;
 					for (std::uint32_t index = 0; index < piece.Run->Count; ++index)
 					{
 						const auto& glyph = shaped.Glyphs[piece.Run->First + index];
 						if (glyph.Cluster < piece.Start || glyph.Cluster >= piece.End)
 							continue;
+						if (open && glyph.Cluster != spanCluster)
+						{
+							emit(spanCluster, spanStart, pen);
+							open = false;
+						}
+						if (!open)
+						{
+							open = true;
+							spanCluster = glyph.Cluster;
+							spanStart = pen;
+						}
 						if (glyph.Glyph != 0 || text[glyph.Cluster] != u'\n')
 							block.Glyphs.push_back({ glyph.Font, glyph.Glyph, (pen + glyph.OffsetX) * size,
 								baseline - glyph.OffsetY * size });
 						pen += glyph.Advance;
 					}
+					if (open)
+						emit(spanCluster, spanStart, pen);
 				}
-				placed.push_back({ pen * size, first, block.Glyphs.size() });
+				placed.push_back({ pen * size, first, block.Glyphs.size(), firstCluster, block.Clusters.size() });
 				block.Width = std::max(block.Width, pen * size);
 			}
 			block.Lines = static_cast<std::uint32_t>(placed.size());
@@ -484,6 +594,12 @@ namespace Raven::Text
 					shift = slack;
 				for (std::size_t index = line.First; index < line.End; ++index)
 					block.Glyphs[index].X += shift;
+				for (std::size_t index = line.FirstCluster; index < line.EndCluster; ++index)
+				{
+					block.Clusters[index].Left += shift;
+					block.Clusters[index].Right += shift;
+				}
+				block.LineCaretX.push_back(shift + (rtl ? line.Width : 0.0f));
 			}
 			if (style.WrapWidth > 0.0f)
 				block.Width = boxWidth;
@@ -698,7 +814,8 @@ namespace Raven::Text
 		std::uint64_t key = Hash(utf8, Bits(style.Size));
 		key = key * 31 + Bits(style.LineHeight);
 		key = key * 31 + Bits(style.WrapWidth);
-		key = key * 31 + (static_cast<std::uint64_t>(style.Direction) << 2 | static_cast<std::uint64_t>(style.Align));
+		key = key * 31 + (static_cast<std::uint64_t>(style.KeepTrailingSpaces) << 4 |
+			static_cast<std::uint64_t>(style.Direction) << 2 | static_cast<std::uint64_t>(style.Align));
 		auto found = impl.Blocks.find(key);
 		if (found == impl.Blocks.end())
 		{
@@ -707,6 +824,160 @@ namespace Raven::Text
 		}
 		found->second.LastUsed = impl.Frame;
 		return found->second.Block;
+	}
+
+	std::uint32_t TextSystem::WordStop(std::string_view utf8, std::uint32_t offset, bool forward) const
+	{
+		const auto text = ToUtf16(utf8);
+		const auto offsets = Utf8Offsets(text);
+		const auto length = static_cast<std::int32_t>(text.size());
+		const auto unit = static_cast<std::int32_t>(std::lower_bound(offsets.begin(), offsets.end(), offset) - offsets.begin());
+		// Every boundary with whether the segment before it is a word (not spaces or punctuation).
+		std::vector<std::pair<std::int32_t, bool>> bounds{ { 0, false } };
+		UErrorCode status = U_ZERO_ERROR;
+		if (UBreakIterator* words = ubrk_open(UBRK_WORD, "", reinterpret_cast<const UChar*>(text.data()), length, &status);
+			U_SUCCESS(status))
+		{
+			for (auto position = ubrk_next(words); position != UBRK_DONE; position = ubrk_next(words))
+				bounds.emplace_back(position, ubrk_getRuleStatus(words) >= UBRK_WORD_NONE_LIMIT);
+			ubrk_close(words);
+		}
+		// Forward: the end of the next word. Backward: the start of the previous one.
+		if (forward)
+		{
+			for (std::size_t index = 1; index < bounds.size(); ++index)
+				if (bounds[index].first > unit && bounds[index].second)
+					return offsets[static_cast<std::size_t>(bounds[index].first)];
+			return offsets.back();
+		}
+		for (std::size_t index = bounds.size(); index-- > 1;)
+			if (bounds[index - 1].first < unit && bounds[index].second)
+				return offsets[static_cast<std::size_t>(bounds[index - 1].first)];
+		return 0;
+	}
+
+	CaretPlace CaretAt(const TextBlock& block, std::uint32_t offset)
+	{
+		const auto place = [&block](float x, std::uint32_t line)
+		{
+			return CaretPlace{ x, static_cast<float>(line) * block.LineHeight, block.LineHeight, line };
+		};
+		const TextCluster* after = nullptr;
+		const TextCluster* before = nullptr;
+		for (const auto& cluster : block.Clusters)
+		{
+			if (cluster.Start == offset && !after)
+				after = &cluster;
+			if (cluster.End == offset && !before)
+				before = &cluster;
+			if (cluster.Start < offset && offset < cluster.End)
+				return place(cluster.RightToLeft ? cluster.Right : cluster.Left, cluster.Line);
+		}
+		// A line break: the offset starts the next line.
+		if (after && before && after->Line != before->Line)
+			before = nullptr;
+		const bool rtl = block.RightToLeft;
+		if (before && before->RightToLeft == rtl)
+			return place(rtl ? before->Left : before->Right, before->Line);
+		if (after && (after->RightToLeft == rtl || before))
+			return place(after->RightToLeft ? after->Right : after->Left, after->Line);
+		if (before || after)
+		{
+			// Only a run of the other direction touches it: the line's start edge (first offset) or end edge (last).
+			const auto line = after ? after->Line : before->Line;
+			const bool startEdge = after != nullptr;
+			float left = std::numeric_limits<float>::max();
+			float right = std::numeric_limits<float>::lowest();
+			for (const auto& cluster : block.Clusters)
+				if (cluster.Line == line)
+				{
+					left = std::min(left, cluster.Left);
+					right = std::max(right, cluster.Right);
+				}
+			return place(startEdge != rtl ? left : right, line);
+		}
+		// An empty line, or the space trimmed from a line's end.
+		std::uint32_t line = 0;
+		while (line + 1 < block.LineStarts.size() && block.LineStarts[line + 1] <= offset)
+			++line;
+		return place(line < block.LineCaretX.size() ? block.LineCaretX[line] : 0.0f, line);
+	}
+
+	std::uint32_t OffsetAt(const TextBlock& block, float x, float y)
+	{
+		if (block.LineStarts.empty())
+			return 0;
+		const auto lastLine = static_cast<std::uint32_t>(block.LineStarts.size() - 1);
+		const auto line = block.LineHeight > 0.0f ?
+			static_cast<std::uint32_t>(std::clamp(std::floor(y / block.LineHeight), 0.0f, static_cast<float>(lastLine))) : 0u;
+		// The stops of a one-line field number in the hundreds at most; this runs only while the pointer edits.
+		auto best = block.LineStarts[line];
+		float nearest = std::numeric_limits<float>::max();
+		for (const auto stop : block.Stops)
+		{
+			const auto place = CaretAt(block, stop);
+			if (place.Line != line)
+				continue;
+			if (const float distance = std::abs(place.X - x); distance < nearest)
+			{
+				nearest = distance;
+				best = stop;
+			}
+		}
+		return best;
+	}
+
+	void SelectionRects(const TextBlock& block, std::uint32_t start, std::uint32_t end, std::vector<std::array<float, 4>>& out)
+	{
+		if (start > end)
+			std::swap(start, end);
+		const auto first = out.size();
+		std::uint32_t line = 0xFFFFFFFFu;
+		for (const auto& cluster : block.Clusters)
+		{
+			if (cluster.Start < start || cluster.End > end || cluster.Start == cluster.End)
+				continue;
+			const float top = static_cast<float>(cluster.Line) * block.LineHeight;
+			if (out.size() > first && line == cluster.Line && std::abs(out.back()[0] + out.back()[2] - cluster.Left) < 0.5f)
+				out.back()[2] = cluster.Right - out.back()[0];
+			else
+				out.push_back({ cluster.Left, top, cluster.Right - cluster.Left, block.LineHeight });
+			line = cluster.Line;
+		}
+	}
+
+	std::uint32_t MoveVisually(const TextBlock& block, std::uint32_t offset, int direction)
+	{
+		const auto line = CaretAt(block, offset).Line;
+		const auto lineStart = line < block.LineStarts.size() ? block.LineStarts[line] : 0u;
+		const auto lineEnd = line + 1 < block.LineStarts.size() ? block.LineStarts[line + 1] : 0xFFFFFFFFu;
+		// The line's stops by where they are drawn; equal places keep their logical order.
+		std::vector<std::pair<float, std::uint32_t>> stops;
+		for (const auto stop : block.Stops)
+			if (stop >= lineStart && stop < lineEnd)
+			{
+				const auto place = CaretAt(block, stop);
+				if (place.Line == line)
+					stops.emplace_back(place.X, stop);
+			}
+		std::sort(stops.begin(), stops.end());
+		const auto current = std::find_if(stops.begin(), stops.end(), [offset](const auto& stop) { return stop.second == offset; });
+		if (current == stops.end())
+			return offset;
+		// Where runs of opposite direction meet, two stops are drawn at one place (the end of one run and the start of
+		// the next); each press moves to the next place that is drawn elsewhere, so it always moves the caret.
+		constexpr float Apart = 0.5f;
+		if (direction < 0)
+		{
+			for (auto stop = current; stop != stops.begin();)
+				if (current->first - (--stop)->first > Apart)
+					return stop->second;
+			return offset;
+		}
+		for (auto stop = std::next(current); stop != stops.end(); ++stop)
+			if (stop->first - current->first > Apart)
+				return stop->second;
+		return offset;
 	}
 
 	bool TextSystem::AppendQuads(const TextBlock& block, float x, float y, const std::array<float, 4>& color,

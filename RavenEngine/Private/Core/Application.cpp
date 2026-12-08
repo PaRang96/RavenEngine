@@ -18,6 +18,7 @@
 #include "Core/LogHistory.hpp"
 #include "Text/TextSystem.hpp"
 #include "UI/UiContext.hpp"
+#include "Core/UiProbe.hpp"
 #include "Physics/PhysicsWorld.hpp"
 #include "Physics/PickWorld.hpp"
 #include "Scene/TransformInterpolator.hpp"
@@ -151,6 +152,9 @@ namespace Raven
 		Text::TextSystem text(renderer, workers, Paths::GetExecutableDirectory() / "Content");
 		UI::UiContext gameUi(text);
 		UI::UiContext developerUi(text);
+		std::optional<UiProbe> uiProbe;
+		if (config.UiProbe && config.DeveloperInput)
+			uiProbe.emplace();
 		UiPreview preview;
 		// The session dies before the module, the render world, the renderer and the window.
 		GameSession session(renderer, instance, config);
@@ -268,9 +272,14 @@ namespace Raven
 			const InputState& raw = determinism.IsActive() ? determinism.NextInput() : window->GetInputState();
 			InputState routed = raw;
 			if (!listening)
+			{
 				gameUi.FilterInput(routed);
+				// A focused developer text field (the UI probe) takes the keyboard from the game and its UI too.
+				developerUi.FilterInput(routed);
+			}
 			router.Route(routed);
 			InputState uiInput = raw;
+			developerUi.FilterInput(uiInput);
 			if (listening)
 			{
 				uiInput.Keys = {};
@@ -511,11 +520,21 @@ namespace Raven
 				boundary.Run(StageBoundary::Render, [&]
 				{
 					DrawDeveloperOverlay(developerUi, preview, previewEntries, config.ShowWarningPanel, renderer.GetRenderView());
+					if (uiProbe)
+						DrawUiProbe(developerUi, *uiProbe);
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
 					session.Render(renderer, activeRender, input, debugLines);
 				});
+				// The IME follows the focused text field's caret, and the pointer the element under it. A field that lost
+				// focus mid-composition kept it, so the IME's copy goes before the next field can receive it.
+				if (developerUi.DropsComposition() || gameUi.DropsComposition())
+					window->CancelComposition();
+				const auto* textInput = developerUi.GetTextInput();
+				window->SetTextInput(textInput ? textInput : gameUi.GetTextInput());
+				const auto cursor = developerUi.GetCursorShape();
+				window->SetCursorShape(cursor != CursorShape::Arrow ? cursor : gameUi.GetCursorShape());
 				// Runs whether or not Render succeeded, so blended transforms never stay authoritative.
 				if (blended)
 					boundary.Run(StageBoundary::PostUpdate, [&]

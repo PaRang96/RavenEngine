@@ -19,6 +19,8 @@ namespace Raven
 		void SetCursorPosition(std::int32_t x, std::int32_t y);
 		void AddScroll(float x, float y);
 		void HandleFocusLost();
+		void AddTypedText(std::string_view text);
+		void SetComposition(TextComposition composition);
 		void SetFocused(bool focused);
 		void ReleaseAllMouseButtons();
 		bool HasMouseButtonDown() const;

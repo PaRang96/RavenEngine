@@ -371,3 +371,28 @@ The "Before the next milestone" row of `TODO.md`, built before any editor code.
 | Builds and tests | Debug and Release with no warnings; CPU tests 9/9 in both |
 | Play and Stop check (Release) | Still byte-identical in Samples' Perspective (the game changed 3 sections of its copy) and Arena (11) with the history attached |
 | Budget 4 (undo or redo of a single-entity step within one frame) | Nothing on the path grows with the scene; measured on the 100k scene at the exit check (F9) |
+
+### F3 — typed text, IME, clipboard, cursor shapes and the caret (2026-12-08)
+
+- **Typed text in the input snapshot.** `InputState::Typed` lists committed UTF-8 text, each entry with `Before`, the number of the snapshot's events that came before it, so a field applies keys and text in the order they were typed. `InputState::Composition` is the IME's composition (text, caret, target range as UTF-8 offsets); it persists across snapshots until the IME ends it, and focus loss clears it. Removing events from a snapshot (`UiContext::FilterInput`) keeps each text's place among the events that remain.
+- **Windows.** `WM_CHAR` joins surrogate pairs and drops control characters. `WM_IME_COMPOSITION` reads the result, the composition, its caret and the target range (`GCS_COMPATTR`) and is not passed on, so no `WM_IME_CHAR` arrives twice; `WM_IME_SETCONTEXT` hides the IME's own composition window, since the field draws it. The IME is off unless a text field has focus (`Window::SetTextInput`, which also places the candidate window below the caret with `CFS_EXCLUDE`); turning it off cancels any composition. `WM_SETCURSOR` applies the shape from `Window::SetCursorShape`. Both are virtual with empty defaults, so macOS and Linux still build.
+- **Clipboard** is a new platform area (`PlatformClipboard.hpp`): `GetClipboardText` and `SetClipboardText` in UTF-8. Windows uses a message-only owner window per thread; `Fallback/FallbackClipboard.cpp` keeps the text inside the process for macOS and Linux until they connect theirs. Capabilities `SystemClipboard` and `ImeInput` say which a platform has.
+- **Caret and hit-testing in `TextSystem`.** A laid-out block now carries its caret clusters in visual order (one per grapheme, a ligature's width shared equally), the grapheme stops (ICU), the line starts and the paragraph direction. `CaretAt` draws an offset where runs of opposite direction meet with the run that follows the paragraph's direction, and at the line's edge when only an opposite run touches it (the line's first or last offset); `OffsetAt` returns the stop drawn nearest a point, so a click and its caret agree; `SelectionRects` gives the selected range's rectangles in visual order; `MoveVisually` moves to the next stop drawn elsewhere, so every arrow press moves the caret. `WordStop` uses ICU's word boundaries. `TextStyle::KeepTrailingSpaces` keeps a field's trailing spaces.
+- **The editing model** is `UI::TextEditor` (private): focus selects the value; arrows move visually, Ctrl by words, Shift extends; Home and End; Backspace and Delete by grapheme or word; Ctrl+A, C, X, V and Shift+Insert, Ctrl+Insert (Ctrl without Alt, since AltGr arrives as Ctrl+Alt); Enter keeps, Esc restores the value it had on focus. A composition replaces the selection and is drawn in place, underlined, with the target range thicker.
+- **`UiContext::TextField`** focuses on a click or Tab and leaves on a click elsewhere, keeping the value; the caret blinks and the text scrolls to keep it in view. While a field has focus the keyboard reaches nothing else except the developer keys F1–F24. When focus moves within one snapshot, the keys and text before the move belong to the field that had it. A composition open at that moment is kept by that field as typed, and the window drops the IME's copy (`Window::CancelComposition`) so the next field never receives it. The field becomes public with the other widgets in F4.
+- **The probe** is `--ui-probe` (development builds only): four fields (Latin, Korean, Arabic mixed with Latin, empty) and a right-to-left screen switch, drawn above any game. F4 grows it into the widget test screen.
+
+**Results (laptop, Windows 11, Microsoft Korean IME):**
+
+| Check | Result |
+| --- | --- |
+| Latin | Typed at the end of a value; Shift+Ctrl+Left selected the last word; Ctrl+C put it on the system clipboard |
+| Korean through the IME | ㅎ, 해, 한, 한ㄱ, 한그 shown in place with only the open syllable underlined, at normal and fast typing; Backspace inside a composition removes a jamo |
+| Leaving a field mid-composition | Before the fix, an open syllable showed up in the next field clicked; after it, a click into another field or Tab keeps 한그 in the field left and the next field starts clean |
+| Arabic mixed with Latin | محرك Raven 2026 رافن drawn in order; Home goes to the line's left edge, every Right and Left press moves one letter through both directions, End and a click past the text go to the right edge, and text typed there follows the last word |
+| Paste | Korean and Arabic text pasted from the system clipboard |
+| Right-to-left screen | The panel and the fields mirror |
+| Cursor | I-beam over a field, arrow over the scene |
+| Builds and tests | Debug and Release with no warnings; CPU tests 9/9 in both; `DeterminismCheck` passes |
+
+**Not checked:** Arabic typed from an Arabic keyboard layout (none installed; it arrives through `WM_CHAR` like Latin, which was checked); the target range and candidate window of a Japanese or Chinese IME (none installed; the Korean IME uses neither for Hangul). Once, in the first run before these fixes, the underline also covered a syllable already committed; eight later runs at two typing speeds never showed it again.

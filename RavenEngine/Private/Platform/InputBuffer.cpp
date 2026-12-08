@@ -1,5 +1,7 @@
 #include "Platform/InputBuffer.hpp"
 
+#include <utility>
+
 namespace Raven
 {
 	const InputState& InputBuffer::GetState() const
@@ -46,6 +48,16 @@ namespace Raven
 	void InputBuffer::HandleFocusLost()
 	{
 		m_Pending.HandleFocusLost();
+	}
+
+	void InputBuffer::AddTypedText(std::string_view text)
+	{
+		m_Pending.AddTypedText(text);
+	}
+
+	void InputBuffer::SetComposition(TextComposition composition)
+	{
+		m_Pending.Composition = std::move(composition);
 	}
 
 	void InputBuffer::SetFocused(bool focused)

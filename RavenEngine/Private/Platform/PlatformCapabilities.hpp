@@ -22,6 +22,11 @@ namespace Raven::Platform
 		bool NativeKeyNames = false;
 		// InstallCrashHandler writes a crash dump beside the log (PlatformDiagnostics.hpp).
 		bool CrashDumps = false;
+		// The clipboard is the system's, shared with other programs (PlatformClipboard.hpp); otherwise it lives in the
+		// engine's process.
+		bool SystemClipboard = false;
+		// Window::SetTextInput turns an IME on and places its candidates; typed text arrives either way.
+		bool ImeInput = false;
 	};
 }
 

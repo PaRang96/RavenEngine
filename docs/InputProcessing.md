@@ -52,7 +52,7 @@ The M4 Windows input step adds three things to the shared contract in `Input.hpp
   - Backends call `RepeatKey()` only for native repeats. A duplicate `SetKeyDown(key, true)` stays silent, because macOS modifier-flag updates resend held modifiers.
 - **Stable key IDs:** `Key` values are USB HID keyboard usages for physical positions, independent of layout and platform. Saved key bindings may store them.
 
-Text input (typed characters) is not part of this step. It is added when a text field or console needs it, as a separate per-snapshot list kept apart from physical keys.
+Text input (typed characters) was not part of this step. M9 F3 added it as planned, apart from physical keys: `InputState::Typed` (committed UTF-8 text, each placed among the snapshot's events) and `InputState::Composition` (the IME's composition), with the IME on only while a text field has focus ([EditorDesign.md](EditorDesign.md#f3--typed-text-ime-clipboard-cursor-shapes-and-the-caret-2026-12-08)).
 
 ### Input mapping contexts, bindings and key listening (M6C step C1, 2026-11-25)
 

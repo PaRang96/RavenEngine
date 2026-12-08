@@ -2,7 +2,7 @@
 if(WIN32)
     set(raven_native_directory "Windows")
     target_compile_definitions(RavenCore PRIVATE UNICODE _UNICODE)
-    target_link_libraries(RavenCore PRIVATE user32 bcrypt ole32 shell32 dbghelp)
+    target_link_libraries(RavenCore PRIVATE user32 imm32 bcrypt ole32 shell32 dbghelp)
     if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
         set(raven_player_platform "windows-x64")
         set(raven_player_readme "${PROJECT_SOURCE_DIR}/docs/WindowsPlayerReadme.txt")
@@ -26,6 +26,7 @@ elseif(APPLE)
     # Text Input Sources and UCKeyTranslate for Platform::GetNativeKeyName (Mac/MacKeyNames.cpp).
     find_library(CARBON_LIBRARY Carbon REQUIRED)
     target_compile_definitions(RavenCore PRIVATE _UNICODE)
+    set(raven_platform_fallbacks FallbackClipboard)
     target_link_libraries(RavenCore PRIVATE ${COCOA_LIBRARY} ${QUARTZCORE_LIBRARY} ${SECURITY_LIBRARY}
         ${CORESERVICES_LIBRARY} ${CARBON_LIBRARY})
 
@@ -47,7 +48,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-xkb)
     set(raven_native_directory "Linux")
     # Posix/ supplies build processes and game modules; their capabilities stay off until Linux verifies them.
-    set(raven_platform_fallbacks FallbackDiagnostics FallbackKeyNames PollDirectoryWatch)
+    set(raven_platform_fallbacks FallbackClipboard FallbackDiagnostics FallbackKeyNames PollDirectoryWatch)
     target_link_libraries(RavenCore PRIVATE PkgConfig::XCB ${CMAKE_DL_LIBS})
 else()
     message(FATAL_ERROR "A window backend is not implemented for this platform yet")

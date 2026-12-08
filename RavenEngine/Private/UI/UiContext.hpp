@@ -2,16 +2,20 @@
 
 #include "Raven/Core/Api.hpp"
 #include "Raven/Platform/Input.hpp"
+#include "Raven/Platform/Window.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/UI/Ui.hpp"
 #include "Text/TextSystem.hpp"
+#include "UI/TextEditor.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Raven
@@ -55,6 +59,21 @@ namespace Raven::UI
 
 		std::size_t GetElementCount() const noexcept { return m_Elements.size(); }
 
+		// A one-line text field (docs/UIDesign.md, "TextField"; docs/EditorDesign.md, F3): a click or Tab focuses it
+		// and selects its value; keys, typed text and the IME's composition edit `value` in place; Enter keeps the value
+		// (reported as Clicked), Esc restores the one it had on focus, Tab moves on, and a click elsewhere keeps it.
+		// While it has focus the keyboard never reaches gameplay, except the developer keys F1 to F24. It joins the
+		// public Ui interface with the other widgets in F4.
+		Interaction TextField(std::string_view id, std::string& value, const Style& style);
+		// After EndFrame: the caret's rectangle in framebuffer pixels while a text field has focus, for
+		// Window::SetTextInput; null otherwise.
+		const TextInputArea* GetTextInput() const noexcept { return m_TextArea ? &*m_TextArea : nullptr; }
+		// After EndFrame: a field lost focus while the IME was composing and kept what it showed, so the window must
+		// drop the IME's copy (Window::CancelComposition) before it reaches the next field.
+		bool DropsComposition() const noexcept { return m_DropComposition; }
+		// The pointer's look over the last frame's elements.
+		CursorShape GetCursorShape() const noexcept;
+
 		// Ui
 		void Begin(std::string_view id, const Style& style) override;
 		void BeginKey(std::string_view id, std::uint64_t key, const Style& style) override;
@@ -72,7 +91,7 @@ namespace Raven::UI
 		bool IsRightToLeft() const noexcept override { return m_RightToLeft; }
 
 	private:
-		enum class ElementKind : std::uint8_t { Container, Text, Button, Toggle, Image };
+		enum class ElementKind : std::uint8_t { Container, Text, Button, Toggle, Image, TextField };
 
 		struct Element
 		{
@@ -84,6 +103,14 @@ namespace Raven::UI
 			std::uint32_t Texture = 0;
 			bool HasTexture = false;
 			bool On = false;
+			// Text fields being edited: offsets into Content, which shows the composition at the caret.
+			bool Editing = false;
+			std::uint32_t Caret = 0;
+			std::uint32_t Anchor = 0;
+			std::uint32_t CompositionStart = 0;
+			std::uint32_t CompositionEnd = 0;
+			std::uint32_t TargetStart = 0;
+			std::uint32_t TargetEnd = 0;
 			Interaction State;
 			// Laid out this frame, in logical pixels from the root's top-left.
 			float X = 0.0f, Y = 0.0f, Width = 0.0f, Height = 0.0f;
@@ -94,6 +121,8 @@ namespace Raven::UI
 			float X = 0.0f, Y = 0.0f, Width = 0.0f, Height = 0.0f;
 			std::uint64_t LastFrame = 0;
 			bool Interactive = false;
+			// Text fields: where their text was drawn, in logical pixels, to place the caret under the pointer.
+			float TextX = 0.0f, TextY = 0.0f;
 		};
 
 		std::uint64_t MakeId(std::string_view id, std::uint64_t key = 0) const noexcept;
@@ -101,6 +130,8 @@ namespace Raven::UI
 		Interaction Interact(std::uint64_t id);
 		std::string Shown(std::string_view text) const;
 		Text::TextStyle TextStyleOf(const Element& element, float wrapWidth) const;
+		Text::TextStyle FieldStyleOf(const Style& look) const;
+		void DrawField(const Element& element, float x, float y, float width, float height, std::vector<OverlayQuad>& out);
 		void Layout();
 		void Draw(std::vector<OverlayQuad>& out);
 
@@ -122,5 +153,21 @@ namespace Raven::UI
 		float m_CursorX = -1.0f, m_CursorY = -1.0f;
 		bool m_RightToLeft = false;
 		bool m_Pseudo = false;
+		// The input BeginFrame was given; valid until EndFrame.
+		const InputState* m_Input = nullptr;
+		// The focused text field's editing state, and the IDs of last frame's text fields.
+		std::optional<TextEditor> m_Edit;
+		std::uint64_t m_EditId = 0;
+		std::unordered_set<std::uint64_t> m_TextFields;
+		// This frame, while focus moves away from the field being edited: that field takes the keys and text before
+		// event m_Handoff and keeps the composition, and the newly focused field takes the events after it.
+		std::uint64_t m_Leaving = 0;
+		std::optional<TextEditor> m_LeavingEdit;
+		std::size_t m_Handoff = 0;
+		bool m_HandoffByEvent = false;
+		bool m_DropComposition = false;
+		std::optional<TextInputArea> m_TextArea;
+		// The caret shows from this moment, blinking; edits and moves restart it.
+		std::chrono::steady_clock::time_point m_BlinkStart{};
 	};
 }

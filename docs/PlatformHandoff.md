@@ -27,9 +27,10 @@ Windows is the head platform, and platform code is only ever encapsulated (plann
 | Paths | `PlatformPaths.hpp` | `GetExecutablePath`, `GetUserDataDirectory` | `Win32Paths.cpp` | `Mac/MacPaths.cpp` | `Linux/LinuxPaths.cpp` | — |
 | Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | `Mac/MacRandom.cpp` | missing: connect it first (M4) | — |
 | Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Mac/MacKeyNames.cpp`; `CocoaInput.mm` feeds `InputBuffer` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
-| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below | `Win32Window.cpp` | `Mac/CocoaWindow.mm` | `Linux/XcbWindow.cpp` | — |
+| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below; since M9 F3 also typed text and the IME composition into `InputBuffer` (`AddTypedText`, `SetComposition`), `SetTextInput`, `CancelComposition` and `SetCursorShape` (empty defaults until a port fills them) | `Win32Window.cpp` | `Mac/CocoaWindow.mm`: typed text, IME and cursor shapes missing | `Linux/XcbWindow.cpp`: the same missing | `ImeInput` |
+| Clipboard | `PlatformClipboard.hpp` | `GetClipboardText`, `SetClipboardText` (UTF-8) | `Win32Clipboard.cpp` | `Fallback/FallbackClipboard.cpp`: inside the process only | `Fallback/FallbackClipboard.cpp`: the same | `SystemClipboard` |
 | Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Mac/MacDiagnostics.cpp`: `crash.txt` with every thread's stack instead of a minidump | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
-| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true | all false | — |
+| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true except `SystemClipboard` and `ImeInput` | all false | — |
 
 What every OS's crash handler shares (report folder names, ten kept, the 60 s wait) is in `Platform/CrashReports.cpp`.
 

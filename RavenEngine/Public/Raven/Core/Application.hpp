@@ -64,6 +64,9 @@ namespace Raven
 		// The Play and Stop check (`--edit-check [frames]`, with Editor): play after a few frames, let the game run this
 		// many frames, stop, and compare the edited world with its capture at Play. Run throws on a difference.
 		std::uint32_t EditCheckFrames = 0;
+		// The UI probe (`--ui-probe`, docs/EditorDesign.md, F3 and F4): the engine's widget test screen in the developer
+		// overlay, with text fields for typing in any language. Development runs only.
+		bool UiProbe = false;
 	};
 
 	class Application

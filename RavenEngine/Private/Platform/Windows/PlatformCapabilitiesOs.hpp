@@ -10,5 +10,7 @@ namespace Raven::Platform
 		.NativeDirectoryWatch = true,
 		.NativeKeyNames = true,
 		.CrashDumps = true,
+		.SystemClipboard = true,
+		.ImeInput = true,
 	};
 }
