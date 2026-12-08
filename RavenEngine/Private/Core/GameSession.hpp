@@ -141,7 +141,7 @@ namespace Raven
 		// and the developer overlay's. Without them, systems get a UI that draws nothing.
 		// Runtime-only asset IDs load on these workers (docs/RenderingContentDesign.md, FD-22); they outlive the session.
 		void SetWorkers(JobSystem* workers) noexcept;
-		void SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* developer);
+		void SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer);
 		// The host's pick world (FD-34). Without one, nothing is picked.
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
 		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance.
@@ -242,6 +242,7 @@ namespace Raven
 		PickWorld* m_Picking = nullptr;
 		Text::TextSystem* m_Text = nullptr;
 		UI::UiContext* m_Ui = nullptr;
+		UI::UiContext* m_EditorUi = nullptr;
 		UI::UiContext* m_DeveloperUi = nullptr;
 		std::vector<OverlayQuad> m_Overlay;
 		// The frame's texture uploads: the text's new glyphs and a changed screen mask.

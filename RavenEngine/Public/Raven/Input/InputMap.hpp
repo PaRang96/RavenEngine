@@ -19,14 +19,15 @@ namespace Raven
 	// highest priority down. The first context that binds an input consumes it, so lower
 	// contexts and the game's raw input view no longer see it.
 
-	// An action, named by text. The name is hashed; saved bindings keep the text.
+	// An action, named by text. The name is hashed with the stable hash, since games compile IDs in
+	// and the host hashes names it reads; saved bindings keep the text.
 	struct ActionId
 	{
 		std::uint64_t Value = 0;
 
 		constexpr ActionId() noexcept = default;
 		constexpr explicit ActionId(std::string_view name) noexcept
-			: Value(ECS::Detail::HashText(name))
+			: Value(ECS::Detail::StableHash(name))
 		{
 		}
 		constexpr bool operator==(const ActionId&) const noexcept = default;

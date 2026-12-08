@@ -43,11 +43,13 @@ namespace Raven::UI
 	enum class Place : std::uint8_t { Start, Center, End, Stretch, SpaceBetween };
 	enum class TextAlignment : std::uint8_t { Start, Center, End };
 
+	// Start and End follow the UI's direction (left and right on a left-to-right screen, swapped on a
+	// right-to-left one), so a mirrored screen needs no second layout (docs/UIDesign.md, section 3).
 	struct Edges
 	{
-		float Left = 0.0f;
+		float Start = 0.0f;
 		float Top = 0.0f;
-		float Right = 0.0f;
+		float End = 0.0f;
 		float Bottom = 0.0f;
 	};
 
@@ -86,6 +88,8 @@ namespace Raven::UI
 		// Text: the em size in logical pixels, as design tools state it.
 		float FontSize = 16.0f;
 		Color TextColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+		// The widgets' marks: a slider's filled part, a list or field selection, a scroll bar's thumb.
+		Color AccentColor{ 0.33f, 0.56f, 1.0f, 1.0f };
 		TextAlignment TextAlign = TextAlignment::Start;
 		// A multiple of FontSize; zero uses the font's own spacing.
 		float LineHeight = 0.0f;
@@ -115,6 +119,33 @@ namespace Raven::UI
 		// Activated this frame: pointer released over it, or Enter or Space while it has focus.
 		bool Clicked = false;
 		bool Focused = false;
+		// Value widgets: the value changed this frame (a step of a drag, a typed character, a pick).
+		bool Changed = false;
+		// Value widgets: an edit that changed the value ended this frame (the drag was released, Enter was
+		// pressed, focus left, a choice was picked). One drag or one typed edit reports it once, so an
+		// editor records it as one undo step.
+		bool Committed = false;
+	};
+
+	// How a number is dragged, typed and shown.
+	struct NumberFormat
+	{
+		double Min = -std::numeric_limits<double>::infinity();
+		double Max = std::numeric_limits<double>::infinity();
+		// Ctrl while dragging, and the arrow keys on a focused slider, move in these steps; zero for none.
+		double Step = 0.0;
+		// Change per logical pixel of drag; zero picks one from the range or the step. Shift drags a tenth as fast.
+		double Speed = 0.0;
+		int Decimals = 2;
+		// Drawn after the value, such as "m" or "lx".
+		std::string_view Unit;
+	};
+
+	// The rows a virtualized list shows this frame: declare rows First to End - 1 with BeginRow.
+	struct ListRange
+	{
+		std::size_t First = 0;
+		std::size_t End = 0;
 	};
 
 	class Ui
@@ -131,6 +162,51 @@ namespace Raven::UI
 		// Flips value when clicked.
 		virtual Interaction Toggle(std::string_view id, std::string_view label, bool& value, const Style& style) = 0;
 		virtual void Image(std::string_view id, AssetRef<TextureAsset> texture, const Style& style) = 0;
+
+		// One line of text the player types (docs/UIDesign.md, section 5): a click or Tab focuses it and selects
+		// the value; caret, selection, clipboard and the IME's composition work in any language. Enter keeps the
+		// value (Clicked), Esc restores the one it had on focus, Tab moves on, a click elsewhere keeps it. While it
+		// has focus the keyboard reaches nothing else.
+		virtual Interaction TextField(std::string_view id, std::string& value, const Style& style) = 0;
+		// A number dragged sideways or, after a click, typed. Shift drags finely, Ctrl in steps; the unit is
+		// drawn after the value.
+		virtual Interaction DragNumber(std::string_view id, double& value, const NumberFormat& format, const Style& style) = 0;
+		Interaction DragNumber(std::string_view id, float& value, const NumberFormat& format, const Style& style)
+		{
+			double wide = value;
+			const auto result = DragNumber(id, wide, format, style);
+			value = static_cast<float>(wide);
+			return result;
+		}
+		// A number between format.Min and format.Max, both finite; the arrow keys step it while it has focus.
+		virtual Interaction Slider(std::string_view id, double& value, const NumberFormat& format, const Style& style) = 0;
+		Interaction Slider(std::string_view id, float& value, const NumberFormat& format, const Style& style)
+		{
+			double wide = value;
+			const auto result = Slider(id, wide, format, style);
+			value = static_cast<float>(wide);
+			return result;
+		}
+		// One of `choices`, picked from a list that opens above everything.
+		virtual Interaction Dropdown(std::string_view id, std::size_t& selected, std::span<const std::string_view> choices,
+			const Style& style) = 0;
+
+		// A container whose children keep their natural size and scroll inside it, by the wheel or its bar.
+		// Close it with End.
+		virtual void BeginScroll(std::string_view id, const Style& style) = 0;
+		// A scrolling list of `count` rows of one height in which only the rows in view are declared, so a list
+		// of ten thousand rows costs what a screenful does. Declare the returned rows with BeginRow and End,
+		// then close the list with End.
+		virtual ListRange BeginList(std::string_view id, std::size_t count, float rowHeight, const Style& style) = 0;
+		virtual void BeginRow(std::size_t index, const Style& style) = 0;
+
+		// Pop-ups (menus, choices, tips) draw above everything and are never clipped by a scroll box. OpenPopup
+		// opens one below the element declared just before; BeginPopup is true while it is open, and then its
+		// contents follow, closed with End. A click outside or Esc closes it, as does ClosePopup while it is
+		// being declared.
+		virtual void OpenPopup(std::string_view id) = 0;
+		virtual bool BeginPopup(std::string_view id, const Style& style) = 0;
+		virtual void ClosePopup() = 0;
 		// The shown text of a key in the current language.
 		virtual std::string Localize(const UiText& text) const = 0;
 		void Text(std::string_view id, const UiText& text, const Style& style) { Text(id, Localize(text), style); }

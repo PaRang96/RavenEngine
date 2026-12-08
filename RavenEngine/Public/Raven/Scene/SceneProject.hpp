@@ -33,19 +33,26 @@ namespace Raven
 		bool operator==(const PhysicsLimits&) const = default;
 	};
 
+	// The project's settings records. All are fixed for a session: an edit applies at the next start.
+	struct ProjectSettings
+	{
+		// `fixed-step <Hz>`: the simulation rate (docs/GameServicesDesign.md, FD-34), from 10 to 480.
+		double FixedStepRate = 60.0;
+		PhysicsLimits Physics;
+		// `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>`: the game's starting graphics
+		// settings, in place of the engine's (high, taa, 0.5). A player's saved settings and the command line
+		// replace them.
+		std::optional<GraphicsSettings> GraphicsDefaults;
+
+		bool operator==(const ProjectSettings&) const = default;
+	};
+
 	struct SceneProjectDefinition
 	{
 		AssetCatalog Catalog;
 		std::vector<SceneDescription> Scenes;
 		std::vector<std::byte> SourceBytes;
-		// `fixed-step <Hz>`: the simulation rate (docs/GameServicesDesign.md, FD-34). Fixed for a
-		// session; an edited rate applies at the next start.
-		double FixedStepRate = 60.0;
-		PhysicsLimits Physics;
-		// `graphics-defaults <low|medium|high> <taa|smaa|none> <sharpening 0-1>`: the game's starting graphics
-		// settings, in place of the engine's (high, taa, 0.5). A player's saved settings and the command line
-		// replace them. Read at start; an edit applies at the next start.
-		std::optional<GraphicsSettings> GraphicsDefaults;
+		ProjectSettings Settings;
 	};
 
 	class SceneProject
@@ -65,12 +72,8 @@ namespace Raven
 		RAVEN_API AssetStore& GetAssets() noexcept;
 		RAVEN_API const std::filesystem::path& GetContentRoot() const noexcept;
 		RAVEN_API std::span<const SceneDescription> GetScenes() const noexcept;
-		// The rate the project had when the session started.
-		RAVEN_API double GetFixedStepRate() const noexcept;
-		// The physics limits the project had when the session started.
-		RAVEN_API const PhysicsLimits& GetPhysicsLimits() const noexcept;
-		// The project's graphics-defaults record as the session started, if it has one.
-		RAVEN_API const std::optional<GraphicsSettings>& GetGraphicsDefaults() const noexcept;
+		// The settings the project had when the session started.
+		RAVEN_API const ProjectSettings& GetSettings() const noexcept;
 		RAVEN_API std::optional<SceneProjectDefinition> TakeUpdate();
 		RAVEN_API bool IsCurrent(const SceneProjectDefinition& candidate) const;
 		RAVEN_API void Commit(SceneProjectDefinition& candidate) noexcept;

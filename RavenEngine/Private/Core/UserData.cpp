@@ -26,7 +26,7 @@ namespace Raven
 
 		std::uint64_t Checksum(std::span<const std::byte> bytes) noexcept
 		{
-			return ECS::Detail::HashText(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+			return ECS::Detail::StableHash(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 		}
 
 		template<typename T>
@@ -115,7 +115,7 @@ namespace Raven
 	{
 		if (key.empty())
 			return 1;
-		const auto id = ECS::Detail::HashText(key);
+		const auto id = ECS::Detail::StableHash(key);
 		return id > 1 ? id : id + 2;
 	}
 

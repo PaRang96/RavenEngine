@@ -1003,7 +1003,7 @@ namespace Raven
 		// The registered schema a stored section of `type` belongs to: its name or one of its old names (FD-16).
 		static const ECS::ComponentSchema* FindStoredSchema(const ECS::Registry& registry, const std::string& type)
 		{
-			const auto* schema = registry.FindSchema(ECS::Detail::HashText(type));
+			const auto* schema = registry.FindSchema(ECS::Detail::StableHash(type));
 			if (schema && schema->Name == type)
 				return schema;
 			for (const auto* candidate : registry.GetSchemas())

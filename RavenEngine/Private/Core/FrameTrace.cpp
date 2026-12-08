@@ -64,6 +64,7 @@ namespace Raven
 			{ "upload_gpu_ns", WriteMetric<&FrameMetrics::UploadGpu> },
 			{ "gpu_memory_bytes", WriteMetric<&FrameMetrics::GpuMemory> },
 			{ "record_upload_ns", WriteMetric<&FrameMetrics::RecordUpload> },
+			{ "editor_ui_ns", WriteMetric<&FrameMetrics::EditorUi> },
 		};
 
 		std::string Quote(const std::string& text)

@@ -215,8 +215,8 @@ namespace Raven
 			return value ^ (value >> 31);
 		};
 		const auto text = base.ToString() + "/" + std::string(name);
-		const auto high = mix(ECS::Detail::HashText(text));
-		const auto low = mix(ECS::Detail::HashText(text, high ^ 0x9e3779b97f4a7c15ull));
+		const auto high = mix(ECS::Detail::StableHash(text));
+		const auto low = mix(ECS::Detail::StableHash(text, high ^ 0x9e3779b97f4a7c15ull));
 		std::array<std::uint8_t, 16> bytes{};
 		for (std::size_t index = 0; index < 8; ++index)
 		{

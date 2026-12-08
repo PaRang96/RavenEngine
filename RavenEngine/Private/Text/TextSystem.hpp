@@ -123,9 +123,6 @@ namespace Raven::Text
 		TextSystem(const TextSystem&) = delete;
 		TextSystem& operator=(const TextSystem&) = delete;
 
-		// Shapes every paragraph not yet cached, in parallel on the workers. Optional: Layout shapes
-		// misses itself, one at a time.
-		void Prepare(std::span<const std::string_view> texts, std::span<const TextStyle> styles);
 		// Lays text out, from the cache when the same text and style were used recently. The block
 		// stays valid until the next EndFrame.
 		const TextBlock& Layout(std::string_view utf8, const TextStyle& style);
@@ -142,16 +139,6 @@ namespace Raven::Text
 		// After DrawFrame: true when the frame was presented, so the listed uploads reached the GPU and
 		// their pixels can be dropped; otherwise they are listed again next frame.
 		RAVEN_API void EndFrame(bool presented);
-
-		struct Stats
-		{
-			std::size_t Fonts = 0;
-			std::size_t Glyphs = 0;
-			std::size_t PendingGlyphs = 0;
-			std::size_t Pages = 0;
-			std::size_t CachedTexts = 0;
-		};
-		Stats GetStats() const;
 
 	private:
 		struct Impl;

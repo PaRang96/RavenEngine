@@ -106,7 +106,7 @@ namespace Raven
 		m_LoadingStartScene = false;
 		// The game's starting graphics settings replace the engine's; the command line keeps its fields, and the
 		// player's saved settings replace both when the user data arrives (SetUserData).
-		if (const auto& defaults = m_Project.GetGraphicsDefaults())
+		if (const auto& defaults = m_Project.GetSettings().GraphicsDefaults)
 		{
 			const auto settings = KeepCommandLine(*defaults);
 			if (settings != m_Renderer.GetGraphicsSettings())
@@ -563,29 +563,15 @@ namespace Raven
 			std::span<const ECS::Entity> Overlap(const PhysicsShape&, std::uint32_t) const override { return {}; }
 			std::span<const ContactEvent> GetContacts() const noexcept override { return {}; }
 		} none;
-		// Tools and smoke tests run without a UI; declarations then go nowhere.
-		static struct NoUi final : UI::Ui
+		// Tools and smoke tests run without a UI, and fixed steps, which run a varying number of times per frame, get
+		// none either: declarations go nowhere. One in a fixed step is reported once in development builds.
+		struct NoUi final : UI::Ui
 		{
-			void Begin(std::string_view, const UI::Style&) override {}
-			void BeginKey(std::string_view, std::uint64_t, const UI::Style&) override {}
-			void End() override {}
-			void Text(std::string_view, std::string_view, const UI::Style&) override {}
-			UI::Interaction Button(std::string_view, std::string_view, const UI::Style&) override { return {}; }
-			UI::Interaction Toggle(std::string_view, std::string_view, bool&, const UI::Style&) override { return {}; }
-			void Image(std::string_view, AssetRef<TextureAsset>, const UI::Style&) override {}
-			void Focus(std::string_view) override {}
-			std::string Localize(const UI::UiText& text) const override { return std::string(text.Key); }
-			bool IsCapturingInput() const noexcept override { return false; }
-			bool IsRightToLeft() const noexcept override { return false; }
-		} noUi;
-		// Fixed steps run a varying number of times per frame, so they get no UI; a declaration there
-		// is reported once in development builds.
-		static struct FixedUi final : UI::Ui
-		{
+			explicit NoUi(bool warns) noexcept : Warns(warns) {}
 			void Report() noexcept
 			{
 #if defined(RAVEN_DEVELOPMENT)
-				if (!std::exchange(Reported, true))
+				if (Warns && !std::exchange(Reported, true))
 					try
 					{
 						Log(LogLevel::Warning, "A fixed-step system declared UI; declare UI in Control or Update");
@@ -602,12 +588,37 @@ namespace Raven
 			UI::Interaction Button(std::string_view, std::string_view, const UI::Style&) override { Report(); return {}; }
 			UI::Interaction Toggle(std::string_view, std::string_view, bool&, const UI::Style&) override { Report(); return {}; }
 			void Image(std::string_view, AssetRef<TextureAsset>, const UI::Style&) override { Report(); }
+			UI::Interaction TextField(std::string_view, std::string&, const UI::Style&) override { Report(); return {}; }
+			UI::Interaction DragNumber(std::string_view, double&, const UI::NumberFormat&, const UI::Style&) override
+			{
+				Report();
+				return {};
+			}
+			UI::Interaction Slider(std::string_view, double&, const UI::NumberFormat&, const UI::Style&) override
+			{
+				Report();
+				return {};
+			}
+			UI::Interaction Dropdown(std::string_view, std::size_t&, std::span<const std::string_view>, const UI::Style&) override
+			{
+				Report();
+				return {};
+			}
+			void BeginScroll(std::string_view, const UI::Style&) override { Report(); }
+			UI::ListRange BeginList(std::string_view, std::size_t, float, const UI::Style&) override { Report(); return {}; }
+			void BeginRow(std::size_t, const UI::Style&) override { Report(); }
+			void OpenPopup(std::string_view) override { Report(); }
+			bool BeginPopup(std::string_view, const UI::Style&) override { Report(); return false; }
+			void ClosePopup() override {}
 			void Focus(std::string_view) override { Report(); }
 			std::string Localize(const UI::UiText& text) const override { return std::string(text.Key); }
 			bool IsCapturingInput() const noexcept override { return false; }
 			bool IsRightToLeft() const noexcept override { return false; }
+			const bool Warns;
 			bool Reported = false;
-		} fixedUi;
+		};
+		static NoUi noUi(false);
+		static NoUi fixedUi(true);
 		auto& scene = GetScene();
 		const bool fixed = phase == SystemPhase::FixedUpdate;
 		m_InFixedStep = fixed;
@@ -625,10 +636,11 @@ namespace Raven
 		m_Project.GetAssets().UseWorkers(workers);
 	}
 
-	void GameSession::SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* developer)
+	void GameSession::SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer)
 	{
 		m_Text = text;
 		m_Ui = game;
+		m_EditorUi = editor;
 		m_DeveloperUi = developer;
 		if (!m_Ui)
 			return;
@@ -648,12 +660,12 @@ namespace Raven
 
 	double GameSession::GetFixedStepRate() const noexcept
 	{
-		return m_Project.GetFixedStepRate();
+		return m_Project.GetSettings().FixedStepRate;
 	}
 
 	const PhysicsLimits& GameSession::GetPhysicsLimits() const noexcept
 	{
-		return m_Project.GetPhysicsLimits();
+		return m_Project.GetSettings().Physics;
 	}
 
 	void GameSession::StartSimulation() noexcept
@@ -769,12 +781,18 @@ namespace Raven
 
 	OverlayFrame GameSession::BuildOverlay()
 	{
-		// The game's UI, then the developer overlay over it (docs/UIDesign.md, section 4).
+		// The game's UI, the editor's over it, then the developer overlay (docs/UIDesign.md, section 4;
+		// docs/EditorDesign.md, section 3.8).
 		auto* metrics = GetFrameMetrics();
 		FrameSection timing(metrics ? &metrics->Ui : nullptr);
 		m_Overlay.clear();
 		if (m_Ui)
 			m_Ui->EndFrame(m_Overlay);
+		if (m_EditorUi)
+		{
+			FrameSection editorTiming(metrics ? &metrics->EditorUi : nullptr);
+			m_EditorUi->EndFrame(m_Overlay);
+		}
 		if (m_DeveloperUi)
 			m_DeveloperUi->EndFrame(m_Overlay);
 		if (metrics)
@@ -1118,7 +1136,7 @@ namespace Raven
 				m_PendingPicks.push_back(*picked);
 				const auto stats = GetPicking()->GetStats();
 				Log(LogLevel::Info, std::format("Picked {} (pick sync {:.3f} ms, query {:.3f} ms, {} bodies)",
-					scene.GetAuthoredId(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,
+					scene.GetLabel(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,
 					static_cast<double>(stats.QueryNanoseconds) / 1e6, stats.Bodies));
 			}
 		}

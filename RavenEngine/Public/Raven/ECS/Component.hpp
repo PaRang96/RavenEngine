@@ -4,7 +4,10 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -84,7 +87,7 @@ namespace Raven::ECS
 
 	// One row of a component's field table. Name refers to static storage in the declaring
 	// module; Registry copies the table before retaining anything. Editor metadata (display
-	// names, ranges) belongs in a separate list, so it never changes the layout hash.
+	// names, ranges) is the separate display table below, so it never changes the layout hash.
 	struct FieldInfo
 	{
 		std::string_view Name;
@@ -98,6 +101,68 @@ namespace Raven::ECS
 		// AssetRef fields: the hash of the asset type name. Zero otherwise.
 		std::uint64_t Tag = 0;
 	};
+
+	// How the editor shows a field (docs/EditorDesign.md, section 3.6).
+	enum class FieldLook : std::uint8_t
+	{
+		Default,
+		// A bounded number dragged along a bar; needs a finite range.
+		Slider,
+		// A Vec3 or Vec4 (or three or four floats) edited as an sRGB colour.
+		Color,
+		// Radians stored, degrees shown: a float, or a Vec3 of angles.
+		Angle,
+		// A Vec3 edited as a unit direction.
+		Direction,
+	};
+
+	// One field's display hints, built with the RAVEN_COMPONENT_DISPLAY builders: a label and unit for people, a
+	// range and step for drags, a look, names for enum or integer values ("Box, Sphere", or "Low=1, High=4"), and
+	// whether it is hidden or read-only. Ranges and steps are in the shown unit (degrees for angles). Text refers to static storage in the declaring module; Registry copies it.
+	// Hints are game data: they put no interface code into components, and they never change the layout hash.
+	struct FieldDisplay
+	{
+		std::string_view FieldName;
+		std::string_view LabelText;
+		std::string_view UnitText;
+		double Min = -std::numeric_limits<double>::infinity();
+		double Max = std::numeric_limits<double>::infinity();
+		double StepSize = 0.0;
+		FieldLook Look = FieldLook::Default;
+		std::string_view ChoiceText;
+		bool IsHidden = false;
+		bool IsReadOnly = false;
+
+		constexpr FieldDisplay Label(std::string_view text) const noexcept { auto copy = *this; copy.LabelText = text; return copy; }
+		constexpr FieldDisplay Unit(std::string_view text) const noexcept { auto copy = *this; copy.UnitText = text; return copy; }
+		constexpr FieldDisplay Range(double min, double max) const noexcept
+		{
+			auto copy = *this;
+			copy.Min = min;
+			copy.Max = max;
+			return copy;
+		}
+		constexpr FieldDisplay Step(double step) const noexcept { auto copy = *this; copy.StepSize = step; return copy; }
+		constexpr FieldDisplay Slider() const noexcept { auto copy = *this; copy.Look = FieldLook::Slider; return copy; }
+		constexpr FieldDisplay Color() const noexcept { auto copy = *this; copy.Look = FieldLook::Color; return copy; }
+		constexpr FieldDisplay Angle() const noexcept { auto copy = *this; copy.Look = FieldLook::Angle; return copy; }
+		constexpr FieldDisplay Direction() const noexcept { auto copy = *this; copy.Look = FieldLook::Direction; return copy; }
+		// Comma-separated names, each optionally "Name=Value"; values without one follow the previous, from zero.
+		constexpr FieldDisplay Choices(std::string_view names) const noexcept { auto copy = *this; copy.ChoiceText = names; return copy; }
+		constexpr FieldDisplay Hidden() const noexcept { auto copy = *this; copy.IsHidden = true; return copy; }
+		constexpr FieldDisplay ReadOnly() const noexcept { auto copy = *this; copy.IsReadOnly = true; return copy; }
+	};
+
+	namespace DisplayHints
+	{
+		// Starts a field's hints in RAVEN_COMPONENT_DISPLAY.
+		constexpr FieldDisplay Field(std::string_view name) noexcept
+		{
+			FieldDisplay display;
+			display.FieldName = name;
+			return display;
+		}
+	}
 
 	// Type-erased description used by Registry and generic tools. Name and Fields refer to
 	// static storage in the declaring module; Registry copies them before retaining anything.
@@ -115,15 +180,92 @@ namespace Raven::ECS
 		// "Old=New" for a renamed field.
 		const std::string_view* Aliases = nullptr;
 		std::size_t AliasCount = 0;
+		// RAVEN_COMPONENT_DISPLAY entries (docs/EditorDesign.md, section 3.6).
+		const FieldDisplay* Display = nullptr;
+		std::size_t DisplayCount = 0;
 	};
 
 	namespace Detail
 	{
+		constexpr bool IsNumberField(const FieldInfo& field) noexcept
+		{
+			return field.Kind >= FieldKind::Char && field.Kind <= FieldKind::Float64 && field.Extent[0] == 1 &&
+				field.Extent[1] == 1;
+		}
+
+		template<std::size_t N>
+		constexpr bool DisplayNamesFields(const std::array<FieldInfo, N>& fields, std::span<const FieldDisplay> display) noexcept
+		{
+			for (std::size_t index = 0; index < display.size(); ++index)
+			{
+				bool found = false;
+				for (const auto& field : fields)
+					found = found || field.Name == display[index].FieldName;
+				for (std::size_t other = 0; other < index; ++other)
+					found = found && display[other].FieldName != display[index].FieldName;
+				if (!found)
+					return false;
+			}
+			return true;
+		}
+
+		template<std::size_t N>
+		constexpr bool DisplayFitsFields(const std::array<FieldInfo, N>& fields, std::span<const FieldDisplay> display) noexcept
+		{
+			for (const auto& hint : display)
+				for (const auto& field : fields)
+				{
+					if (field.Name != hint.FieldName)
+						continue;
+					const bool number = IsNumberField(field) && (field.Flags & FieldIsEnum) == 0;
+					const bool floating = (field.Kind == FieldKind::Float32 || field.Kind == FieldKind::Float64) && number;
+					const bool ranged = hint.Min != -std::numeric_limits<double>::infinity() ||
+						hint.Max != std::numeric_limits<double>::infinity() || hint.StepSize != 0.0;
+					const bool finite = hint.Min > -std::numeric_limits<double>::infinity() &&
+						hint.Max < std::numeric_limits<double>::infinity() && hint.Min < hint.Max;
+					const bool vector = (field.Kind == FieldKind::Vec3 || field.Kind == FieldKind::Vec4) && field.Extent[0] == 1;
+					if ((ranged && !number && !vector) || hint.Min > hint.Max || hint.StepSize < 0.0)
+						return false;
+					if (!hint.ChoiceText.empty() && !(IsNumberField(field) && field.Kind != FieldKind::Float32 &&
+						field.Kind != FieldKind::Float64))
+						return false;
+					switch (hint.Look)
+					{
+					case FieldLook::Slider:
+						if (!number || !finite)
+							return false;
+						break;
+					case FieldLook::Angle:
+						if (!floating && !(field.Kind == FieldKind::Vec3 && field.Extent[0] == 1))
+							return false;
+						break;
+					case FieldLook::Direction:
+						if (field.Kind != FieldKind::Vec3 || field.Extent[0] != 1)
+							return false;
+						break;
+					case FieldLook::Color:
+						if (!(((field.Kind == FieldKind::Vec3 || field.Kind == FieldKind::Vec4) && field.Extent[0] == 1) ||
+							(field.Kind == FieldKind::Float32 && (field.Extent[0] == 3 || field.Extent[0] == 4) &&
+								field.Extent[1] == 1)))
+							return false;
+						break;
+					default:
+						break;
+					}
+				}
+			return true;
+		}
+
+		// File format; never change. StableHash and HashNumber give the values saved in files and compiled
+		// into game modules: component type IDs and layout hashes, asset-reference tags, derived asset IDs,
+		// the .ravendata and RavenSceneTool checksums, and the names games and the host both hash (sound
+		// groups, input actions), so a host and a module built at different times agree. Changing either
+		// breaks every saved file. In-memory digests use Core/ContentDigest.hpp instead (CQ2-X-06).
 		inline constexpr std::uint64_t HashOffset = 14695981039346656037ull;
 		inline constexpr std::uint64_t HashPrime = 1099511628211ull;
 
 		// 64-bit FNV-1a; stable across compilers, configurations and module generations.
-		constexpr std::uint64_t HashText(std::string_view text, std::uint64_t hash = HashOffset) noexcept
+		constexpr std::uint64_t StableHash(std::string_view text, std::uint64_t hash = HashOffset) noexcept
 		{
 			for (const char character : text)
 			{
@@ -209,7 +351,7 @@ namespace Raven::ECS
 		template<> struct FieldTypeOf<EntityRef> { static constexpr FieldType Value{ FieldKind::EntityRef }; };
 		template<typename T> struct FieldTypeOf<AssetRef<T>>
 		{
-			static constexpr FieldType Value{ FieldKind::AssetRef, 0, { 1, 1 }, HashText(AssetTypeTraits<T>::Name) };
+			static constexpr FieldType Value{ FieldKind::AssetRef, 0, { 1, 1 }, StableHash(AssetTypeTraits<T>::Name) };
 		};
 
 		template<typename T, std::size_t N>
@@ -366,7 +508,7 @@ namespace Raven::ECS
 			"Components must be standard-layout, trivially copyable and trivially destructible");
 		static_assert(Fields::Count == 0 ? std::is_empty_v<T> :
 			(Fields::LaidOutSize() == sizeof(T) && Fields::Alignment() == alignof(T)),
-			"RAVEN_COMPONENT must list every data member, in declaration order");
+			"RAVEN_COMPONENT must list every data member");
 
 		static constexpr auto FieldTable = []
 		{
@@ -384,44 +526,73 @@ namespace Raven::ECS
 				return std::span<const std::string_view>{};
 		}();
 
+		static constexpr std::span<const FieldDisplay> DisplayTable = []
+		{
+			if constexpr (requires { T::Display; })
+				return std::span<const FieldDisplay>(T::Display);
+			else
+				return std::span<const FieldDisplay>{};
+		}();
+		static_assert(Detail::DisplayNamesFields(FieldTable, DisplayTable),
+			"RAVEN_COMPONENT_DISPLAY names a field the component does not have, or one field twice");
+		static_assert(Detail::DisplayFitsFields(FieldTable, DisplayTable),
+			"RAVEN_COMPONENT_DISPLAY gives a field a look, range or choices its type cannot take: ranges need numbers "
+			"or vectors, sliders a number with a finite range, Angle a float or Vec3, Direction a Vec3, Color a Vec3, "
+			"Vec4 or three or four floats, Choices an enum or integer");
+
 		static constexpr ComponentInfo Info
 		{
 			T::TypeId, T::TypeName, sizeof(T), alignof(T),
 			Fields::HashLayout(Detail::HashNumber(sizeof(T),
-				Detail::HashText(T::FieldNames, Detail::HashText(T::TypeName)))),
+				Detail::StableHash(T::FieldNames, Detail::StableHash(T::TypeName)))),
 			FieldTable.data(), FieldTable.size(),
 			(Transient<T> ? ComponentIsTransient : 0u) | (HostOwned<T> ? ComponentIsHostOwned : 0u),
-			AliasTable.data(), AliasTable.size()
+			AliasTable.data(), AliasTable.size(),
+			DisplayTable.data(), DisplayTable.size()
 		};
 	};
 
 	namespace Detail
 	{
 		// Copies the value-initialized component field by field into zeroed storage, so padding
-		// bytes are always zero. False when a field is not at its natural offset (for example
-		// after alignas on a member), which the field table cannot describe.
+		// bytes are always zero. Returns the index of the first listed field that is not where the
+		// field table puts it (listed out of declaration order, or moved by alignas), which the table
+		// cannot describe; the field count when every field is in place.
 		template<ComponentType T>
-		bool CaptureDefaults(std::byte* destination) noexcept
+		std::size_t CaptureDefaults(std::byte* destination) noexcept
 		{
 			const T value{};
 			const auto* base = reinterpret_cast<const std::byte*>(&value);
 			const auto& table = ComponentTraits<T>::FieldTable;
-			bool natural = true;
+			std::size_t misplaced = table.size();
 			std::size_t index = 0;
 			std::apply([&](const auto&... field)
 			{
-				((natural = natural &&
-					reinterpret_cast<const std::byte*>(&field) - base == static_cast<std::ptrdiff_t>(table[index].Offset),
-					++index), ...);
+				((misplaced = misplaced == table.size() &&
+					reinterpret_cast<const std::byte*>(&field) - base != static_cast<std::ptrdiff_t>(table[index].Offset) ?
+					index : misplaced, ++index), ...);
 			}, value.GetFields());
-			if (!natural)
-				return false;
+			if (misplaced != table.size())
+				return misplaced;
 			for (std::size_t byte = 0; byte < sizeof(T); ++byte)
 				destination[byte] = std::byte{ 0 };
 			for (const auto& field : table)
 				for (std::size_t byte = 0; byte < field.Size; ++byte)
 					destination[field.Offset + byte] = base[field.Offset + byte];
-			return true;
+			return table.size();
+		}
+
+		// The defaults a registration copies (Registry::Register, SystemTable::Component). Throws
+		// std::logic_error naming the first misplaced field.
+		template<ComponentType T>
+		std::array<std::byte, sizeof(T)> RequireDefaults()
+		{
+			std::array<std::byte, sizeof(T)> defaults;
+			if (const auto misplaced = CaptureDefaults<T>(defaults.data()); misplaced != ComponentTraits<T>::FieldTable.size())
+				throw std::logic_error(std::string("Component field ") + std::string(T::TypeName) + "::" +
+					std::string(ComponentTraits<T>::FieldTable[misplaced].Name) +
+					" is not where RAVEN_COMPONENT puts it: list the fields in declaration order, and do not use alignas");
+			return defaults;
 		}
 	}
 }
@@ -431,7 +602,7 @@ namespace Raven::ECS
 #define RAVEN_COMPONENT(Type, ...) \
 	using ComponentSelf = Type; \
 	static constexpr ::std::string_view TypeName = #Type; \
-	static constexpr ::std::uint64_t TypeId = ::Raven::ECS::Detail::HashText(TypeName); \
+	static constexpr ::std::uint64_t TypeId = ::Raven::ECS::Detail::StableHash(TypeName); \
 	static constexpr ::std::string_view FieldNames = "" #__VA_ARGS__; \
 	auto GetFields() noexcept { return ::Raven::ECS::Detail::MakeComponentFields(__VA_ARGS__); } \
 	auto GetFields() const noexcept { return ::Raven::ECS::Detail::MakeComponentFields(__VA_ARGS__); }
@@ -443,3 +614,16 @@ namespace Raven::ECS
 // metadata: they never change the layout hash.
 #define RAVEN_COMPONENT_ALIASES(...) \
 	static constexpr ::std::string_view Aliases[] = { __VA_ARGS__ }
+
+// Optional, after RAVEN_COMPONENT: how the editor shows the fields (docs/EditorDesign.md, section 3.6). Fields
+// without an entry show their member name. Checked at compile time; never part of the layout hash.
+//   RAVEN_COMPONENT_DISPLAY(
+//       Field("SunLux").Label("Illuminance").Unit("lx").Range(0.0, 150'000.0).Step(100.0),
+//       Field("Shape").Choices("Box, Sphere, Capsule"),
+//       Field("Yaw").Angle());
+#define RAVEN_COMPONENT_DISPLAY(...) \
+	static constexpr auto Display = [] \
+	{ \
+		using namespace ::Raven::ECS::DisplayHints; \
+		return ::std::to_array<::Raven::ECS::FieldDisplay>({ __VA_ARGS__ }); \
+	}()

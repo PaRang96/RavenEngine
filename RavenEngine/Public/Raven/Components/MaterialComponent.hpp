@@ -16,5 +16,8 @@ namespace Raven::ECS
 		AssetRef<MaterialAsset> Material;
 
 		RAVEN_COMPONENT(Raven::ECS::MaterialComponent, BaseColor, BaseColorTexture, Lit, Material);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("BaseColor").Label("Base colour").Color(),
+			Field("BaseColorTexture").Label("Base colour texture"));
 	};
 }

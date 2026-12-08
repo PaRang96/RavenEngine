@@ -5,7 +5,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <span>
+#include <vector>
 
 namespace Raven::Images
 {
@@ -15,9 +17,11 @@ namespace Raven::Images
 	inline constexpr std::uint32_t MaxSkyWidth = 8192;
 	inline constexpr std::size_t MaxSkyFileBytes = 256 * 1024 * 1024;
 
-	std::vector<std::byte> ReadEncoded(const std::filesystem::path& path);
 	ImageData Decode(std::span<const std::byte> bytes, const std::filesystem::path& source,
 		ImageLoadOptions options = {});
+	// A texture asset's PNG or JPEG file (docs/ImageLoading.md). The complete stream is verified before
+	// decoding, so a file still being saved is retried rather than shown half written.
+	ImageData DecodeTextureImage(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	// A Radiance HDR sky photograph (docs/VisualQualityDesign.md, V4), with its brightness and its sun measured.
 	SkyImage DecodeSky(std::span<const std::byte> bytes, const std::filesystem::path& source);
 }

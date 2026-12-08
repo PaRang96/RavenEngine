@@ -67,7 +67,7 @@ namespace Raven
 			std::size_t Data = 0;
 		};
 		// Copied from the module's static info, so nothing recorded points into the module.
-		struct ComponentType
+		struct RecordedType
 		{
 			std::uint64_t Id = 0;
 			std::string Name;
@@ -81,6 +81,6 @@ namespace Raven
 		std::vector<Command> m_Commands;
 		std::vector<std::string> m_Labels;
 		std::vector<std::byte> m_Values;
-		std::vector<ComponentType> m_Types;
+		std::vector<RecordedType> m_Types;
 	};
 }

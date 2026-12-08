@@ -14,6 +14,10 @@ namespace Raven::ECS
 		Vec3 Scale{ 1.0f, 1.0f, 1.0f };
 
 		RAVEN_COMPONENT(Raven::ECS::TransformComponent, Position, Rotation, Scale);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Position").Unit("m"),
+			Field("Rotation").Angle(),
+			Field("Scale").Step(0.1));
 
 		Mat4 GetMatrix() const
 		{
@@ -33,6 +37,8 @@ namespace Raven::ECS
 		Mat4 World = Mat4::Identity();
 
 		RAVEN_COMPONENT(Raven::ECS::WorldTransformComponent, World);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("World").Hidden());
 	};
 
 	// The saved hierarchy (docs/DataModelDesign.md, FD-07): the parent of an entity that has one.
@@ -42,6 +48,8 @@ namespace Raven::ECS
 		EntityRef Parent;
 
 		RAVEN_COMPONENT(Raven::ECS::ParentComponent, Parent);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Parent").ReadOnly());
 	};
 
 	// Opt-in render interpolation (docs/GameServicesDesign.md, FD-34). An entity moved in fixed steps

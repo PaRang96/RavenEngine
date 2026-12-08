@@ -705,7 +705,7 @@ namespace Raven
 			if (entry.Problem == problem)
 				return;
 			entry.Problem = problem;
-			const auto name = m_Scene.GetAuthoredId(entry.Target);
+			const auto name = m_Scene.GetLabel(entry.Target);
 			Log(LogLevel::Warning, std::format("Collider on '{}' left out of the physics world: {}",
 				name.empty() ? std::format("entity {:016x}", entry.Id) : name, problem));
 		}
@@ -777,7 +777,7 @@ namespace Raven
 			}
 			if (!entry.Problem.empty())
 				Log(LogLevel::Info, std::format("Collider on '{}' is back in the physics world",
-					m_Scene.GetAuthoredId(entry.Target)));
+					m_Scene.GetLabel(entry.Target)));
 			entry.Problem.clear();
 			entry.Body = body->GetID();
 			entry.Built = desired;

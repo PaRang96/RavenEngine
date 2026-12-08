@@ -15,7 +15,7 @@
 // A fast 64-bit digest of bytes, for in-memory change detection only: file watching, module stamps,
 // one process comparing data with itself. It is never written to a file and never compiled into a game
 // module, so it may change with any engine version (CodingRules.md, rule 4; CQ2-X-06). Values that are
-// stored or shared across builds use ECS::Detail::HashText instead.
+// stored or shared across builds use ECS::Detail::StableHash instead.
 //
 // Four independent lanes read eight bytes each per round, so the loop runs at several bytes per cycle
 // instead of one multiply per byte. It is not a cryptographic hash and not a published algorithm's

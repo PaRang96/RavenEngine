@@ -6,6 +6,7 @@
 #include "Assets/SettledFileWatch.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
+#include "Scene/ProjectText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/TextFormat.hpp"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <iomanip>
 #include <locale>
 #include <set>
@@ -127,18 +129,22 @@ namespace Raven
 				else if (kind == "fixed-step")
 				{
 					double rate = 0.0;
-					if (!(input >> rate) || !(rate >= 10.0 && rate <= 480.0))
-						throw std::runtime_error("expected fixed-step rate in Hz, from 10 to 480");
-					result.FixedStepRate = rate;
+					if (!(input >> rate) || !(rate >= ProjectText::MinFixedStepRate && rate <= ProjectText::MaxFixedStepRate))
+						throw std::runtime_error(std::format("expected fixed-step rate in Hz, from {} to {}",
+							ProjectText::MinFixedStepRate, ProjectText::MaxFixedStepRate));
+					result.Settings.FixedStepRate = rate;
 				}
 				else if (kind == "physics-limits")
 				{
 					std::int64_t bodies = 0, pairs = 0, contacts = 0;
-					const auto valid = [](std::int64_t value) { return value >= 16 && value <= 4194304; };
+					const auto valid = [](std::int64_t value)
+					{
+						return value >= ProjectText::MinPhysicsCapacity && value <= ProjectText::MaxPhysicsCapacity;
+					};
 					if (!(input >> bodies >> pairs >> contacts) || !valid(bodies) || !valid(pairs) || !valid(contacts))
-						throw std::runtime_error("expected physics-limits bodies, body pairs and contact constraints, "
-							"each from 16 to 4194304");
-					result.Physics = { static_cast<std::uint32_t>(bodies), static_cast<std::uint32_t>(pairs),
+						throw std::runtime_error(std::format("expected physics-limits bodies, body pairs and contact "
+							"constraints, each from {} to {}", ProjectText::MinPhysicsCapacity, ProjectText::MaxPhysicsCapacity));
+					result.Settings.Physics = { static_cast<std::uint32_t>(bodies), static_cast<std::uint32_t>(pairs),
 						static_cast<std::uint32_t>(contacts) };
 				}
 				else if (kind == "graphics-defaults")
@@ -151,7 +157,7 @@ namespace Raven
 					if (!input || !tier || !mode || !(sharpening >= 0.0f && sharpening <= 1.0f))
 						throw std::runtime_error("expected graphics-defaults low, medium or high; taa, smaa or none; "
 							"and a sharpening from 0 to 1");
-					result.GraphicsDefaults = GraphicsSettings{ *tier, *mode, sharpening };
+					result.Settings.GraphicsDefaults = GraphicsSettings{ *tier, *mode, sharpening };
 				}
 				else if (version == 3 && kind == "scene")
 				{
@@ -247,7 +253,7 @@ namespace Raven
 		Impl(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
 			: Root(std::filesystem::absolute(std::move(root)).lexically_normal()), Path(Root / "Project.ravenproject"),
 			  Current(SceneProject::Decode(ReadProjectInputs(Path), Path, watch)), Assets(renderer, Root, meshes, textures),
-			  FixedStepRate(Current.FixedStepRate), Physics(Current.Physics), GraphicsDefaults(Current.GraphicsDefaults)
+			  Settings(Current.Settings)
 		{
 			if (watch)
 			{
@@ -266,9 +272,8 @@ namespace Raven
 		SceneProjectDefinition Current;
 		AssetStore Assets;
 		std::unique_ptr<SettledFileWatch<SceneProjectDefinition>> Watch;
-		const double FixedStepRate;
-		const PhysicsLimits Physics;
-		const std::optional<GraphicsSettings> GraphicsDefaults;
+		// As the session started; a committed edit changes Current only.
+		const ProjectSettings Settings;
 	};
 
 	SceneProject::SceneProject(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
@@ -278,9 +283,7 @@ namespace Raven
 	AssetStore& SceneProject::GetAssets() noexcept { return m_Impl->Assets; }
 	const std::filesystem::path& SceneProject::GetContentRoot() const noexcept { return m_Impl->Root; }
 	std::span<const SceneDescription> SceneProject::GetScenes() const noexcept { return m_Impl->Current.Scenes; }
-	double SceneProject::GetFixedStepRate() const noexcept { return m_Impl->FixedStepRate; }
-	const PhysicsLimits& SceneProject::GetPhysicsLimits() const noexcept { return m_Impl->Physics; }
-	const std::optional<GraphicsSettings>& SceneProject::GetGraphicsDefaults() const noexcept { return m_Impl->GraphicsDefaults; }
+	const ProjectSettings& SceneProject::GetSettings() const noexcept { return m_Impl->Settings; }
 	std::optional<SceneProjectDefinition> SceneProject::TakeUpdate()
 	{
 		return m_Impl->Watch ? m_Impl->Watch->Take() : std::nullopt;
@@ -297,20 +300,11 @@ namespace Raven
 		m_Impl->Current.Catalog.Swap(candidate.Catalog);
 		m_Impl->Current.Scenes.swap(candidate.Scenes);
 		m_Impl->Current.SourceBytes.swap(candidate.SourceBytes);
-		if (candidate.FixedStepRate != m_Impl->Current.FixedStepRate)
+		// Settings are committed whole, so a new setting needs no line here; they apply at the next start.
+		if (!(candidate.Settings == m_Impl->Current.Settings))
 		{
-			m_Impl->Current.FixedStepRate = candidate.FixedStepRate;
-			Log(LogLevel::Warning, "Project fixed-step rate changed; it applies when the host restarts");
-		}
-		if (!(candidate.Physics == m_Impl->Current.Physics))
-		{
-			m_Impl->Current.Physics = candidate.Physics;
-			Log(LogLevel::Warning, "Project physics limits changed; they apply when the host restarts");
-		}
-		if (candidate.GraphicsDefaults != m_Impl->Current.GraphicsDefaults)
-		{
-			m_Impl->Current.GraphicsDefaults = candidate.GraphicsDefaults;
-			Log(LogLevel::Warning, "Project graphics defaults changed; they apply when the host restarts");
+			m_Impl->Current.Settings = candidate.Settings;
+			Log(LogLevel::Warning, "Project settings changed; they apply when the host restarts");
 		}
 	}
 }

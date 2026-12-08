@@ -1,22 +1,6 @@
 # PNG/JPEG image loading
 
-`Raven/Assets/Image.hpp` provides `ImageData`, `ImageLoadOptions`, and two exported overloads: `Images::Load(path)` and `Images::Load(path, options)`. The original one-argument overload forwards to the options overload with `ImageLoadOptions{}`. The result owns CPU pixels and can be used before an application or Vulkan device exists. Use the existing content-path utilities to locate game content:
-
-```cpp
-#include "Raven/Assets/Image.hpp"
-#include "Raven/Core/Paths.hpp"
-#include "Raven/Renderer/Vulkan/VulkanContext.hpp"
-
-const auto image = Raven::Images::Load(
-	Raven::Paths::GetContentPath("Textures/Example.png"));
-const Raven::TextureDesc description
-{
-	image.Width, image.Height, image.Pixels, Raven::TextureColorSpace::SRGB
-};
-const auto& texture = renderer.CreateTexture(description);
-```
-
-`CreateTexture` completes its copy/upload before returning, so the CPU image can then be released. `ImageData` is a value type: copying it copies its pixel storage, and moving it transfers that storage. The existing engine/client compiler, STL, runtime, and build-configuration requirements apply to this API across the DLL boundary; see [EngineModules.md](EngineModules.md).
+Images load only as texture assets: a `.png`, `.jpg` or `.jpeg` file with its sidecar, decoded on the job system by the asset store (docs/RenderingContentDesign.md, B6). The decoder is private (`Private/Assets/ImageSource.hpp`): `Images::DecodeTextureImage` verifies the complete PNG or JPEG stream first, so a file still being saved is retried rather than shown half written, then `Images::Decode` decodes it. `Raven/Assets/Image.hpp` keeps the public `ImageData` and `ImageLoadOptions` values; the exported `Images::Load(path)` and `Images::Load(path, options)` were removed in the M9 F4 contract commit (CQ2-ASSET-11), since nothing called them.
 
 ## Pixel and format contract
 
@@ -37,23 +21,15 @@ Loading does not apply ICC/gamma color management or EXIF orientation, and anima
 
 CMake defines `RAVEN_DEVELOPMENT` privately for RavenCore in Debug and RelWithDebInfo. Release and MinSizeRel omit this diagnostic even when the option is `true`. The engine build controls logging; the caller's build macros do not change that behavior. A failed load produces its normal exception without this successful-load warning.
 
-For an intentionally non-power-of-two asset, suppress the diagnostic through the options:
-
-```cpp
-const auto image = Raven::Images::Load(
-	Raven::Paths::GetContentPath("Textures/Example.png"),
-	{ .WarnIfNonPowerOfTwo = false });
-```
-
-The original one-argument DLL entry point is retained alongside the options overload. Existing callers of either signature retain their entry point; callers using the new overload require the corresponding engine DLL. Both image overloads are explicit DLL exports; see [EngineModules.md](EngineModules.md) for the current export count. The matching compiler, STL, runtime, and build-configuration requirements still apply.
+The decoder takes the options; texture assets use the defaults.
 
 ## Paths, limits, and failures
 
-Relative paths resolve from the current working directory, like `Files::ReadBinary`. `Paths::GetContentPath` produces paths under the active content root, including application content-root overrides. Native filesystem paths support Unicode filenames; the decoder receives file bytes rather than filenames.
+Texture paths come from the content index, under the active content root. Native filesystem paths support Unicode filenames; the decoder receives file bytes rather than filenames.
 
 The initial loader accepts dimensions from `1` through `16384`, encoded input up to `64 MiB`, and decoded RGBA8 output up to `256 MiB`. It checks file size before reading and validates the actual byte count afterward. Metadata and decoded-size checks occur before pixel decoding; the decoded dimensions must also match the inspected header. Loading is synchronous.
 
-An empty path throws `std::invalid_argument`. File, limit, unsupported precision, and decoder failures throw `std::runtime_error`; their diagnostics include the absolute attempted path in UTF-8. Decoder pixels have RAII ownership, including cleanup when allocation of the returned pixel vector fails.
+File, limit, unsupported precision, and decoder failures throw `std::runtime_error`; their diagnostics include the absolute attempted path in UTF-8. Decoder pixels have RAII ownership, including cleanup when allocation of the returned pixel vector fails.
 
 ## Dependency and build
 

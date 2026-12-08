@@ -8,9 +8,9 @@
 
 namespace Raven
 {
-	ECS::Entity SceneAccess::Find(std::string_view id) const
+	ECS::Entity SceneAccess::Find(std::string_view label) const
 	{
-		return m_Scene ? m_Scene->FindEntity(std::string(id)) : ECS::Entity{};
+		return m_Scene ? m_Scene->FindEntity(label) : ECS::Entity{};
 	}
 
 	ECS::Entity SceneAccess::Resolve(ECS::EntityRef id) const noexcept
@@ -23,19 +23,19 @@ namespace Raven
 		return m_Scene ? m_Scene->GetRef(entity) : ECS::EntityRef{};
 	}
 
-	bool SceneAccess::IsAlive(ECS::Entity entity) const noexcept
+	bool SceneAccess::Owns(ECS::Entity entity) const noexcept
 	{
-		return m_Scene && m_Scene->OwnsLiveEntity(entity);
+		return m_Scene && m_Scene->Owns(entity);
 	}
 
 	bool SceneAccess::ReadComponent(ECS::Entity entity, const ECS::ComponentInfo& info, void* value) const noexcept
 	{
-		return IsAlive(entity) && m_Scene->m_Registry.ReadComponent(entity, info, value);
+		return Owns(entity) && m_Scene->m_Registry.ReadComponent(entity, info, value);
 	}
 
 	bool SceneAccess::WriteComponent(ECS::Entity entity, const ECS::ComponentInfo& info, const void* value) const noexcept
 	{
-		return IsAlive(entity) && !IsHostOwned(info) && m_Scene->m_Registry.WriteComponent(entity, info, value);
+		return Owns(entity) && !IsHostOwned(info) && m_Scene->m_Registry.WriteComponent(entity, info, value);
 	}
 
 	std::vector<ECS::Entity> SceneAccess::Query(std::span<const ECS::ComponentInfo* const> components) const

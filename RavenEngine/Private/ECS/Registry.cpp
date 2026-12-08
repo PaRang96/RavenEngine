@@ -4,6 +4,7 @@
 #include "ECS/FieldMatching.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -21,20 +22,20 @@
 
 namespace Raven::ECS
 {
-    namespace
-    {
-        std::uint64_t AllocateRegistryId()
-        {
-            static std::mutex mutex;
-            static std::uint64_t lastId = 0;
+	namespace
+	{
+		std::uint64_t AllocateRegistryId()
+		{
+			static std::mutex mutex;
+			static std::uint64_t lastId = 0;
 
-            const std::scoped_lock lock(mutex);
+			const std::scoped_lock lock(mutex);
 
-            if (lastId == std::numeric_limits<std::uint64_t>::max())
-                throw std::overflow_error("Registry identity exhausted");
+			if (lastId == std::numeric_limits<std::uint64_t>::max())
+				throw std::overflow_error("Registry identity exhausted");
 
-            return ++lastId;
-        }
+			return ++lastId;
+		}
 
 		// A view's references stay valid only while pools keep their shape.
 		bool RejectWhileIterating(std::uint32_t active, const char* operation) noexcept
@@ -106,25 +107,25 @@ namespace Raven::ECS
 			std::size_t m_Stride = 0;
 			std::size_t m_Alignment = alignof(std::max_align_t);
 		};
-    }
+	}
 
-    struct Registry::Impl
-    {
-        static constexpr std::uint32_t NoSlot =
-            std::numeric_limits<std::uint32_t>::max();
+	struct Registry::Impl
+	{
+		static constexpr std::uint32_t NoSlot =
+			std::numeric_limits<std::uint32_t>::max();
 
-        struct Slot
-        {
-            std::uint32_t Generation = 1;
-            std::uint32_t NextFree = NoSlot;
-            bool Alive = false;
-        };
+		struct Slot
+		{
+			std::uint32_t Generation = 1;
+			std::uint32_t NextFree = NoSlot;
+			bool Alive = false;
+		};
 
-        const std::uint64_t RegistryId = AllocateRegistryId();
-        std::vector<Slot> Slots;
+		const std::uint64_t RegistryId = AllocateRegistryId();
+		std::vector<Slot> Slots;
 		// Owning scene ID per slot, parallel to Slots; 0 when no scene owns the entity.
 		std::vector<std::uint32_t> Owners;
-        std::uint32_t FirstFree = NoSlot;
+		std::uint32_t FirstFree = NoSlot;
 		std::uint32_t LastSceneId = 0;
 		// Stamped on elements by mutable access; see AdvanceChangeTick.
 		std::uint32_t ChangeTick = 1;
@@ -337,39 +338,39 @@ namespace Raven::ECS
 			if (pool.Journal)
 				Record(*pool.Journal, entity, event);
 		}
-    };
+	};
 
-    Registry::Registry()
-        : m_Impl(std::make_unique<Impl>())
-    {
-    }
+	Registry::Registry()
+		: m_Impl(std::make_unique<Impl>())
+	{
+	}
 
-    Registry::~Registry() = default;
+	Registry::~Registry() = default;
 
-    Entity Registry::Create()
-    {
-        auto &impl = *m_Impl;
+	Entity Registry::Create()
+	{
+		auto& impl = *m_Impl;
 		if (impl.Iterating != 0)
 			throw std::logic_error("Registry Create rejected while a view iterates");
 
-        if (impl.FirstFree != Impl::NoSlot)
-        {
-            const std::uint32_t index = impl.FirstFree;
-            auto &slot = impl.Slots[index];
+		if (impl.FirstFree != Impl::NoSlot)
+		{
+			const std::uint32_t index = impl.FirstFree;
+			auto& slot = impl.Slots[index];
 
-            impl.FirstFree = slot.NextFree;
-            slot.NextFree = Impl::NoSlot;
-            slot.Alive = true;
+			impl.FirstFree = slot.NextFree;
+			slot.NextFree = Impl::NoSlot;
+			slot.Alive = true;
 			impl.Owners[index] = 0;
 
-            return Entity(impl.RegistryId, index, slot.Generation);
-        }
+			return Entity(impl.RegistryId, index, slot.Generation);
+		}
 
-        if (impl.Slots.size() >= Impl::NoSlot)
-            throw std::overflow_error("Entity slot capacity exhausted");
+		if (impl.Slots.size() >= Impl::NoSlot)
+			throw std::overflow_error("Entity slot capacity exhausted");
 
-        const auto index =
-            static_cast<std::uint32_t>(impl.Slots.size());
+		const auto index =
+			static_cast<std::uint32_t>(impl.Slots.size());
 
 		impl.Owners.push_back(0);
 		try
@@ -382,47 +383,47 @@ namespace Raven::ECS
 			throw;
 		}
 
-        return Entity(impl.RegistryId, index, 1);
-    }
+		return Entity(impl.RegistryId, index, 1);
+	}
 
-    bool Registry::IsAlive(Entity entity) const noexcept
-    {
-        const auto &impl = *m_Impl;
+	bool Registry::IsAlive(Entity entity) const noexcept
+	{
+		const auto& impl = *m_Impl;
 
-        if (entity.m_Registry != impl.RegistryId ||
-            entity.m_Index >= impl.Slots.size())
-            return false;
+		if (entity.m_Registry != impl.RegistryId ||
+			entity.m_Index >= impl.Slots.size())
+			return false;
 
-        const auto &slot = impl.Slots[entity.m_Index];
+		const auto& slot = impl.Slots[entity.m_Index];
 
-        return slot.Alive && slot.Generation == entity.m_Generation;
-    }
+		return slot.Alive && slot.Generation == entity.m_Generation;
+	}
 
-    bool Registry::Destroy(Entity entity) noexcept
-    {
-        if (!IsAlive(entity))
-            return false;
+	bool Registry::Destroy(Entity entity) noexcept
+	{
+		if (!IsAlive(entity))
+			return false;
 
-        auto &impl = *m_Impl;
+		auto& impl = *m_Impl;
 		if (RejectWhileIterating(impl.Iterating, "Destroy"))
 			return false;
-        auto &slot = impl.Slots[entity.m_Index];
+		auto& slot = impl.Slots[entity.m_Index];
 
 		for (auto& [id, pool] : impl.Components)
 			if (pool.Erase(entity.m_Index))
 				impl.Record(pool, entity, LifecycleEvent::Removed);
 
-        slot.Alive = false;
+		slot.Alive = false;
 		impl.Owners[entity.m_Index] = 0;
 
-        if (slot.Generation ==
-            std::numeric_limits<std::uint32_t>::max())
-            return true;
-        ++slot.Generation;
-        slot.NextFree = impl.FirstFree;
-        impl.FirstFree = entity.m_Index;
-        return true;
-    }
+		if (slot.Generation ==
+			std::numeric_limits<std::uint32_t>::max())
+			return true;
+		++slot.Generation;
+		slot.NextFree = impl.FirstFree;
+		impl.FirstFree = entity.m_Index;
+		return true;
+	}
 
 	std::vector<Entity> Registry::GetEntities() const
 	{
@@ -439,6 +440,46 @@ namespace Raven::ECS
 	bool Registry::IsIterating() const noexcept
 	{
 		return m_Impl->Iterating != 0;
+	}
+
+	namespace
+	{
+		// "Box, Sphere" or "Low=1, High=4": names in order, each with its value or the previous one plus one.
+		std::vector<FieldChoice> ParseChoices(std::string_view text, const std::string& component)
+		{
+			std::vector<FieldChoice> choices;
+			const auto trim = [](std::string_view part)
+			{
+				while (!part.empty() && part.front() == ' ')
+					part.remove_prefix(1);
+				while (!part.empty() && part.back() == ' ')
+					part.remove_suffix(1);
+				return part;
+			};
+			std::int64_t next = 0;
+			while (!text.empty())
+			{
+				const auto comma = text.find(',');
+				auto part = trim(text.substr(0, comma));
+				text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
+				const auto equals = part.find('=');
+				std::int64_t value = next;
+				if (equals != std::string_view::npos)
+				{
+					const auto number = trim(part.substr(equals + 1));
+					const auto parsed = std::from_chars(number.data(), number.data() + number.size(), value);
+					if (number.empty() || parsed.ec != std::errc{} || parsed.ptr != number.data() + number.size())
+						throw std::logic_error("Component " + component + " has a choice with an unreadable value: " +
+							std::string(part));
+					part = trim(part.substr(0, equals));
+				}
+				if (part.empty())
+					throw std::logic_error("Component " + component + " has an empty choice name");
+				choices.push_back({ std::string(part), value });
+				next = value + 1;
+			}
+			return choices;
+		}
 	}
 
 	ComponentSchema MakeComponentSchema(const ComponentInfo& info, std::span<const std::byte> defaults)
@@ -465,7 +506,7 @@ namespace Raven::ECS
 		schema.Fields.reserve(fields.size());
 		for (const auto& field : fields)
 			schema.Fields.push_back({ std::string(field.Name), field.Offset, field.Size, field.Kind, field.Flags,
-				field.Extent, field.Tag, {} });
+				field.Extent, field.Tag, {}, {} });
 		for (std::size_t index = 0; index < info.AliasCount; ++index)
 		{
 			const auto alias = info.Aliases[index];
@@ -506,6 +547,25 @@ namespace Raven::ECS
 				std::find(schema.OldNames.begin(), earlier, schema.OldNames[index]) != earlier)
 				throw std::logic_error("Component " + schema.Name + " repeats an old type name or names itself");
 		}
+		// Display hints (RAVEN_COMPONENT_DISPLAY), checked against the fields at compile time.
+		for (std::size_t index = 0; index < info.DisplayCount; ++index)
+		{
+			const auto& hint = info.Display[index];
+			const auto field = std::find_if(schema.Fields.begin(), schema.Fields.end(),
+				[&](const FieldSchema& candidate) { return candidate.Name == hint.FieldName; });
+			if (field == schema.Fields.end())
+				throw std::logic_error("Component display hint names no field of " + schema.Name);
+			auto& display = field->Display;
+			display.Label = hint.LabelText;
+			display.Unit = hint.UnitText;
+			display.Min = hint.Min;
+			display.Max = hint.Max;
+			display.Step = hint.StepSize;
+			display.Look = hint.Look;
+			display.Hidden = hint.IsHidden;
+			display.ReadOnly = hint.IsReadOnly;
+			display.Choices = ParseChoices(hint.ChoiceText, schema.Name);
+		}
 		return schema;
 	}
 
@@ -518,7 +578,14 @@ namespace Raven::ECS
 	{
 		auto& schemas = m_Impl->Schemas;
 		if (const auto existing = schemas.find(schema.Id); existing != schemas.end())
-			return IsSameLayout(existing->second, schema);
+		{
+			if (!IsSameLayout(existing->second, schema))
+				return false;
+			// Display hints are outside the layout: a reloaded module's new labels and ranges replace the old.
+			for (std::size_t index = 0; index < schema.Fields.size() && index < existing->second.Fields.size(); ++index)
+				existing->second.Fields[index].Display = schema.Fields[index].Display;
+			return true;
+		}
 		schemas.emplace(schema.Id, schema);
 		return true;
 	}
@@ -527,22 +594,6 @@ namespace Raven::ECS
 	{
 		return left.Id == right.Id && left.Name == right.Name && left.Size == right.Size &&
 			left.Alignment == right.Alignment && left.LayoutHash == right.LayoutHash;
-	}
-
-	const FieldSchema* ComponentSchema::FindField(std::string_view name) const noexcept
-	{
-		for (const auto& field : Fields)
-			if (field.Name == name)
-				return &field;
-		for (const auto& field : Fields)
-			if (std::find(field.OldNames.begin(), field.OldNames.end(), name) != field.OldNames.end())
-				return &field;
-		return nullptr;
-	}
-
-	bool IsSameFieldType(const FieldSchema& left, const FieldSchema& right) noexcept
-	{
-		return SameFieldType(left, right);
 	}
 
 	namespace
@@ -605,7 +656,7 @@ namespace Raven::ECS
 				return "Component " + next.Name + " already has values, so " + current->Name + " cannot be renamed to it";
 			const auto sources = MapFields(*current, next);
 			for (std::size_t index = 0; index < sources.size(); ++index)
-				if (sources[index] && !IsSameFieldType(*sources[index], next.Fields[index]))
+				if (sources[index] && !SameFieldType(*sources[index], next.Fields[index]))
 					return "Component field " + next.Name + "::" + next.Fields[index].Name +
 						" changed type; rename it to keep both, or rebuild and restart the host";
 		}

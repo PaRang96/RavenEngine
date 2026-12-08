@@ -25,10 +25,12 @@ namespace RavenTests
 		RAVEN_COMPONENT(RavenTests::MoveOrder, Unit, Target);
 	};
 
-	struct BadOrder : ECS::Component
+	// Another record type, emitted between MoveOrders: each type keeps its own emission order.
+	// (A record with an Entity field does not compile: InputStream::Emit's static_assert.)
+	struct StopOrder : ECS::Component
 	{
-		ECS::Entity Unit;
-		RAVEN_COMPONENT(RavenTests::BadOrder, Unit);
+		float Delay = 0.0f;
+		RAVEN_COMPONENT(RavenTests::StopOrder, Delay);
 	};
 
 	std::vector<float> Targets(const InputStream& stream)
@@ -43,13 +45,17 @@ namespace RavenTests
 		FixedGameplayStep step(60.0);
 		InputStream& stream = step;
 		// Emitted before the steps (the Control phase): reaches the frame's first step only.
+		stream.Emit(StopOrder{ {}, 5.0f });
 		stream.Emit(MoveOrder{ {}, {}, { 1.0f, 0.0f, 0.0f } });
+		stream.Emit(StopOrder{ {}, 6.0f });
 		stream.Emit(MoveOrder{ {}, {}, { 2.0f, 0.0f, 0.0f } }, 1);
-		RAVEN_CHECK_THROWS(stream.Emit(BadOrder{}));
 		step.BeginFrame({}, {}, 2.0 / 60.0);
 		RAVEN_CHECK(step.HasStep());
 		step.BeginStep();
 		RAVEN_CHECK((Targets(stream) == std::vector<float>{ 1.0f, 2.0f }));
+		std::vector<float> delays;
+		stream.ForEach<StopOrder>([&](const StopOrder& order, std::uint8_t) { delays.push_back(order.Delay); });
+		RAVEN_CHECK((delays == std::vector<float>{ 5.0f, 6.0f }));
 		RAVEN_CHECK(stream.GetTick() == 0);
 		// Emitted during a step: the next tick.
 		stream.Emit(MoveOrder{ {}, {}, { 3.0f, 0.0f, 0.0f } });

@@ -91,11 +91,11 @@ namespace Arena
 		MenuResult result;
 		ui.Begin("Pause", CenteredPanel());
 		ui.Begin("Card", Card(320.0f));
-		ui.Text("Title", "Paused", TextStyle(32.0f));
-		ui.Text("Hint", "Esc resumes", TextStyle(14.0f, MutedColor));
-		if (ui.Button("Resume", "Resume", ButtonStyle()).Clicked)
+		ui.Text("Title", Raven::UI::UiText{ "Paused" }, TextStyle(32.0f));
+		ui.Text("Hint", Raven::UI::UiText{ "Esc resumes" }, TextStyle(14.0f, MutedColor));
+		if (ui.Button("Resume", Raven::UI::UiText{ "Resume" }, ButtonStyle()).Clicked)
 			result.Choice = MenuChoice::Resume;
-		if (ui.Button("Bindings", "Key bindings", ButtonStyle()).Clicked)
+		if (ui.Button("Bindings", Raven::UI::UiText{ "Key bindings" }, ButtonStyle()).Clicked)
 			result.Choice = MenuChoice::OpenBindings;
 		if (focus)
 			ui.Focus("Resume");

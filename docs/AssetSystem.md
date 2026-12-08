@@ -43,7 +43,7 @@ The migrated sample path uses [AssetStore](../RavenEngine/Public/Raven/Assets/As
 
 Cache nodes are allocated before GPU creation. If file reading, decoding, or upload fails, the node is removed and the exception propagates, allowing a retry. `VulkanContext` owns the texture objects and descriptor sets. Returned references remain valid until renderer shutdown. Destroying the resource service does not release its GPU textures. The catalog and renderer must outlive the service.
 
-Loading uses the default `Images::Load` options. The first successful decode retains the development-build warning for non-power-of-two (NPOT) images; cache hits do not repeat it. Release builds do not emit that warning. The catalog defines the path and color-space settings; the loading API does not accept an alternative description that could override them.
+Loading uses the default image options ([ImageLoading.md](ImageLoading.md)). The first successful decode retains the development-build warning for non-power-of-two (NPOT) images; cache hits do not repeat it. Release builds do not emit that warning. The catalog defines the path and color-space settings; the loading API does not accept an alternative description that could override them.
 
 ## Static FBX meshes
 

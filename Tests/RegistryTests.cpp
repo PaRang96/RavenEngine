@@ -4,6 +4,7 @@
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/SceneFile.hpp"
+#include "../RavenEngine/Private/ECS/FieldMatching.hpp"
 #include "Support/Check.hpp"
 
 #include <algorithm>
@@ -166,10 +167,13 @@ namespace
 		value.Value = 7.0f;
 		RAVEN_CHECK(registry.Add(second, value));
 
-		std::array<std::byte, sizeof(Next::Health)> defaults;
-		RAVEN_CHECK(Raven::ECS::Detail::CaptureDefaults<Next::Health>(defaults.data()));
+		const auto defaults = Raven::ECS::Detail::RequireDefaults<Next::Health>();
 		const auto next = Raven::ECS::MakeComponentSchema(Raven::ECS::ComponentTraits<Next::Health>::Info, defaults);
-		RAVEN_CHECK(next.OldNames.size() == 1 && next.FindField("Value") == &next.Fields[0]);
+		// The stored field "Value" supplies the renamed field (FieldMatching.hpp).
+		const std::array<std::string, 1> stored{ "Value" };
+		const auto sources = Raven::ECS::MatchSources(std::span<const std::string>(stored), next,
+			[](const std::string& name) -> const std::string& { return name; });
+		RAVEN_CHECK(next.OldNames.size() == 1 && sources.size() == next.Fields.size() && sources[0] == 0);
 
 		// A field that changed type is refused, and nothing changes.
 		auto retyped = next;
@@ -195,8 +199,7 @@ namespace
 	template<typename T>
 	Raven::ECS::ComponentSchema SchemaOf()
 	{
-		std::array<std::byte, sizeof(T)> defaults;
-		RAVEN_CHECK(Raven::ECS::Detail::CaptureDefaults<T>(defaults.data()));
+		const auto defaults = Raven::ECS::Detail::RequireDefaults<T>();
 		return Raven::ECS::MakeComponentSchema(Raven::ECS::ComponentTraits<T>::Info, defaults);
 	}
 
@@ -290,9 +293,9 @@ namespace
 		transform.Position = { 1.0f, 2.0f, 3.0f };
 		transform.Rotation = { 0.1f, 0.2f, 0.3f };
 		transform.Scale = { 2.0f, 2.0f, 2.0f };
-		RAVEN_CHECK(!registry.Has(entity, transform));
+		RAVEN_CHECK(!registry.Has<TransformComponent>(entity));
 		RAVEN_CHECK(registry.Add(entity, transform));
-		RAVEN_CHECK(registry.Has(entity, TransformComponent{}));
+		RAVEN_CHECK(registry.Has<TransformComponent>(entity));
 		RAVEN_CHECK(!registry.Add(entity, transform));
 
 		TransformComponent read;
@@ -310,7 +313,7 @@ namespace
 		RAVEN_CHECK(!registry.Read(entity, health));
 		RAVEN_CHECK(health.Value == 42.0f);
 		RAVEN_CHECK(!registry.Write(entity, health));
-		RAVEN_CHECK(!registry.Remove(entity, health));
+		RAVEN_CHECK(!registry.Remove<Health>(entity));
 
 		// Component types are independent.
 		RAVEN_CHECK(registry.Add(entity, health));
@@ -321,9 +324,9 @@ namespace
 		RAVEN_CHECK(written.Position.X == 9.0f);
 
 		RAVEN_CHECK(registry.Remove<TransformComponent>(entity));
-		RAVEN_CHECK(!registry.Has(entity, TransformComponent{}));
-		RAVEN_CHECK(!registry.Remove(entity, TransformComponent{}));
-		RAVEN_CHECK(registry.Has(entity, Health{}));
+		RAVEN_CHECK(!registry.Has<TransformComponent>(entity));
+		RAVEN_CHECK(!registry.Remove<TransformComponent>(entity));
+		RAVEN_CHECK(registry.Has<Health>(entity));
 	}
 
 	void TagComponents()
@@ -331,12 +334,12 @@ namespace
 		Registry registry;
 		const auto entity = registry.Create();
 		RAVEN_CHECK(registry.Add(entity, Marker{}));
-		RAVEN_CHECK(registry.Has(entity, Marker{}));
+		RAVEN_CHECK(registry.Has<Marker>(entity));
 		Marker marker;
 		RAVEN_CHECK(registry.Read(entity, marker));
 		RAVEN_CHECK(!registry.Add(entity, Marker{}));
 		RAVEN_CHECK(registry.Remove<Marker>(entity));
-		RAVEN_CHECK(!registry.Has(entity, Marker{}));
+		RAVEN_CHECK(!registry.Has<Marker>(entity));
 	}
 
 	void DestroyErasesComponents()
@@ -351,12 +354,12 @@ namespace
 		RAVEN_CHECK(!registry.Read(entity, transform));
 		RAVEN_CHECK(!registry.Write(entity, transform));
 		RAVEN_CHECK(!registry.Add(entity, transform));
-		RAVEN_CHECK(!registry.Has(entity, Health{}));
+		RAVEN_CHECK(!registry.Has<Health>(entity));
 
 		// A new entity, possibly in the recycled slot, starts without components.
 		const auto next = registry.Create();
-		RAVEN_CHECK(!registry.Has(next, TransformComponent{}));
-		RAVEN_CHECK(!registry.Has(next, Health{}));
+		RAVEN_CHECK(!registry.Has<TransformComponent>(next));
+		RAVEN_CHECK(!registry.Has<Health>(next));
 	}
 
 	void ManyEntitiesKeepTheirValues()

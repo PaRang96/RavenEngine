@@ -20,17 +20,19 @@ namespace Raven
 	// entity/resource ownership changes.
 	class SceneAccess
 	{
-	  public:
+	public:
 		SceneAccess() = default;
 		explicit operator bool() const noexcept
 		{
 			return m_Scene != nullptr;
 		}
-		RAVEN_API ECS::Entity Find(std::string_view authoredId) const;
+		// The live owned entity with this label (the optional authoring name; Scene.hpp), or null.
+		RAVEN_API ECS::Entity Find(std::string_view label) const;
 		// The live entity a persistent reference names, or null (docs/DataModelDesign.md, FD-09).
 		RAVEN_API ECS::Entity Resolve(ECS::EntityRef id) const noexcept;
 		RAVEN_API ECS::EntityRef GetRef(ECS::Entity entity) const noexcept;
-		RAVEN_API bool IsAlive(ECS::Entity entity) const noexcept;
+		// True for a live entity this scene owns.
+		RAVEN_API bool Owns(ECS::Entity entity) const noexcept;
 		RAVEN_API Mat4 GetWorldTransform(ECS::Entity entity) const;
 
 		// Copies whole values of entities owned by this scene.
@@ -109,7 +111,7 @@ namespace Raven
 		RAVEN_API bool WriteComponent(ECS::Entity entity, const ECS::ComponentInfo& info, const void* value) const noexcept;
 		RAVEN_API std::vector<ECS::Entity> Query(std::span<const ECS::ComponentInfo* const> components) const;
 
-	  private:
+	private:
 		friend class Scene;
 		RAVEN_API ECS::Detail::ViewSource GetViewSource() const noexcept;
 		explicit SceneAccess(Scene& scene) noexcept : m_Scene(&scene)

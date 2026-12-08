@@ -81,6 +81,24 @@ namespace Raven::ECS
 			ProjectionMode, VerticalFovRadians, OrthographicHeight,
 			NearPlane, FarPlane, ExposureEv100, ExposureMode, ExposureCompensation, AutoExposureMinEv100,
 			AutoExposureMaxEv100, AdaptationSeconds, ToneMapper, Contrast, Saturation, WhiteBalance, GradingTable, BloomStrength);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("ProjectionMode").Label("Projection").Choices("Perspective, Orthographic"),
+			Field("VerticalFovRadians").Label("Vertical field of view").Angle().Range(1.0, 179.0).Step(1.0),
+			Field("OrthographicHeight").Label("Orthographic height").Unit("m").Range(0.01, 100'000.0),
+			Field("NearPlane").Label("Near plane").Unit("m").Range(0.001, 1'000.0),
+			Field("FarPlane").Label("Far plane").Unit("m").Range(0.01, 1'000'000.0),
+			Field("ExposureEv100").Label("Exposure").Unit("EV100").Range(-10.0, 25.0).Step(0.1),
+			Field("ExposureMode").Label("Exposure mode").Choices("Manual, Automatic"),
+			Field("ExposureCompensation").Label("Exposure compensation").Unit("EV").Range(-10.0, 10.0).Step(0.1),
+			Field("AutoExposureMinEv100").Label("Automatic exposure minimum").Unit("EV100").Range(-10.0, 25.0).Step(0.1),
+			Field("AutoExposureMaxEv100").Label("Automatic exposure maximum").Unit("EV100").Range(-10.0, 25.0).Step(0.1),
+			Field("AdaptationSeconds").Label("Adaptation time").Unit("s").Range(0.0, 30.0),
+			Field("ToneMapper").Label("Tone mapper").Choices("AgX, Neutral, ACES"),
+			Field("Contrast").Range(0.0, 2.0).Slider(),
+			Field("Saturation").Range(0.0, 2.0).Slider(),
+			Field("WhiteBalance").Label("White balance").Unit("K").Range(1'000.0, 20'000.0).Step(100.0),
+			Field("GradingTable").Label("Grading table"),
+			Field("BloomStrength").Label("Bloom strength").Range(0.0, 1.0).Slider());
 
 		Mat4 GetProjection(float aspect) const
 		{

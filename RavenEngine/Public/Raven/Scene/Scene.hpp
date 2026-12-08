@@ -5,11 +5,12 @@
 #include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Scene/SceneAccess.hpp"
 
+#include <functional>
 #include <map>
-#include <limits>
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -30,16 +31,19 @@ namespace Raven
 		// A scene without assets, for tools and CPU tests (docs/DataModelDesign.md, M6-5): every
 		// lease request is a data error, and nothing here needs a window or a GPU.
 		RAVEN_API explicit Scene(ECS::Registry& registry);
-		RAVEN_API virtual ~Scene();
+		RAVEN_API ~Scene();
+		// Words used here: an entity's ID (EntityRef) is its persistent identity, random and saved with the
+		// scene; its label is an optional, unique authoring name for finding it from code and tools.
 		// Every entity gets a random persistent ID (docs/DataModelDesign.md, FD-09). A loader passes
-		// the stored ID instead; a null or already used ID is rejected. Names are optional labels.
-		RAVEN_API ECS::Entity CreateEntity(const std::string& name = {});
-		RAVEN_API ECS::Entity CreateEntity(const std::string& name, ECS::EntityRef id);
-		RAVEN_API ECS::Entity FindEntity(const std::string& name) const;
+		// the stored ID instead; a null or already used ID is rejected.
+		RAVEN_API ECS::Entity CreateEntity(std::string_view label = {});
+		RAVEN_API ECS::Entity CreateEntity(std::string_view label, ECS::EntityRef id);
+		// The live entity with this label, or null.
+		RAVEN_API ECS::Entity FindEntity(std::string_view label) const;
 		// The label given at creation, or empty.
-		RAVEN_API std::string GetAuthoredId(ECS::Entity entity) const;
+		RAVEN_API std::string GetLabel(ECS::Entity entity) const;
 		// Changes the label; empty removes it. Throws std::invalid_argument when another entity has it.
-		RAVEN_API void SetAuthoredId(ECS::Entity entity, const std::string& name);
+		RAVEN_API void SetLabel(ECS::Entity entity, std::string_view label);
 		// The live owned entity with this ID, or null.
 		RAVEN_API ECS::Entity Resolve(ECS::EntityRef id) const noexcept;
 		// The persistent ID of an owned entity; null for entities this scene does not own.
@@ -89,7 +93,6 @@ namespace Raven
 		// (docs/RenderingContentDesign.md, FD-22): the lease is Loading until then, and a failed decode
 		// leaves it Failed, logged once.
 		RAVEN_API const AssetLease* TryUseAsset(const AssetCatalog& catalog, AssetId id, AssetKind kind);
-		RAVEN_API const AssetLease& GetAsset(AssetId id) const;
 		// True for a live entity this scene owns.
 		RAVEN_API bool Owns(ECS::Entity entity) const noexcept;
 		// A component of an owned entity, read without marking it changed; null otherwise.
@@ -109,9 +112,6 @@ namespace Raven
 		Scene(const Scene&) = delete;
 		Scene& operator=(const Scene&) = delete;
 
-	protected:
-		ECS::Registry& m_Registry;
-
 	private:
 		friend class SceneAccess;
 		friend class SceneCommands;
@@ -120,6 +120,12 @@ namespace Raven
 		struct EntityHash
 		{
 			std::size_t operator()(ECS::Entity entity) const noexcept;
+		};
+		// Lets FindEntity look a label up without building a string.
+		struct LabelHash
+		{
+			using is_transparent = void;
+			std::size_t operator()(std::string_view label) const noexcept { return std::hash<std::string_view>{}(label); }
 		};
 		static constexpr std::uint32_t NoNode = 0xffffffffu;
 		// Runtime hierarchy index for one owned entity, kept at its registry slot index
@@ -140,9 +146,8 @@ namespace Raven
 			std::uint32_t EntityPosition = 0;
 		};
 		const Node* FindNode(ECS::Entity entity) const noexcept;
-		bool OwnsLiveEntity(ECS::Entity entity) const noexcept;
 		void RequireOwned(ECS::Entity entity) const;
-		ECS::Entity Adopt(ECS::Entity entity, const std::string& name, std::uint64_t id);
+		ECS::Entity Adopt(ECS::Entity entity, std::string_view label, std::uint64_t id);
 		std::uint64_t NextId();
 		void Link(std::uint32_t child, std::uint32_t parent) noexcept;
 		void Unlink(std::uint32_t child) noexcept;
@@ -152,6 +157,7 @@ namespace Raven
 		Mat4 ComposeTransform(ECS::Entity entity, bool rotationOnly) const;
 		Mat4 ComposeTransformUnchecked(ECS::Entity entity, bool rotationOnly) const;
 		void ReportDetachedRoot(ECS::Entity entity) const;
+		ECS::Registry& m_Registry;
 		std::vector<ECS::Entity> m_Entities;
 		std::vector<Node> m_Nodes;
 		// Node indices by depth; parents always sit at a smaller depth than their children.
@@ -165,7 +171,7 @@ namespace Raven
 		bool m_SimulationIds = false;
 		// Entities already logged as detached roots, so a broken hierarchy logs once.
 		mutable std::unordered_set<ECS::Entity, EntityHash> m_ReportedDetached;
-		std::unordered_map<std::string, ECS::Entity> m_Names;
+		std::unordered_map<std::string, ECS::Entity, LabelHash, std::equal_to<>> m_Names;
 		std::unordered_map<std::uint32_t, std::string> m_Labels;
 		std::map<AssetId, AssetLease> m_Assets;
 		std::set<AssetId> m_ReportedAssets;

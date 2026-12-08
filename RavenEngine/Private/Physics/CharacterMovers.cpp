@@ -328,7 +328,7 @@ namespace Raven::Physics
 		if (entry.Problem == problem)
 			return;
 		entry.Problem = problem;
-		const auto name = scene.GetAuthoredId(entry.Target);
+		const auto name = scene.GetLabel(entry.Target);
 		Log(LogLevel::Warning, std::format("Mover on '{}' left out of the physics world: {}",
 			name.empty() ? std::format("entity {:016x}", entry.Id) : name, problem));
 	}
@@ -427,7 +427,7 @@ namespace Raven::Physics
 				Create(entry, links);
 				if (!entry.Problem.empty())
 					Log(LogLevel::Info, std::format("Mover on '{}' is back in the physics world",
-						scene.GetAuthoredId(entry.Target)));
+						scene.GetLabel(entry.Target)));
 				entry.Problem.clear();
 				m_OrderDirty = true;
 				return;

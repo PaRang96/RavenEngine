@@ -4,7 +4,6 @@
 #include "Assets/AssetPath.hpp"
 #include "Assets/ManagedAsset.hpp"
 #include "Assets/ImageSource.hpp"
-#include "Assets/PngFileWatch.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/ImporterVersions.hpp"
 #include "Core/JobSystem.hpp"
@@ -140,7 +139,7 @@ namespace Raven
 			if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
 				result.Data = DecodeModelMesh(bytes, path, part);
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
-				result.Data = DecodePngSource(bytes, path);
+				result.Data = Images::DecodeTextureImage(bytes, path);
 			else if (extension == ".hdr")
 				result.Data = Images::DecodeSky(bytes, path);
 			else if (IsAudioExtension(path))

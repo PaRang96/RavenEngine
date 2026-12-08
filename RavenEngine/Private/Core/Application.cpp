@@ -147,10 +147,12 @@ namespace Raven
 		std::unique_ptr<GameModule> game;
 		if (!config.GameModulePath.empty())
 			game = std::make_unique<GameModule>(instance, config.GameModulePath, config.AutoBuildGame);
-		// The text stack (docs/UIDesign.md) and the UI contexts: the game's, which systems declare into,
-		// and the developer overlay's. Engine content beside the executable holds the fonts and ICU data.
+		// The text stack (docs/UIDesign.md) and the UI contexts: the game's, which systems declare into, the editor's
+		// (docs/EditorDesign.md, section 3.4) and the developer overlay's. Engine content beside the executable holds
+		// the fonts and ICU data.
 		Text::TextSystem text(renderer, workers, Paths::GetExecutableDirectory() / "Content");
 		UI::UiContext gameUi(text);
+		UI::UiContext editorUi(text);
 		UI::UiContext developerUi(text);
 		std::optional<UiProbe> uiProbe;
 		if (config.UiProbe && config.DeveloperInput)
@@ -158,7 +160,7 @@ namespace Raven
 		UiPreview preview;
 		// The session dies before the module, the render world, the renderer and the window.
 		GameSession session(renderer, instance, config);
-		session.SetUi(&text, &gameUi, &developerUi);
+		session.SetUi(&text, &gameUi, &editorUi, &developerUi);
 		session.SetWorkers(&workers);
 		// The project's fixed-step rate, fixed for the session (docs/GameServicesDesign.md, FD-34).
 		FixedGameplayStep gameplay(session.GetFixedStepRate());
@@ -271,15 +273,18 @@ namespace Raven
 			const bool listening = router.IsListening();
 			const InputState& raw = determinism.IsActive() ? determinism.NextInput() : window->GetInputState();
 			InputState routed = raw;
+			// Each context withholds what it uses from those below it: the developer overlay, the editor, then the game.
 			if (!listening)
 			{
-				gameUi.FilterInput(routed);
-				// A focused developer text field (the UI probe) takes the keyboard from the game and its UI too.
 				developerUi.FilterInput(routed);
+				editorUi.FilterInput(routed);
+				gameUi.FilterInput(routed);
 			}
 			router.Route(routed);
-			InputState uiInput = raw;
-			developerUi.FilterInput(uiInput);
+			InputState editorInput = raw;
+			developerUi.FilterInput(editorInput);
+			InputState uiInput = editorInput;
+			editorUi.FilterInput(uiInput);
 			if (listening)
 			{
 				uiInput.Keys = {};
@@ -328,6 +333,7 @@ namespace Raven
 					gameUi.SetPseudoLocalized(preview.Pseudo);
 					gameUi.BeginFrame(uiInput, static_cast<float>(framebuffer.Width), static_cast<float>(framebuffer.Height),
 						dpi * UiPreview::Scales[preview.Scale]);
+					editorUi.BeginFrame(editorInput, static_cast<float>(framebuffer.Width), static_cast<float>(framebuffer.Height), dpi);
 					developerUi.BeginFrame(raw, static_cast<float>(framebuffer.Width), static_cast<float>(framebuffer.Height), dpi);
 				}
 				const DeveloperRequests requests{
@@ -521,7 +527,10 @@ namespace Raven
 				{
 					DrawDeveloperOverlay(developerUi, preview, previewEntries, config.ShowWarningPanel, renderer.GetRenderView());
 					if (uiProbe)
-						DrawUiProbe(developerUi, *uiProbe);
+					{
+						FrameSection probeTiming(metrics ? &metrics->EditorUi : nullptr);
+						DrawUiProbe(editorUi, *uiProbe);
+					}
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
@@ -529,11 +538,13 @@ namespace Raven
 				});
 				// The IME follows the focused text field's caret, and the pointer the element under it. A field that lost
 				// focus mid-composition kept it, so the IME's copy goes before the next field can receive it.
-				if (developerUi.DropsComposition() || gameUi.DropsComposition())
+				if (developerUi.DropsComposition() || editorUi.DropsComposition() || gameUi.DropsComposition())
 					window->CancelComposition();
 				const auto* textInput = developerUi.GetTextInput();
+				textInput = textInput ? textInput : editorUi.GetTextInput();
 				window->SetTextInput(textInput ? textInput : gameUi.GetTextInput());
-				const auto cursor = developerUi.GetCursorShape();
+				auto cursor = developerUi.GetCursorShape();
+				cursor = cursor != CursorShape::Arrow ? cursor : editorUi.GetCursorShape();
 				window->SetCursorShape(cursor != CursorShape::Arrow ? cursor : gameUi.GetCursorShape());
 				// Runs whether or not Render succeeded, so blended transforms never stay authoritative.
 				if (blended)

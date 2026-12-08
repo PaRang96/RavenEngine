@@ -157,7 +157,7 @@ An optional display table per component, declared next to `RAVEN_COMPONENT` the 
 ```cpp
 RAVEN_COMPONENT_DISPLAY(
 	Field("SunLux").Label("Illuminance").Unit("lx").Range(0.0, 150'000.0).Step(100.0),
-	Field("Shape").Choices({ "Box", "Sphere", "Capsule" }),
+	Field("Shape").Choices("Box, Sphere, Capsule"),
 	Field("Yaw").Angle());
 ```
 
@@ -357,7 +357,7 @@ The "Before the next milestone" row of `TODO.md`, built before any editor code.
 - **`EditHistory`** (`Private/Editor/EditHistory`) applies every command to the edited world and records it: `Begin`, `Apply`, `Commit`, `Cancel`, `Undo`, `Redo`, `IsDirty` and `MarkSaved`. Commands are built with `EditCommand::Set<T>`, `Add<T>`, `Remove<T>`, `Create`, `CreateEntity`, `Destroy`, `Reparent` and `Rename`, and name entities by `EntityRef`. `Apply` outside an open step makes a step of its own. Step names are a string-table key with arguments (`EditLabel`), since `UiText` only borrows its text.
 - **Values as scene-file records.** Component values before and after a change are single-row records (`CaptureRecord`). Undo and redo copy each stored field that matches a registered one by name, old name and type over the live value, and leave every other field as it is. So a field a game reload added keeps its value, a field that vanished is skipped and logged once, and entity handles are never overwritten.
 - **Create and destroy.** A destroyed subtree is captured once with the new `CaptureEntities` (`Private/Scene/SceneCapture.hpp`), which copies the given entities and their descendants and costs the subtree, not the scene. The same capture serves undo and redo, and recreating it through `InstantiateScene` keeps the IDs, so every reference to them resolves again. Rows the scene kept from its file for those entities (T7) stay with the scene and return with the IDs. `InstantiateScene` into a scene that already keeps data now adds to it instead of replacing it.
-- **Parents and labels.** The parent link changes only through `SetParent`. Set, Add and Remove refuse host-owned and computed components. `Rename` uses the new `Scene::SetAuthoredId`, which is the one public-header change of this step.
+- **Parents and labels.** The parent link changes only through `SetParent`. Set, Add and Remove refuse host-owned and computed components. `Rename` uses the new `Scene::SetLabel`, which is the one public-header change of this step.
 - **Steps.** Repeated `SetComponent` commands on the same component inside an open step replace each other: a drag of several selected entities is one step that keeps each first value and each newest value. The search for the earlier command stops at any other change of the same entity and at any create or destroy, so changes never reorder. `Cancel`, or `Undo` while a step is open, reverts only the open step. A command that cannot apply throws `std::invalid_argument` and changes nothing.
 - **Unsaved mark and memory.** Each step has a serial; the mark compares the serial of the newest done step with the one at the last save, so a dropped redo branch or a dropped oldest step leaves the scene marked unsaved. Steps are measured when committed; past 64 MB the oldest are dropped, and the newest is always kept.
 - **Play edits (5b).** `RecordPlayEdit` lists a field typed during play as a one-field record; a later value for the same field replaces it. `KeepPlayEdits` applies the list to the edited world as one step. The inspector that types the values and the Stop notice are M10's.
@@ -396,3 +396,37 @@ The "Before the next milestone" row of `TODO.md`, built before any editor code.
 | Builds and tests | Debug and Release with no warnings; CPU tests 9/9 in both; `DeterminismCheck` passes |
 
 **Not checked:** Arabic typed from an Arabic keyboard layout (none installed; it arrives through `WM_CHAR` like Latin, which was checked); the target range and candidate window of a Japanese or Chinese IME (none installed; the Korean IME uses neither for Hangul). Once, in the first run before these fixes, the underline also covered a syllable already committed; eight later runs at two typing speeds never showed it again.
+
+### F4 — the UI contract commit (2026-12-08)
+
+- **Widgets in `Raven/UI/Ui.hpp`:** `TextField`, `DragNumber`, `Slider`, `Dropdown`, `BeginScroll`, `BeginList`/`BeginRow` (virtualized), `OpenPopup`/`BeginPopup`/`ClosePopup`, with `NumberFormat` and `ListRange`. `Interaction` gains `Changed` (every step of an edit) and `Committed` (once per drag, typed edit, key step or pick), so the history records one step per edit. The widgets live in `Private/UI/UiWidgets.cpp`; layout, clipping, layers and input stay in `UiContext`.
+- **Clipping and scrolling.** A scroll box is an outer element (size, look, margin) around an implicit content node (flow, gap, padding) moved by the scroll offset; children are clipped to the box's inside. The wheel moves 48 px per notch and goes to the innermost scrollable box under the pointer; the bar sits at the end edge, and pressing its track jumps the thumb. A list declares only the rows in view, placed at `index × row height`, so 10,000 rows cost what a screenful does.
+- **Layers.** A pop-up is a layer above everything, laid out against the window. A press outside the top pop-up closes it (and every pop-up above it) and is consumed, Esc closes the top one, and while one is open the keyboard reaches only its own elements. A pop-up not declared in a frame closes.
+- **The editor's UI context** sits between the game's and the developer overlay's; its time is the frame trace's `editor_ui_ns` column. The `--ui-probe` screen moved into it and became the widget test screen: four text fields, two dragged numbers, a slider, a dropdown, two toggles, a pop-up menu, a 40-line scroll box and a 10,000-row list.
+- **The interim style table** is `Private/Editor/EditorStyle`: one look (colours, sizes, spacing) and a style per role (panel, title, label, note, button, toggle, field, number, slider, dropdown, list, row, pop-up). The agency's values replace the table's.
+- **Display hints** (3.6): `RAVEN_COMPONENT_DISPLAY` with `Label`, `Unit`, `Range`, `Step`, `Slider`, `Color`, `Angle`, `Direction`, `Choices`, `Hidden` and `ReadOnly`; a misspelled field, a slider without a finite range, a colour on an integer, an angle on a non-float and the like are compile errors. The registry copies them into `FieldSchema::Display` outside the layout hash, and a registration with the same layout refreshes them. Every engine component has its hints, in real-world units.
+- **The `Edges` rename** (CQ2-ASSET-09 step 3): `Start`, `Top`, `End`, `Bottom`, so a mirrored screen needs no second layout. `UiText` (AA2-MEDIA-06) already existed; Arena's HUD, pause menu and key-binding screen now use it (step 3), keyed by their English text with numbers as arguments. Arena's script-sample preview keeps literal text, since it shows each script on purpose.
+- **The "Next contract batch" items:**
+  - CQ2-DATA-07: the impossible `!m_Store` check, `Scene::GetAsset`, `OwnsLiveEntity`, `ComponentSchema::FindField` (the test uses `MatchSources`) and the exported `IsSameFieldType` are gone; `GetParent` and the transform walk use `RequireOwned`; typed `Add` looks the schema up once when the type is registered. CQ-API-07's leftovers: `~Scene` is not virtual, `m_Registry` is private, the value-deduced `Has` and `Remove` are gone (tests use `Has<T>`), and `<limits>` left `Scene.hpp`.
+  - CQ2-DATA-02 (steps 1–3): `Private/Scene/ProjectText.hpp` holds the header, the named limits with their reasons and `FormatSettings` (shortest exact numbers); the upgrade and the player-content stage both use it and both check that decoding their output gives the same settings. `ProjectSettings` is one struct, compared and committed whole; `SceneProject::GetSettings` replaces three getters.
+  - CQ2-X-06 step 2: `HashText` is `StableHash`, marked "file format; never change". Sound groups and input actions keep it, since games compile those IDs in and the host hashes the same names.
+  - CQ2-ASSET-11 (steps 1–3): `PngFileWatch` is gone (its stream check is `Images::DecodeTextureImage` in `Image.cpp`), as are `ReadEncoded`, the exported `Images::Load` overloads, `TextSystem::Prepare` and `TextSystem::Stats`.
+  - CQ-GP-11: an input record with an `Entity` field is a compile error, and the stream keeps one byte arena per queue with headers grouped by type, so each `ForEach` reads only its own records.
+  - CQ-API-02 and -06: `Detail::RequireDefaults<T>()` is the one defaults check for `Registry::Register` and `SystemTable::Component`; it names the first misplaced field, and the `static_assert` text no longer claims to check the order.
+  - CQ-API-04: `GetAuthoredId`/`SetAuthoredId` are `GetLabel`/`SetLabel`, `SceneAccess::IsAlive` is `Owns` (one Samples line), `SceneCommands::ComponentType` is `RecordedType`, and `Scene.hpp` says what an ID and a label are.
+  - CQ-API-08: `Entity.hpp`, `Registry.hpp`, `Registry.cpp` and `SceneAccess.hpp` are indented with tabs.
+  - CQ-API-11: labels are found through a transparent hash, so `SceneAccess::Find` no longer builds a string.
+- **Delegated choices:** choices as one comma-separated string (`"Box, Sphere, Capsule"`, values with `=4`), so a table stays a constant expression; ranges in the unit shown (degrees for angles); the focus ring in the accent colour on bordered elements; numbers always laid out left to right, also on a mirrored screen; a growing scroll box with automatic height starts from zero height, so it takes only the room left.
+
+**Results (laptop, Windows 11):**
+
+| Check | Result |
+| --- | --- |
+| Budget 1, widget test screen with the 10,000-row list, scrolling, Release, 2560 × 1440 | Editor UI typical frame 0.59 ms, slow frames 0.73 ms (targets 1.0 / 1.5 ms); 2,989 quads |
+| Every widget by hand (Debug) | Wheel and bar; slider drag and keys; number drag, Shift and Ctrl, click to type with a unit; dropdown by mouse and by keyboard (Enter opens on the selected choice, arrows and Enter pick, one commit, focus returns); pop-up closed by a click outside and by Esc; Tab order; right-to-left screen |
+| Korean through the IME, after the probe moved to the editor context | 한그 composing in place, 한글 kept |
+| Display-hint checks | A correct table compiles; a misspelled field, a slider without a range and a colour on an integer are each rejected |
+| Samples and Arena | Rebuilt and run; Arena's HUD and pause menu draw through `UiText` |
+| Builds and tests | Debug and Release with no warnings; CPU tests 9/9 in both; `DeterminismCheck` passes |
+
+**Open:** string tables (the per-language files behind `UiText`) wait for the owner's choices of file format and message syntax and for the ICU4C `i18n` sources, a download that needs the owner's yes. The widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).

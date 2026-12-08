@@ -25,5 +25,11 @@ namespace Raven::ECS
 		float SunScattering = 0.6f;
 
 		RAVEN_COMPONENT(Raven::ECS::FogComponent, VisibilityMeters, BaseHeight, HalvingHeight, Albedo, SunScattering);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("VisibilityMeters").Label("Visibility").Unit("m").Range(1.0, 1'000'000.0),
+			Field("BaseHeight").Label("Base height").Unit("m"),
+			Field("HalvingHeight").Label("Halving height").Unit("m").Range(0.1, 100'000.0),
+			Field("Albedo").Color(),
+			Field("SunScattering").Label("Sun scattering").Range(0.0, 0.95).Slider());
 	};
 }

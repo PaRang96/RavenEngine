@@ -1,14 +1,14 @@
 #pragma once
 
-#include <cstddef>
-
 #include "Raven/Core/Api.hpp"
 #include "Raven/ECS/Component.hpp"
 #include "Raven/ECS/Entity.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <span>
@@ -118,6 +118,28 @@ namespace Raven::ECS
 
 	// Host-owned copy of one component's field table (docs/DataModelDesign.md, FD-08). It never
 	// refers to the declaring module, so it outlives module replacement.
+	// A name for one value of an enum or integer field (RAVEN_COMPONENT_DISPLAY's Choices).
+	struct FieldChoice
+	{
+		std::string Name;
+		std::int64_t Value = 0;
+	};
+
+	// A field's display hints, owned (RAVEN_COMPONENT_DISPLAY; docs/EditorDesign.md, section 3.6). Empty text keeps the
+	// member name and no unit.
+	struct FieldHints
+	{
+		std::string Label;
+		std::string Unit;
+		double Min = -std::numeric_limits<double>::infinity();
+		double Max = std::numeric_limits<double>::infinity();
+		double Step = 0.0;
+		FieldLook Look = FieldLook::Default;
+		std::vector<FieldChoice> Choices;
+		bool Hidden = false;
+		bool ReadOnly = false;
+	};
+
 	struct FieldSchema
 	{
 		std::string Name;
@@ -129,6 +151,8 @@ namespace Raven::ECS
 		std::uint64_t Tag = 0;
 		// Earlier names of this field (RAVEN_COMPONENT_ALIASES).
 		std::vector<std::string> OldNames;
+		// How the editor shows it; outside the layout, so a registration with the same layout refreshes them.
+		FieldHints Display;
 	};
 
 	struct ComponentSchema
@@ -146,13 +170,7 @@ namespace Raven::ECS
 		std::vector<std::byte> Defaults;
 		// Earlier names of this type (RAVEN_COMPONENT_ALIASES).
 		std::vector<std::string> OldNames;
-
-		// The field whose value a stored field named `name` supplies: same name, or an old name.
-		RAVEN_API const FieldSchema* FindField(std::string_view name) const noexcept;
 	};
-
-	// Same kind, flags, extents, tag and size: the bytes of one can be copied into the other.
-	RAVEN_API bool IsSameFieldType(const FieldSchema& left, const FieldSchema& right) noexcept;
 
 	// What a field migration did to one component (docs/HotReloadDesign.md, H6).
 	struct ComponentMigration
@@ -169,11 +187,11 @@ namespace Raven::ECS
 	// Same identity and byte layout; field names and types are part of the layout hash.
 	RAVEN_API bool IsSameLayout(const ComponentSchema& left, const ComponentSchema& right) noexcept;
 
-    class Registry
-    {
-    public:
-        RAVEN_API Registry();
-        RAVEN_API ~Registry();
+	class Registry
+	{
+	public:
+		RAVEN_API Registry();
+		RAVEN_API ~Registry();
 
 		// Field tables (docs/DataModelDesign.md, FD-08). Typed Add registers its type on first
 		// use; engine and game components are also registered up front, so files can name
@@ -183,10 +201,7 @@ namespace Raven::ECS
 		template<ComponentType T>
 		bool Register()
 		{
-			std::array<std::byte, sizeof(T)> defaults;
-			if (!Detail::CaptureDefaults<T>(defaults.data()))
-				throw std::logic_error(std::string("Component fields are not at their natural offsets: ") +
-					std::string(T::TypeName));
+			const auto defaults = Detail::RequireDefaults<T>();
 			return RegisterComponent(ComponentTraits<T>::Info, defaults);
 		}
 		RAVEN_API bool RegisterComponent(const ComponentInfo& info, std::span<const std::byte> defaults);
@@ -205,11 +220,11 @@ namespace Raven::ECS
 		RAVEN_API std::vector<const ComponentSchema*> GetSchemas() const;
 
 		// Throws std::logic_error while a view iterates.
-        RAVEN_API Entity Create();
+		RAVEN_API Entity Create();
 
-        RAVEN_API bool Destroy(Entity entity) noexcept;
+		RAVEN_API bool Destroy(Entity entity) noexcept;
 
-        RAVEN_API bool IsAlive(Entity entity) const noexcept;
+		RAVEN_API bool IsAlive(Entity entity) const noexcept;
 
 		// A snapshot permits structural changes during updates; stale handles still fail.
 		RAVEN_API std::vector<Entity> GetEntities() const;
@@ -221,15 +236,14 @@ namespace Raven::ECS
 			return HasComponent(entity, ComponentTraits<T>::Info);
 		}
 		template<ComponentType T>
-		bool Has(Entity entity, const T&) const noexcept
-		{
-			return Has<T>(entity);
-		}
-		template<ComponentType T>
 		bool Add(Entity entity, const T& value)
 		{
-			if (!FindSchema(T::TypeId))
-				Register<T>();
+			// One schema lookup when the type is registered; the first Add of a type registers it.
+			if (AddComponent(entity, ComponentTraits<T>::Info, &value))
+				return true;
+			if (FindSchema(T::TypeId))
+				return false;
+			Register<T>();
 			return AddComponent(entity, ComponentTraits<T>::Info, &value);
 		}
 		template<ComponentType T>
@@ -246,11 +260,6 @@ namespace Raven::ECS
 		bool Remove(Entity entity) noexcept
 		{
 			return RemoveComponent(entity, ComponentTraits<T>::Info);
-		}
-		template<ComponentType T>
-		bool Remove(Entity entity, const T&) noexcept
-		{
-			return Remove<T>(entity);
 		}
 
 		// Borrowed access (docs/ECSDesign.md, D4). References, pointers and views are valid
@@ -318,13 +327,13 @@ namespace Raven::ECS
 		RAVEN_API void* TryGetComponent(Entity entity, const ComponentInfo& info) noexcept;
 		RAVEN_API const void* TryGetComponent(Entity entity, const ComponentInfo& info) const noexcept;
 
-        Registry(const Registry &) = delete;
-        Registry &operator=(const Registry &) = delete;
+		Registry(const Registry&) = delete;
+		Registry& operator=(const Registry&) = delete;
 
-        Registry(Registry &&) = delete;
-        Registry &operator=(Registry &&) = delete;
+		Registry(Registry &&) = delete;
+		Registry& operator=(Registry &&) = delete;
 
-    private:
+	private:
 		friend class ::Raven::Scene;
 		friend class ::Raven::SceneAccess;
 		// Reads and writes whole pools for scene files (docs/DataModelDesign.md, FD-10).
@@ -345,9 +354,9 @@ namespace Raven::ECS
 		RAVEN_API void SetOwner(Entity entity, std::uint32_t scene) noexcept;
 		RAVEN_API std::uint32_t GetOwner(Entity entity) const noexcept;
 
-        struct Impl;
-        std::unique_ptr<Impl> m_Impl;
-    };
+		struct Impl;
+		std::unique_ptr<Impl> m_Impl;
+	};
 
 	// Visits entities that have every listed component; const-qualify read-only types.
 	// Borrowed for one synchronous update. Iteration starts from the smallest pool, and

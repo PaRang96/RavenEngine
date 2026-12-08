@@ -59,6 +59,8 @@ namespace Raven
 		// glyph uploads gathered for the frame (docs/UIDesign.md, section 7; measurement 7).
 		std::int64_t Ui = 0;
 		std::uint32_t UiQuads = 0;
+		// The editor's UI context alone: its declaration and its EndFrame (docs/EditorDesign.md, budget 1).
+		std::int64_t EditorUi = 0;
 		// Sprites in the render world this frame, opaque, cut-out and blended (docs/RenderingContentDesign.md, B1, B5).
 		std::uint32_t Sprites = 0;
 		// GPU time of the upload batches that completed since the previous frame, and the bytes of device

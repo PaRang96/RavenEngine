@@ -88,9 +88,9 @@ namespace Arena
 		MenuResult result;
 		ui.Begin("Bindings", CenteredPanel());
 		ui.Begin("Card", Card(560.0f));
-		ui.Text("Title", "Key bindings", TextStyle(28.0f));
-		ui.Text("Hint", listening >= 0 ? "Press a key for the highlighted action (Esc keeps it)" :
-			"Click a key to change it, or + to add one", TextStyle(14.0f, MutedColor));
+		ui.Text("Title", UiText{ "Key bindings" }, TextStyle(28.0f));
+		ui.Text("Hint", UiText{ listening >= 0 ? "Press a key for the highlighted action (Esc keeps it)" :
+			"Click a key to change it, or + to add one" }, TextStyle(14.0f, MutedColor));
 		for (std::size_t row = 0; row < rows.size(); ++row)
 		{
 			Style line;
@@ -100,7 +100,7 @@ namespace Arena
 			ui.BeginKey("Row", row + 1, line);
 			Style label = TextStyle(16.0f, static_cast<std::int32_t>(row) == listening ? AccentColor : Raven::UI::Color{});
 			label.Width = 160.0f;
-			ui.Text("Label", rows[row].Label, label);
+			ui.Text("Label", UiText{ rows[row].Label }, label);
 			for (std::size_t slot = 0; slot < rows[row].Keys.size(); ++slot)
 			{
 				Style key = ButtonStyle();
@@ -123,9 +123,9 @@ namespace Arena
 		actions.Gap = 12.0f;
 		actions.Justify = Place::End;
 		ui.Begin("Actions", actions);
-		if (ui.Button("Reset", "Reset to defaults", ButtonStyle()).Clicked)
+		if (ui.Button("Reset", UiText{ "Reset to defaults" }, ButtonStyle()).Clicked)
 			result.Choice = MenuChoice::ResetBindings;
-		if (ui.Button("Back", "Back", ButtonStyle()).Clicked)
+		if (ui.Button("Back", UiText{ "Back" }, ButtonStyle()).Clicked)
 			result.Choice = MenuChoice::Back;
 		if (focus)
 			ui.Focus("Back");

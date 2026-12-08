@@ -29,5 +29,8 @@ namespace Raven::ECS
 		MeshShadows Shadows = MeshShadows::On;
 
 		RAVEN_COMPONENT(Raven::ECS::StaticMeshComponent, Mesh, Tint, Shadows);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Tint").Color(),
+			Field("Shadows").Choices("On, Off, Only"));
 	};
 }

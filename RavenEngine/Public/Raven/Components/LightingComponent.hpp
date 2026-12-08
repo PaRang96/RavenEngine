@@ -28,5 +28,11 @@ namespace Raven::ECS
 		}
 		RAVEN_COMPONENT(Raven::ECS::LightingComponent, Direction, SunIlluminance, SunTemperature, SkyLuminance,
 			SkyTemperature, Sky);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Direction").Label("Sun direction").Direction(),
+			Field("SunIlluminance").Label("Sun illuminance").Unit("lx").Range(0.0, 150'000.0).Step(100.0),
+			Field("SunTemperature").Label("Sun colour temperature").Unit("K").Range(1'000.0, 20'000.0).Step(100.0),
+			Field("SkyLuminance").Label("Sky luminance").Unit("cd/m\u00B2").Range(0.0, 50'000.0).Step(10.0),
+			Field("SkyTemperature").Label("Sky colour temperature").Unit("K").Range(1'000.0, 20'000.0).Step(100.0));
 	};
 }

@@ -170,23 +170,23 @@ namespace Raven
 		}
 	}
 
-	ECS::Entity Scene::CreateEntity(const std::string& name)
+	ECS::Entity Scene::CreateEntity(std::string_view label)
 	{
-		if (!name.empty() && m_Names.contains(name))
-			throw std::invalid_argument("Duplicate scene entity name: " + name);
-		return Adopt(m_Registry.Create(), name, NextId());
+		if (!label.empty() && m_Names.contains(label))
+			throw std::invalid_argument("Duplicate scene entity label: " + std::string(label));
+		return Adopt(m_Registry.Create(), label, NextId());
 	}
 
-	ECS::Entity Scene::CreateEntity(const std::string& name, ECS::EntityRef id)
+	ECS::Entity Scene::CreateEntity(std::string_view label, ECS::EntityRef id)
 	{
 		if (id.IsNull() || m_Ids.contains(id.Id))
 			throw std::invalid_argument("Scene entity ID is null or already in use");
-		if (!name.empty() && m_Names.contains(name))
-			throw std::invalid_argument("Duplicate scene entity name: " + name);
-		return Adopt(m_Registry.Create(), name, id.Id);
+		if (!label.empty() && m_Names.contains(label))
+			throw std::invalid_argument("Duplicate scene entity label: " + std::string(label));
+		return Adopt(m_Registry.Create(), label, id.Id);
 	}
 
-	ECS::Entity Scene::Adopt(ECS::Entity entity, const std::string& name, std::uint64_t id)
+	ECS::Entity Scene::Adopt(ECS::Entity entity, std::string_view label, std::uint64_t id)
 	{
 		const auto index = ECS::Detail::EntityAccess::Index(entity);
 		try
@@ -216,16 +216,16 @@ namespace Raven
 			ReserveOne(m_Entities);
 			ReserveOne(m_Depths[0]);
 			m_Ids.emplace(id, index);
-			if (!name.empty())
+			if (!label.empty())
 			{
-				m_Names.emplace(name, entity);
-				m_Labels[index] = name;
+				m_Names.emplace(label, entity);
+				m_Labels[index] = label;
 			}
 		}
 		catch (...)
 		{
 			m_Ids.erase(id);
-			if (const auto found = m_Names.find(name); !name.empty() && found != m_Names.end() && found->second == entity)
+			if (const auto found = m_Names.find(label); !label.empty() && found != m_Names.end() && found->second == entity)
 				m_Names.erase(found);
 			m_Labels.erase(index);
 			m_Registry.Destroy(entity);
@@ -244,9 +244,9 @@ namespace Raven
 		return entity;
 	}
 
-	ECS::Entity Scene::FindEntity(const std::string& name) const
+	ECS::Entity Scene::FindEntity(std::string_view label) const
 	{
-		const auto found = m_Names.find(name);
+		const auto found = m_Names.find(label);
 		return found != m_Names.end() && m_Registry.IsAlive(found->second) ? found->second : ECS::Entity{};
 	}
 
@@ -262,45 +262,40 @@ namespace Raven
 		return !entity.IsNull() && index < m_Nodes.size() && m_Nodes[index].Entity == entity ? &m_Nodes[index] : nullptr;
 	}
 
-	bool Scene::OwnsLiveEntity(ECS::Entity entity) const noexcept
+	bool Scene::Owns(ECS::Entity entity) const noexcept
 	{
 		return FindNode(entity) && m_Registry.IsAlive(entity);
 	}
 
-	bool Scene::Owns(ECS::Entity entity) const noexcept
-	{
-		return OwnsLiveEntity(entity);
-	}
-
 	void Scene::RequireOwned(ECS::Entity entity) const
 	{
-		if (!OwnsLiveEntity(entity))
+		if (!Owns(entity))
 			throw std::invalid_argument("Hierarchy requires a live entity owned by this scene");
 	}
 
-	std::string Scene::GetAuthoredId(ECS::Entity entity) const
+	std::string Scene::GetLabel(ECS::Entity entity) const
 	{
 		RequireOwned(entity);
 		const auto found = m_Labels.find(ECS::Detail::EntityAccess::Index(entity));
 		return found == m_Labels.end() ? std::string{} : found->second;
 	}
 
-	void Scene::SetAuthoredId(ECS::Entity entity, const std::string& name)
+	void Scene::SetLabel(ECS::Entity entity, std::string_view label)
 	{
 		RequireOwned(entity);
 		const auto index = ECS::Detail::EntityAccess::Index(entity);
-		if (const auto used = m_Names.find(name); !name.empty() && used != m_Names.end() && used->second != entity)
-			throw std::invalid_argument("Duplicate scene entity name: " + name);
-		if (const auto label = m_Labels.find(index); label != m_Labels.end())
+		if (const auto used = m_Names.find(label); !label.empty() && used != m_Names.end() && used->second != entity)
+			throw std::invalid_argument("Duplicate scene entity label: " + std::string(label));
+		if (const auto current = m_Labels.find(index); current != m_Labels.end())
 		{
-			if (const auto old = m_Names.find(label->second); old != m_Names.end() && old->second == entity)
+			if (const auto old = m_Names.find(current->second); old != m_Names.end() && old->second == entity)
 				m_Names.erase(old);
-			m_Labels.erase(label);
+			m_Labels.erase(current);
 		}
-		if (name.empty())
+		if (label.empty())
 			return;
-		m_Names[name] = entity;
-		m_Labels[index] = name;
+		m_Names.insert_or_assign(std::string(label), entity);
+		m_Labels[index] = label;
 	}
 
 	ECS::Entity Scene::Resolve(ECS::EntityRef id) const noexcept
@@ -345,10 +340,8 @@ namespace Raven
 
 	ECS::Entity Scene::GetParent(ECS::Entity entity) const
 	{
-		const auto* node = FindNode(entity);
-		if (!node || !m_Registry.IsAlive(entity))
-			throw std::invalid_argument("Hierarchy requires a live entity owned by this scene");
-		return node->Parent;
+		RequireOwned(entity);
+		return FindNode(entity)->Parent;
 	}
 
 	void Scene::Link(std::uint32_t child, std::uint32_t parent) noexcept
@@ -508,9 +501,8 @@ namespace Raven
 
 	Mat4 Scene::ComposeTransformUnchecked(ECS::Entity entity, bool rotationOnly) const
 	{
+		RequireOwned(entity);
 		const auto* node = FindNode(entity);
-		if (!node || !m_Registry.IsAlive(entity))
-			throw std::invalid_argument("Hierarchy requires a live entity owned by this scene");
 		ECS::TransformComponent transform;
 		if (!m_Registry.Read(entity, transform))
 			throw std::invalid_argument("Scene entity has no TransformComponent");
@@ -772,8 +764,6 @@ namespace Raven
 			// A runtime-only ID loads on the workers; its holders draw a placeholder until it arrives (FD-22).
 			try
 			{
-				if (!m_Store)
-					throw std::invalid_argument("This scene has no asset store");
 				return &m_Assets.emplace(id, m_Store->Request(catalog, id, kind)).first->second;
 			}
 			catch (const std::exception& failure)
@@ -788,8 +778,6 @@ namespace Raven
 			Log(LogLevel::Warning, std::string("Scene asset reference skipped (") + error + "): " + id.ToString());
 		return nullptr;
 	}
-
-	const AssetLease& Scene::GetAsset(AssetId id) const { return m_Assets.at(id); }
 
 	const AssetLease* Scene::FindAsset(AssetId id) const noexcept
 	{

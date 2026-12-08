@@ -2,7 +2,7 @@
 
 #include "Assets/AssetKinds.hpp"
 #include "Assets/ContentIndex.hpp"
-#include "Core/GraphicsSettingsFile.hpp"
+#include "Scene/ProjectText.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Scene/SceneFile.hpp"
@@ -58,6 +58,8 @@ namespace Raven
 				!std::equal(before.Scenes.begin(), before.Scenes.end(), after.Scenes.begin(),
 					[](const SceneDescription& l, const SceneDescription& r) { return l.Id == r.Id; }))
 				throw std::runtime_error("The upgraded project changed the scene order");
+			if (!(before.Settings == after.Settings))
+				throw std::runtime_error("The upgraded project changed the project settings");
 		}
 	}
 
@@ -66,7 +68,7 @@ namespace Raven
 		const auto path = root / "Project.ravenproject";
 		const auto original = Files::ReadBinary(path, ProjectLimit);
 		const auto before = SceneProject::Decode(original, path);
-		if (Text(original).starts_with("raven-project 3"))
+		if (Text(original).starts_with(ProjectText::Header))
 			return "Already raven-project 3";
 		std::size_t sidecars = 0, scenes = 0, sounds = 0;
 		for (const auto& record : before.Catalog.GetRecords())
@@ -116,16 +118,10 @@ namespace Raven
 			}
 		}
 
-		std::string project = "raven-project 3\n\n"
+		std::string project = std::string(ProjectText::Header) + "\n\n"
 			"# Project settings only. Assets are found in Content/: imported files by their .ravenasset\n"
 			"# sidecars, scenes and sound events by the ID in their header (docs/RenderingContentDesign.md).\n";
-		if (before.FixedStepRate != SceneProjectDefinition{}.FixedStepRate)
-			project += std::format("fixed-step {}\n", before.FixedStepRate);
-		if (!(before.Physics == PhysicsLimits{}))
-			project += std::format("physics-limits {} {} {}\n", before.Physics.Bodies, before.Physics.BodyPairs,
-				before.Physics.ContactConstraints);
-		if (before.GraphicsDefaults)
-			project += FormatGraphicsDefaults(*before.GraphicsDefaults);
+		project += ProjectText::FormatSettings(before.Settings);
 		project += "\n# Scene order is the F4 order; the first scene starts.\n";
 		for (const auto& scene : before.Scenes)
 			project += "scene " + scene.Id.ToString() + "  # " + Generic(scene.SourcePath) + '\n';

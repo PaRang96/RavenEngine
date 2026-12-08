@@ -351,7 +351,7 @@ namespace RavenTests
 				static_cast<float>(index / 50) * 2.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
 		scene.UpdateWorldTransforms();
 		hit = picking.Pick(scene, registry, meshes, { { 10.0f, -5.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } }, 100.0f);
-		RAVEN_CHECK(hit && scene.GetAuthoredId(hit->Entity) == "grid-0");
+		RAVEN_CHECK(hit && scene.GetLabel(hit->Entity) == "grid-0");
 		RAVEN_CHECK(picking.GetStats().Bodies == 1501);
 	}
 }

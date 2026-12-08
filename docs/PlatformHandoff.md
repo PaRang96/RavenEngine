@@ -74,7 +74,6 @@ Return the **absolute path of the running host executable**, rather than the eng
 Preserve these public entry points. Replacing an existing overload with a longer signature and default arguments can break already-built clients.
 
 - `Application::Run(description, factory)` and `Application::Run(description, factory, config)`.
-- `Images::Load(path)` and `Images::Load(path, ImageLoadOptions)`; options are passed by value.
 - The public export of `Window::Create(const WindowDesc&)`.
 - Before M6A: `ApplicationClient::OnFrame(VulkanContext&, const InputState&, const FrameTime&)` and the `ApplicationClientFactory` create/destroy callbacks. Keep Destroy `noexcept` and destroy objects in the module that created them.
 

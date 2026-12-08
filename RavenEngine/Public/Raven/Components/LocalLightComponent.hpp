@@ -43,5 +43,16 @@ namespace Raven::ECS
 
 		RAVEN_COMPONENT(Raven::ECS::LocalLightComponent, Shape, Lumens, Temperature, Range, Radius, InnerAngleRadians,
 			OuterAngleRadians, Width, Height, CastShadows);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Shape").Choices("Point, Sphere, Spot, Rectangle"),
+			Field("Lumens").Label("Luminous power").Unit("lm").Range(0.0, 1'000'000.0).Step(10.0),
+			Field("Temperature").Label("Colour temperature").Unit("K").Range(1'000.0, 20'000.0).Step(100.0),
+			Field("Range").Unit("m").Range(0.01, 10'000.0),
+			Field("Radius").Unit("m").Range(0.0, 100.0),
+			Field("InnerAngleRadians").Label("Inner angle").Angle().Range(0.0, 179.0).Step(1.0),
+			Field("OuterAngleRadians").Label("Outer angle").Angle().Range(0.0, 179.0).Step(1.0),
+			Field("Width").Unit("m").Range(0.0, 1'000.0),
+			Field("Height").Unit("m").Range(0.0, 1'000.0),
+			Field("CastShadows").Label("Cast shadows"));
 	};
 }

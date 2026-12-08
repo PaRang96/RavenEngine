@@ -51,7 +51,7 @@ namespace
 			const auto payload = std::span(bytes).subspan(header);
 			std::uint64_t checksum = 0;
 			std::memcpy(&checksum, bytes.data() + 16, sizeof(checksum));
-			if (checksum != ECS::Detail::HashText(std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size())))
+			if (checksum != ECS::Detail::StableHash(std::string_view(reinterpret_cast<const char*>(payload.data()), payload.size())))
 				throw std::runtime_error("User data checksum mismatch: the file is damaged");
 			return SceneFile::Decode(payload);
 		}

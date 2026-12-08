@@ -34,5 +34,12 @@ namespace Raven::ECS
 		Vec4 SizePivot{ 1.0f, 1.0f, 0.5f, 0.5f };
 
 		RAVEN_COMPONENT(Raven::ECS::SpriteComponent, Texture, Tint, BlendMode, SortLayer, SortOrder, UvRect, SizePivot);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Tint").Color(),
+			Field("BlendMode").Label("Blend mode").Choices("Opaque, Alpha, Cut-out"),
+			Field("SortLayer").Label("Sort layer"),
+			Field("SortOrder").Label("Sort order"),
+			Field("UvRect").Label("Texture region"),
+			Field("SizePivot").Label("Size and pivot"));
 	};
 }

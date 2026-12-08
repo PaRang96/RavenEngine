@@ -46,9 +46,10 @@ namespace Raven
 		SoundLimitRule Rule = SoundLimitRule::StopOldest;
 	};
 
+	// A stable hash: games compile the value in and the host computes it from sound-event files.
 	constexpr std::uint64_t SoundGroup(std::string_view name) noexcept
 	{
-		return ECS::Detail::HashText(name);
+		return ECS::Detail::StableHash(name);
 	}
 
 	// How one sound plays. Sound-event assets fill the same values from data later (decision A4).

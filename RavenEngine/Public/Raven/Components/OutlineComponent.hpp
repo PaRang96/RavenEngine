@@ -28,5 +28,9 @@ namespace Raven::ECS
 		OutlineVisibility Visibility = OutlineVisibility::Visible;
 
 		RAVEN_COMPONENT(Raven::ECS::OutlineComponent, Color, WidthPixels, Visibility);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Color").Label("Colour").Color(),
+			Field("WidthPixels").Label("Width").Unit("px").Range(0.0, 32.0).Step(0.5),
+			Field("Visibility").Choices("Visible, Always"));
 	};
 }

@@ -38,6 +38,11 @@ namespace Raven::ECS
 		std::uint8_t Layer = 0;
 
 		RAVEN_COMPONENT(Raven::ECS::ColliderComponent, Shape, Size, Offset, Sensor, Layer);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Shape").Choices("Box, Sphere, Capsule"),
+			Field("Size").Label("Half size").Unit("m"),
+			Field("Offset").Unit("m"),
+			Field("Layer").Range(0.0, 15.0).Step(1.0));
 	};
 
 	// Stored in scene files: values are pinned and only appended (docs/DataModelDesign.md, FD-10).
@@ -72,6 +77,14 @@ namespace Raven::ECS
 
 		RAVEN_COMPONENT(Raven::ECS::RigidBodyComponent, Motion, Mass, Friction, Restitution, LinearVelocity,
 			AngularVelocity, Continuous);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Motion").Choices("Static, Kinematic, Dynamic"),
+			Field("Mass").Unit("kg").Range(0.001, 1'000'000.0),
+			Field("Friction").Range(0.0, 2.0).Slider(),
+			Field("Restitution").Label("Bounciness").Range(0.0, 1.0).Slider(),
+			Field("LinearVelocity").Label("Velocity").Unit("m/s"),
+			Field("AngularVelocity").Label("Angular velocity").Unit("rad/s"),
+			Field("Continuous").Label("Continuous collision"));
 	};
 
 	// Stored in scene files: values are pinned and only appended (docs/DataModelDesign.md, FD-10).
@@ -121,5 +134,17 @@ namespace Raven::ECS
 
 		RAVEN_COMPONENT(Raven::ECS::MoverComponent, DesiredVelocity, MaxSpeed, GravityScale, Radius, HalfHeight,
 			MaxSlope, Layer, Backend, Velocity, Ground, GroundNormal);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("DesiredVelocity").Label("Desired velocity").Unit("m/s"),
+			Field("MaxSpeed").Label("Maximum speed").Unit("m/s").Range(0.0, 1'000.0),
+			Field("GravityScale").Label("Gravity scale").Range(-10.0, 10.0).Step(0.1),
+			Field("Radius").Unit("m").Range(0.01, 100.0),
+			Field("HalfHeight").Label("Half height").Unit("m").Range(0.0, 100.0),
+			Field("MaxSlope").Label("Steepest slope").Angle().Range(0.0, 90.0).Step(1.0),
+			Field("Layer").Range(0.0, 15.0).Step(1.0),
+			Field("Backend").Choices("Character"),
+			Field("Velocity").Unit("m/s").ReadOnly(),
+			Field("Ground").Choices("On ground, On steep ground, Not supported, In air").ReadOnly(),
+			Field("GroundNormal").Label("Ground normal").Direction().ReadOnly());
 	};
 }

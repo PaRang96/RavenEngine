@@ -95,8 +95,17 @@ namespace Raven
 		{
 			m_Running.Input = m_Input;
 			m_Running.Actions = m_Actions;
-			m_Running.Records.swap(m_Pending);
+			// The pending arena becomes the tick's; headers point into it and are grouped by type,
+			// keeping emission order within a type, so each consumer reads only its own records.
+			m_Running.Bytes.swap(m_PendingBytes);
+			m_PendingBytes.clear();
+			m_Running.Records.clear();
+			for (const auto& pending : m_Pending)
+				m_Running.Records.push_back({ pending.Type, pending.LayoutHash, pending.Player,
+					m_Running.Bytes.data() + pending.Offset });
 			m_Pending.clear();
+			std::stable_sort(m_Running.Records.begin(), m_Running.Records.end(),
+				[](const Record& left, const Record& right) { return left.Type < right.Type; });
 			m_Input.ClearTransientState();
 			for (auto& pending : m_Actions)
 				pending.Pressed = pending.Released = false;
@@ -105,7 +114,7 @@ namespace Raven
 		void ConsumeStep()
 		{
 			m_Accumulated = std::max(0.0, m_Accumulated - m_StepSeconds);
-			m_Running = {};
+			ClearRunning();
 			++m_Tick;
 		}
 
@@ -116,7 +125,8 @@ namespace Raven
 			m_Input = {};
 			m_Actions.clear();
 			m_Pending.clear();
-			m_Running = {};
+			m_PendingBytes.clear();
+			ClearRunning();
 		}
 
 		// A new scene starts its ticks from zero; a restored snapshot from its own tick.
@@ -126,7 +136,9 @@ namespace Raven
 		void DropRecords() noexcept
 		{
 			m_Pending.clear();
+			m_PendingBytes.clear();
 			m_Running.Records.clear();
+			m_Running.Bytes.clear();
 		}
 
 		// Game time dropped since the last call, in seconds.
@@ -140,24 +152,38 @@ namespace Raven
 		std::uint64_t GetTick() const noexcept override { return m_Tick; }
 
 	private:
-		struct Stored
+		// A waiting record: its header, and where its bytes start in m_PendingBytes.
+		struct Pending
 		{
 			std::uint64_t Type = 0;
 			std::uint64_t LayoutHash = 0;
 			std::uint8_t Player = 0;
-			std::vector<std::byte> Bytes;
+			std::size_t Offset = 0;
 		};
 
 		void Push(const ECS::ComponentInfo& info, const void* record, std::uint8_t player) override
 		{
 			const auto* bytes = static_cast<const std::byte*>(record);
-			m_Pending.push_back({ info.Id, info.LayoutHash, player, { bytes, bytes + info.Size } });
+			m_Pending.push_back({ info.Id, info.LayoutHash, player, m_PendingBytes.size() });
+			m_PendingBytes.insert(m_PendingBytes.end(), bytes, bytes + info.Size);
 		}
-		std::size_t GetRecordCount() const noexcept override { return m_Running.Records.size(); }
-		Record GetRecord(std::size_t index) const noexcept override
+		std::span<const Record> GetRecords(std::uint64_t type) const noexcept override
 		{
-			const auto& stored = m_Running.Records[index];
-			return { stored.Type, stored.LayoutHash, stored.Player, stored.Bytes.data() };
+			const auto first = std::lower_bound(m_Running.Records.begin(), m_Running.Records.end(), type,
+				[](const Record& record, std::uint64_t value) { return record.Type < value; });
+			auto last = first;
+			while (last != m_Running.Records.end() && last->Type == type)
+				++last;
+			return { first, last };
+		}
+
+		// Ends the running tick; its containers keep their capacity for the next one.
+		void ClearRunning() noexcept
+		{
+			m_Running.Input = {};
+			m_Running.Actions.clear();
+			m_Running.Records.clear();
+			m_Running.Bytes.clear();
 		}
 
 		static void Accumulate(ButtonState& pending, const ButtonState& state) noexcept
@@ -172,13 +198,16 @@ namespace Raven
 		{
 			InputState Input;
 			std::vector<ActionSample> Actions;
-			std::vector<Stored> Records;
+			// Grouped by type; Data points into Bytes.
+			std::vector<Record> Records;
+			std::vector<std::byte> Bytes;
 		};
 
 		// Gathered for the next tick.
 		InputState m_Input;
 		std::vector<ActionSample> m_Actions;
-		std::vector<Stored> m_Pending;
+		std::vector<Pending> m_Pending;
+		std::vector<std::byte> m_PendingBytes;
 		TickRecord m_Running;
 		double m_StepSeconds = 1.0 / 60.0;
 		double m_Accumulated = 0.0;

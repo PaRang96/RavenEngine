@@ -29,5 +29,9 @@ namespace Raven::ECS
 		std::int32_t SortOrder = 0;
 
 		RAVEN_COMPONENT(Raven::ECS::DecalComponent, Texture, Color, EmissiveLuminance, SortOrder);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Color").Label("Colour").Color(),
+			Field("EmissiveLuminance").Label("Emissive luminance").Unit("cd/m\u00B2").Range(0.0, 1'000'000.0),
+			Field("SortOrder").Label("Sort order"));
 	};
 }

@@ -18,7 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -211,10 +210,7 @@ namespace Raven
 		template<ECS::ComponentType T>
 		void Component()
 		{
-			std::array<std::byte, sizeof(T)> defaults;
-			if (!ECS::Detail::CaptureDefaults<T>(defaults.data()))
-				throw std::logic_error(std::string("Component fields are not at their natural offsets: ") +
-					std::string(T::TypeName));
+			const auto defaults = ECS::Detail::RequireDefaults<T>();
 			AddComponent(ECS::ComponentTraits<T>::Info, defaults);
 		}
 		RAVEN_API void AddComponent(const ECS::ComponentInfo& info, std::span<const std::byte> defaults);

@@ -143,8 +143,8 @@ namespace Raven::UI
 			const auto& event = input.Events[index];
 			if (event.Code.Device != InputDevice::Keyboard || event.Transition == InputTransition::Released)
 				continue;
-			if (const auto end = Key(event, layout, rightToLeft); end != TextEditEnd::None)
-				return end;
+			if (const auto ended = Key(event, layout, rightToLeft); ended != TextEditEnd::None)
+				return ended;
 		}
 		return TextEditEnd::None;
 	}

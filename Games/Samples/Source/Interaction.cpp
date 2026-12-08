@@ -83,7 +83,7 @@ namespace Samples
 					mesh->Tint = state->Active ? Vec4{ .1f, 1, .15f, 1 } : Vec4{ 1, .4f, .1f, 1 };
 				Log(LogLevel::Info, state->Active ? "Switch activated" : "Switch deactivated");
 			}
-		if (!attempt.Completed && readyToExit && scene.IsAlive(camera))
+		if (!attempt.Completed && readyToExit && scene.Owns(camera))
 		{
 			const auto eye = scene.GetWorldTransform(camera);
 			scene.View<const GoalComponent, const ECS::TransformComponent>().Each(

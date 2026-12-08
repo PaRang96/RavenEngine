@@ -5,8 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
-#include <string>
+#include <span>
 
 namespace Raven
 {
@@ -36,12 +35,8 @@ namespace Raven
 		template<ECS::ComponentType T>
 		void Emit(const T& record, std::uint8_t player = 0)
 		{
-			const auto& info = ECS::ComponentTraits<T>::Info;
-			for (std::size_t field = 0; field < info.FieldCount; ++field)
-				if (info.Fields[field].Kind == ECS::FieldKind::Entity)
-					throw std::invalid_argument(std::string(info.Name) +
-						": input records name entities by EntityRef, not Entity");
-			Push(info, &record, player);
+			static_assert(!NamesEntityHandles<T>(), "Input records name entities by EntityRef, not Entity");
+			Push(ECS::ComponentTraits<T>::Info, &record, player);
 		}
 
 		// Calls `visit(const T&, player)` for each record of type T in this tick, in emission order.
@@ -49,10 +44,9 @@ namespace Raven
 		void ForEach(Visit&& visit) const
 		{
 			const auto& info = ECS::ComponentTraits<T>::Info;
-			for (std::size_t index = 0; index < GetRecordCount(); ++index)
+			for (const auto& record : GetRecords(info.Id))
 			{
-				const auto record = GetRecord(index);
-				if (record.Type != info.Id || record.LayoutHash != info.LayoutHash)
+				if (record.LayoutHash != info.LayoutHash)
 					continue;
 				T value;
 				std::memcpy(static_cast<void*>(&value), record.Data, sizeof(T));
@@ -67,7 +61,17 @@ namespace Raven
 	protected:
 		~InputStream() = default;
 		virtual void Push(const ECS::ComponentInfo& info, const void* record, std::uint8_t player) = 0;
-		virtual std::size_t GetRecordCount() const noexcept = 0;
-		virtual Record GetRecord(std::size_t index) const noexcept = 0;
+		// The tick's records of one type, in emission order.
+		virtual std::span<const Record> GetRecords(std::uint64_t type) const noexcept = 0;
+
+	private:
+		template<ECS::ComponentType T>
+		static consteval bool NamesEntityHandles()
+		{
+			for (const auto& field : ECS::ComponentTraits<T>::FieldTable)
+				if (field.Kind == ECS::FieldKind::Entity)
+					return true;
+			return false;
+		}
 	};
 }

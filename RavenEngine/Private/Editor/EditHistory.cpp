@@ -272,7 +272,7 @@ namespace Raven
 			const auto holder = command.Label.empty() ? ECS::Entity{} : scene.FindEntity(command.Label);
 			if (!holder.IsNull() && holder != entity)
 				throw std::invalid_argument("Label " + command.Label + " is already used");
-			change.OldLabel = scene.GetAuthoredId(entity);
+			change.OldLabel = scene.GetLabel(entity);
 			change.NewLabel = command.Label;
 			break;
 		}
@@ -353,7 +353,7 @@ namespace Raven
 				break;
 			}
 			if (change.Kind == EditKind::Rename)
-				m_Scene->SetAuthoredId(entity, change.NewLabel);
+				m_Scene->SetLabel(entity, change.NewLabel);
 			else
 				m_Scene->SetParent(entity, m_Scene->Resolve({ change.NewParent }));
 			break;
@@ -380,7 +380,7 @@ namespace Raven
 				break;
 			}
 			if (change.Kind == EditKind::Rename)
-				m_Scene->SetAuthoredId(entity, change.OldLabel);
+				m_Scene->SetLabel(entity, change.OldLabel);
 			else
 				m_Scene->SetParent(entity, m_Scene->Resolve({ change.OldParent }));
 			break;

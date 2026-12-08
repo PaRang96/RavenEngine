@@ -28,7 +28,7 @@ namespace Raven
 		std::string_view Keyword;
 		// Accepted source extensions, lowercase; none while the kind is not file-backed.
 		std::array<std::string_view, 4> Extensions{};
-		// The field-table tag of AssetRef<T> for this kind: HashText of its persisted type name (FD-08).
+		// The field-table tag of AssetRef<T> for this kind: StableHash of its persisted type name (FD-08).
 		std::uint64_t Tag = 0;
 		// An AssetRef of this kind in a scene is a load dependency: leased with the scene and staged
 		// with a player build.
@@ -48,7 +48,7 @@ namespace Raven
 		template<typename T>
 		constexpr std::uint64_t AssetTag() noexcept
 		{
-			return ECS::Detail::HashText(AssetTypeTraits<T>::Name);
+			return ECS::Detail::StableHash(AssetTypeTraits<T>::Name);
 		}
 	}
 

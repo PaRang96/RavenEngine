@@ -775,39 +775,6 @@ namespace Raven::Text
 
 	TextSystem::~TextSystem() = default;
 
-	void TextSystem::Prepare(std::span<const std::string_view> texts, std::span<const TextStyle> styles)
-	{
-		auto& impl = *m_Impl;
-		std::vector<std::pair<std::uint64_t, std::size_t>> misses;
-		std::unordered_set<std::uint64_t> seen;
-		for (std::size_t index = 0; index < texts.size() && index < styles.size(); ++index)
-		{
-			const auto key = Hash(texts[index], static_cast<std::uint64_t>(styles[index].Direction));
-			if (!impl.ShapedCache.contains(key) && seen.insert(key).second)
-				misses.emplace_back(key, index);
-		}
-		if (misses.empty())
-			return;
-		std::vector<std::unique_ptr<Shaped>> results(misses.size());
-		impl.Workers.ParallelFor(static_cast<std::uint32_t>(misses.size()), [&](std::uint32_t index) noexcept
-		{
-			try
-			{
-				const auto source = misses[index].second;
-				results[index] = impl.Shape(texts[source], styles[source].Direction);
-			}
-			catch (...)
-			{
-			}
-		});
-		for (std::size_t index = 0; index < misses.size(); ++index)
-			if (results[index])
-			{
-				results[index]->LastUsed = impl.Frame;
-				impl.ShapedCache.emplace(misses[index].first, std::move(results[index]));
-			}
-	}
-
 	const TextBlock& TextSystem::Layout(std::string_view utf8, const TextStyle& style)
 	{
 		auto& impl = *m_Impl;
@@ -1069,17 +1036,5 @@ namespace Raven::Text
 			std::erase_if(impl.Blocks, [&](const auto& entry) { return impl.Frame - entry.second.LastUsed > CacheFrames; });
 			std::erase_if(impl.ShapedCache, [&](const auto& entry) { return impl.Frame - entry.second->LastUsed > CacheFrames; });
 		}
-	}
-
-	TextSystem::Stats TextSystem::GetStats() const
-	{
-		const auto& impl = *m_Impl;
-		Stats stats;
-		stats.Fonts = impl.Fonts.size();
-		stats.Glyphs = impl.Glyphs.size();
-		stats.PendingGlyphs = impl.Outstanding.load(std::memory_order_relaxed);
-		stats.Pages = impl.Pages.size();
-		stats.CachedTexts = impl.Blocks.size();
-		return stats;
 	}
 }
