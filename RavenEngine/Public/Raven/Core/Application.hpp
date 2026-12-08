@@ -58,6 +58,12 @@ namespace Raven
 		// seed, plays them again and compares a hash of the simulation after every tick. Run throws on
 		// a mismatch, naming the first diverging tick.
 		std::uint32_t DeterminismTicks = 0;
+		// The editor (docs/EditorDesign.md): the start scene opens for editing, and F8 plays a copy of it. Development
+		// runs only (`--edit`; T2).
+		bool Editor = false;
+		// The Play and Stop check (`--edit-check [frames]`, with Editor): play after a few frames, let the game run this
+		// many frames, stop, and compare the edited world with its capture at Play. Run throws on a difference.
+		std::uint32_t EditCheckFrames = 0;
 	};
 
 	class Application

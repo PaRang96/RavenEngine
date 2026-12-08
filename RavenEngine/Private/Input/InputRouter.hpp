@@ -31,6 +31,8 @@ namespace Raven
 		// The physics iteration set (docs/GameServicesDesign.md, FD-32).
 		inline constexpr std::string_view RestartPlay = "RestartPlay";
 		inline constexpr std::string_view StepFixed = "StepFixed";
+		// With the editor, F8 plays the edited world and this stops it (docs/EditorDesign.md, section 3.3).
+		inline constexpr std::string_view StopPlay = "StopPlay";
 		inline constexpr std::string_view ToggleColliders = "ToggleColliders";
 		// The developer quick-save (docs/GameServicesDesign.md, FD-33).
 		inline constexpr std::string_view QuickSave = "QuickSave";

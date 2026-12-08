@@ -32,6 +32,8 @@ namespace Raven
 	class VulkanContext;
 	struct InputState;
 	struct FrameTime;
+	struct PlayWorld;
+	struct SceneFile;
 
 	// 64 bits from the OS, for the seeds that differ per session.
 	inline std::uint64_t SeedFromOs()
@@ -50,8 +52,11 @@ namespace Raven
 		// Cycle the quality tiers for testing, without saving (V10; Shift+F7).
 		bool CycleQuality = false;
 		bool TogglePlay = false;
-		// Restart the scene from its file and play (FD-32 iteration set).
+		// Restart the scene from its file and play (FD-32 iteration set). With the editor: play a fresh copy of the
+		// edited world.
 		bool RestartPlay = false;
+		// With the editor: stop playing and return to the edited world (docs/EditorDesign.md, section 3.3; Ctrl+F8).
+		bool StopPlay = false;
 	};
 
 	// The engine's play session for one game root (docs/DataModelDesign.md, FD-12, FD-17). It owns the
@@ -76,8 +81,24 @@ namespace Raven
 		SceneSession& GetSession() noexcept { return *m_Session; }
 		SceneCommands& GetCommands() noexcept { return m_Commands; }
 		GameServices& GetServices() noexcept { return *this; }
+		// True while game phases run.
 		bool IsPlaying() const noexcept { return m_Playing; }
+		// The active world: the editor's play world while it plays (SetPlayWorld), otherwise the scene session's.
 		Scene& GetScene() const noexcept;
+		ECS::Registry& GetRegistry() const noexcept;
+		// The scene session's world, the one the editor edits; the same as GetScene without a play world.
+		Scene& GetEditScene() const noexcept;
+		// A scene of `file` in `registry`. Every asset it references is leased first, so a missing or broken one fails
+		// before the costly instantiation; with skipBroken it is logged once and skipped instead (FD-06).
+		std::unique_ptr<Scene> BuildScene(const SceneFile& file, ECS::Registry& registry, const AssetCatalog& catalog,
+			bool skipBroken);
+		// The editor's play world (docs/EditorDesign.md, section 3.1), or null to return to the edited world. Systems,
+		// picking and drawing then use it, and the switch starts the world like a scene replacement: commands, picks,
+		// sounds and the screen mask are dropped and the simulation streams are seeded again. Game phases run while a
+		// play world is set and stop without one. The world must outlive its use here.
+		void SetPlayWorld(PlayWorld* world);
+		// The active world's pick world, or null without one.
+		PickWorld* GetPicking() const noexcept;
 		const AssetCatalog& GetCatalog() const noexcept;
 		// The context for one phase (review amendment, AA2-GP-02/03). A fixed step gets no picks, no
 		// UI and the seeded random numbers, and the scene draws IDs from its simulation sequence until
@@ -154,6 +175,12 @@ namespace Raven
 		SceneTransition GetSceneTransition() const noexcept override;
 
 		OverlayFrame BuildOverlay();
+		// What every replacement of the active world resets: commands, picks, sounds, the camera and the screen mask.
+		void OnWorldReplaced();
+		// Advance while the editor plays: the edited world still follows its files, and the play world is replaced only
+		// by a restart, which copies the edited world again, or by the game's scene flow.
+		bool AdvancePlay(bool restart, bool next);
+		const SceneDescription& GetActiveDescription() const noexcept;
 		void ReportCamera(const std::string& message);
 		// The current settings with every field the command line did not name taken from `replacement`.
 		GraphicsSettings KeepCommandLine(const GraphicsSettings& replacement) const noexcept;
@@ -207,6 +234,8 @@ namespace Raven
 		void QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input, const CameraView& view, std::uint32_t width,
 			std::uint32_t height);
 		bool m_Playing = true;
+		// The editor's play world while it plays; null otherwise.
+		PlayWorld* m_Play = nullptr;
 		double m_TracePhase = 0.0;
 		UserDataStore* m_UserData = nullptr;
 		const PhysicsQueries* m_Physics = nullptr;

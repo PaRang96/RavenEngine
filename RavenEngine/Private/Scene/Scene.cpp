@@ -1,4 +1,5 @@
 #include "Raven/Scene/Scene.hpp"
+#include "Raven/Scene/SceneFile.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/DecalComponent.hpp"

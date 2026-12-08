@@ -11,10 +11,12 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Raven
@@ -929,7 +931,76 @@ namespace Raven
 					}
 				file.Components.push_back(std::move(component));
 			}
+			WriteKept(scene, file);
 			return file;
+		}
+
+		// The registered schema a stored section of `type` belongs to: its name or one of its old names (FD-16).
+		static const ECS::ComponentSchema* FindStoredSchema(const ECS::Registry& registry, const std::string& type)
+		{
+			const auto* schema = registry.FindSchema(ECS::Detail::HashText(type));
+			if (schema && schema->Name == type)
+				return schema;
+			for (const auto* candidate : registry.GetSchemas())
+				if (std::find(candidate->OldNames.begin(), candidate->OldNames.end(), type) != candidate->OldNames.end())
+					return candidate;
+			return nullptr;
+		}
+
+		// What the scene kept from its file goes back unchanged (FD-11; docs/EditorDesign.md, T7): its asset ID, its
+		// unknown section kinds, and the sections of component types that are not registered, without the rows of
+		// entities destroyed since. A type registered since the load (a game reload added it) keeps its stored section
+		// only while the scene has no values of that type; otherwise the live values win, and that is logged.
+		static void WriteKept(const Scene& scene, SceneFile& file)
+		{
+			const auto* kept = scene.m_Kept.get();
+			if (!kept)
+				return;
+			file.Id = kept->Id;
+			file.Unknown.insert(file.Unknown.end(), kept->Unknown.begin(), kept->Unknown.end());
+			if (kept->Components.empty())
+				return;
+			std::unordered_set<std::uint64_t> live;
+			live.reserve(file.Entities.size());
+			for (const auto& entity : file.Entities)
+				live.insert(entity.Id);
+			for (const auto& component : kept->Components)
+			{
+				if (const auto* schema = FindStoredSchema(scene.m_Registry, component.Type))
+					if (std::any_of(file.Components.begin(), file.Components.end(), [schema](const SceneFile::Component& written)
+					{
+						return written.Type == schema->Name;
+					}))
+					{
+						Log(LogLevel::Warning, "Scene file: " + component.Type + " was registered after the scene loaded; its "
+							"stored values were not loaded, and the live ones replace them");
+						continue;
+					}
+				std::vector<std::size_t> rows;
+				for (std::size_t row = 0; row < component.Entities.size(); ++row)
+					if (live.contains(component.Entities[row]))
+						rows.push_back(row);
+				if (rows.size() == component.Entities.size())
+				{
+					file.Components.push_back(component);
+					continue;
+				}
+				if (rows.empty())
+					continue;
+				SceneFile::Component remaining = component;
+				remaining.Entities.clear();
+				remaining.Values.clear();
+				for (const auto row : rows)
+					remaining.Entities.push_back(component.Entities[row]);
+				for (std::size_t field = 0; field < component.Fields.size(); ++field)
+				{
+					const auto size = component.Fields[field].Size;
+					const auto* base = component.Values.data() + component.FieldOffset(field);
+					for (const auto row : rows)
+						remaining.Values.insert(remaining.Values.end(), base + row * size, base + (row + 1) * size);
+				}
+				file.Components.push_back(std::move(remaining));
+			}
 		}
 
 		static void Instantiate(const SceneFile& file, Scene& scene)
@@ -968,21 +1039,16 @@ namespace Raven
 			std::vector<std::pair<ECS::Entity, ECS::EntityRef>> parents;
 			std::vector<std::byte> value;
 			std::vector<std::pair<std::size_t, std::size_t>> keyed;
+			auto kept = std::make_unique<SceneFile>();
+			kept->Id = file.Id;
+			kept->Unknown = file.Unknown;
 			for (const auto& component : file.Components)
 			{
-				// The registered type of this name, or the one that names it as an old name (FD-16).
-				const auto* schema = registry.FindSchema(ECS::Detail::HashText(component.Type));
-				if (!schema || schema->Name != component.Type)
-				{
-					schema = nullptr;
-					for (const auto* candidate : registry.GetSchemas())
-						if (std::find(candidate->OldNames.begin(), candidate->OldNames.end(), component.Type) !=
-							candidate->OldNames.end())
-							schema = candidate;
-				}
+				const auto* schema = FindStoredSchema(registry, component.Type);
 				if (!schema)
 				{
-					report("component " + component.Type + " is not registered; its data is not loaded");
+					report("component " + component.Type + " is not registered; its data is kept and saved back unchanged");
+					kept->Components.push_back(component);
 					continue;
 				}
 				if (schema->Flags & ECS::ComponentIsTransient)
@@ -1044,6 +1110,8 @@ namespace Raven
 					report(std::string("a parent was rejected (") + error.what() + "); the child stays a root");
 				}
 			}
+			if (kept->Id.IsValid() || !kept->Unknown.empty() || !kept->Components.empty())
+				scene.m_Kept = std::move(kept);
 		}
 	};
 

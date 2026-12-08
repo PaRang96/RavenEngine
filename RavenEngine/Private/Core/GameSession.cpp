@@ -1,8 +1,10 @@
 #include "Core/GameSession.hpp"
+#include "Core/PlayWorld.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
 #include "Raven/Core/UserData.hpp"
 #include "Renderer/SceneLightingBuild.hpp"
 #include "Assets/AssetDependencies.hpp"
+#include "Assets/AssetPath.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Renderer/Vulkan/VulkanTexture.hpp"
 #include "Core/FrameTrace.hpp"
@@ -18,6 +20,7 @@
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Renderer/LightUnits.hpp"
 #include "Raven/Components/TransformComponent.hpp"
+#include "Raven/Core/Files.hpp"
 #include "Raven/Core/FrameTime.hpp"
 #include "Raven/Core/GameInstance.hpp"
 #include "Raven/Core/Log.hpp"
@@ -96,12 +99,7 @@ namespace Raven
 			  {
 				  if (!IsSceneFile(bytes))
 					  throw std::runtime_error("not a scene file; convert it with RavenSceneTool");
-				  const auto file = SceneFile::Decode(bytes);
-				  auto scene = std::make_unique<Scene>(m_Game.GetRegistry(), m_Project.GetAssets());
-				  // Leased first, so a missing or broken asset fails before the costly instantiation.
-				  LeaseAssets(file, *scene, catalog, m_LoadingStartScene);
-				  InstantiateScene(file, *scene);
-				  return scene;
+				  return BuildScene(SceneFile::Decode(bytes), m_Game.GetRegistry(), catalog, m_LoadingStartScene);
 			  }, config.StartScene)),
 		  m_Commands(m_Session->GetActive())
 	{
@@ -132,7 +130,49 @@ namespace Raven
 
 	Scene& GameSession::GetScene() const noexcept
 	{
+		return m_Play ? *m_Play->Active : m_Session->GetActive();
+	}
+
+	ECS::Registry& GameSession::GetRegistry() const noexcept
+	{
+		return m_Play ? m_Play->Registry : m_Game.GetRegistry();
+	}
+
+	Scene& GameSession::GetEditScene() const noexcept
+	{
 		return m_Session->GetActive();
+	}
+
+	PickWorld* GameSession::GetPicking() const noexcept
+	{
+		return m_Play ? &m_Play->Picking : m_Picking;
+	}
+
+	const SceneDescription& GameSession::GetActiveDescription() const noexcept
+	{
+		return m_Play ? m_Play->Description : m_Session->GetActiveDescription();
+	}
+
+	std::unique_ptr<Scene> GameSession::BuildScene(const SceneFile& file, ECS::Registry& registry, const AssetCatalog& catalog,
+		bool skipBroken)
+	{
+		auto scene = std::make_unique<Scene>(registry, m_Project.GetAssets());
+		// Leased first, so a missing or broken asset fails before the costly instantiation.
+		LeaseAssets(file, *scene, catalog, skipBroken);
+		InstantiateScene(file, *scene);
+		return scene;
+	}
+
+	void GameSession::SetPlayWorld(PlayWorld* world)
+	{
+		m_Play = world;
+		m_Playing = world != nullptr;
+		// A scene request or a game pause belongs to the world that made it.
+		m_SceneRequest.reset();
+		m_Transition = SceneTransition::Idle;
+		m_SimulationPaused = false;
+		OnWorldReplaced();
+		StartSimulation();
 	}
 
 	const AssetCatalog& GameSession::GetCatalog() const noexcept
@@ -194,6 +234,8 @@ namespace Raven
 
 	bool GameSession::Advance(bool restart, bool next)
 	{
+		if (m_Play)
+			return AdvancePlay(restart, next);
 		bool replaced = false;
 		// A developer key wins this frame; a game request then waits for the next one.
 		if (restart || next || !m_SceneRequest)
@@ -208,22 +250,87 @@ namespace Raven
 		}
 		if (!replaced)
 			return false;
-		m_Commands.Reset(m_Session->GetActive());
+		OnWorldReplaced();
+		return true;
+	}
+
+	void GameSession::OnWorldReplaced()
+	{
+		m_Commands.Reset(GetScene());
 		m_Picks.clear();
 		m_PendingPicks.clear();
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
 		m_CameraCut = true;
 		ClearScreenMask();
+	}
+
+	bool GameSession::AdvancePlay(bool restart, bool next)
+	{
+		// The edited world follows its scene and project files while the game plays; the play world never reloads
+		// under the running game (docs/EditorDesign.md, section 3.7).
+		m_Session->Update();
+		using Kind = SceneRequest::Kind;
+		std::optional<SceneRequest> request;
+		if (restart || next)
+			request = SceneRequest{ restart ? Kind::Restart : Kind::Next, {} };
+		else
+			request = std::exchange(m_SceneRequest, std::nullopt);
+		if (!request)
+			return false;
+		const bool fromGame = !restart && !next;
+		const auto& catalog = m_Project.GetCatalog();
+		try
+		{
+			std::unique_ptr<Scene> scene;
+			SceneDescription description;
+			if (request->Type == Kind::Restart)
+			{
+				// A restart plays a fresh copy of the edited world, unsaved changes included.
+				scene = BuildScene(CaptureScene(GetEditScene()), m_Play->Registry, catalog, true);
+				description = m_Session->GetActiveDescription();
+			}
+			else
+			{
+				const auto wanted = request->Type == Kind::Scene ? request->Scene : m_Play->Description.Id;
+				const auto scenes = m_Project.GetScenes();
+				auto found = std::find_if(scenes.begin(), scenes.end(), [&](const SceneDescription& value)
+				{
+					return value.Id == wanted;
+				});
+				if (found == scenes.end())
+					throw std::runtime_error("the project has no scene " + wanted.ToString());
+				if (request->Type == Kind::Next)
+					found = std::next(found) == scenes.end() ? scenes.begin() : std::next(found);
+				description = *found;
+				const auto bytes = Files::ReadBinary(ResolveAssetPath(m_Project.GetContentRoot(), description.SourcePath),
+					std::size_t{ 1 } << 30);
+				if (!IsSceneFile(bytes))
+					throw std::runtime_error("not a scene file; convert it with RavenSceneTool");
+				scene = BuildScene(SceneFile::Decode(bytes), m_Play->Registry, catalog, false);
+			}
+			m_Play->Active = std::move(scene);
+			m_Play->Description = description;
+		}
+		catch (const std::exception& error)
+		{
+			Log(LogLevel::Warning, std::string("Cannot replace the play world; keeping it: ") + error.what());
+			if (fromGame)
+				m_Transition = SceneTransition::Failed;
+			return false;
+		}
+		if (fromGame)
+			m_Transition = SceneTransition::Idle;
+		OnWorldReplaced();
 		return true;
 	}
 
 	void GameSession::QuickSave(std::uint64_t tick)
 	{
-		const auto& scene = m_Session->GetActive();
+		const auto& scene = GetScene();
 		const auto file = CaptureScene(scene);
 		Snapshot snapshot;
-		snapshot.Scene = m_Session->GetActiveDescription().Id;
+		snapshot.Scene = GetActiveDescription().Id;
 		snapshot.Bytes = file.Encode();
 		snapshot.Random = m_Random.GetState();
 		snapshot.Ids = scene.GetIdState();
@@ -241,27 +348,32 @@ namespace Raven
 			Log(LogLevel::Info, "No quick-save to load; Ctrl+F5 saves one");
 			return std::nullopt;
 		}
-		if (m_QuickSave->Scene != m_Session->GetActiveDescription().Id)
+		if (m_QuickSave->Scene != GetActiveDescription().Id)
 		{
 			Log(LogLevel::Warning, "The quick-save belongs to another scene; open it first");
 			return std::nullopt;
 		}
 		try
 		{
-			m_Session->RestoreSnapshot(m_QuickSave->Bytes);
+			// While the editor plays, the snapshot replaces the play world only.
+			if (m_Play)
+				m_Play->Active = BuildScene(SceneFile::Decode(m_QuickSave->Bytes), m_Play->Registry, m_Project.GetCatalog(),
+					false);
+			else
+				m_Session->RestoreSnapshot(m_QuickSave->Bytes);
 		}
 		catch (const std::exception& error)
 		{
 			Log(LogLevel::Error, std::string("Quick-load failed; the world stays as it was: ") + error.what());
 			return std::nullopt;
 		}
-		m_Commands.Reset(m_Session->GetActive());
+		m_Commands.Reset(GetScene());
 		m_Picks.clear();
 		m_PendingPicks.clear();
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
 		m_Random.SetState(m_QuickSave->Random);
-		m_Session->GetActive().SeedIds(m_QuickSave->Ids);
+		GetScene().SeedIds(m_QuickSave->Ids);
 		Log(LogLevel::Info, std::format("Quick-loaded tick {} ({} entities)", m_QuickSave->Tick, m_QuickSave->Entities));
 		return m_QuickSave->Tick;
 	}
@@ -434,7 +546,7 @@ namespace Raven
 	void GameSession::EndFixedStep() noexcept
 	{
 		m_InFixedStep = false;
-		m_Session->GetActive().UseSimulationIds(false);
+		GetScene().UseSimulationIds(false);
 	}
 
 	SystemContext GameSession::MakeContext(SystemPhase phase, const InputState& input, InputActions& actions,
@@ -496,7 +608,7 @@ namespace Raven
 			bool IsRightToLeft() const noexcept override { return false; }
 			bool Reported = false;
 		} fixedUi;
-		auto& scene = m_Session->GetActive();
+		auto& scene = GetScene();
 		const bool fixed = phase == SystemPhase::FixedUpdate;
 		m_InFixedStep = fixed;
 		scene.UseSimulationIds(fixed);
@@ -524,7 +636,7 @@ namespace Raven
 		// a texture loading in the background draws white until it arrives (FD-22).
 		m_Ui->SetTextureResolver([this](const AssetId& id) -> std::optional<std::uint32_t>
 		{
-			auto& scene = m_Session->GetActive();
+			auto& scene = GetScene();
 			const auto* lease = scene.FindAsset(id);
 			if (!lease || lease->GetKind() != AssetKind::Texture)
 				lease = scene.TryUseAsset(m_Project.GetCatalog(), id, AssetKind::Texture);
@@ -548,7 +660,7 @@ namespace Raven
 	{
 		m_Random.SetState(m_SimulationSeed);
 		// A different stream for IDs, so drawing random numbers never shifts which IDs spawns get.
-		m_Session->GetActive().SeedIds(m_SimulationSeed ^ IdStreamSalt);
+		GetScene().SeedIds(m_SimulationSeed ^ IdStreamSalt);
 	}
 
 	void GameSession::ApplyCommands()
@@ -559,7 +671,7 @@ namespace Raven
 	void GameSession::DropCommands() noexcept
 	{
 		const auto pending = m_Commands.GetPendingCount();
-		m_Commands.Reset(m_Session->GetActive());
+		m_Commands.Reset(GetScene());
 		if (pending != 0)
 			try
 			{
@@ -577,7 +689,7 @@ namespace Raven
 		// game's content root; a reference it does not hold is a data error, logged once (FD-06).
 		if (!sound.IsValid())
 			return {};
-		auto& scene = m_Session->GetActive();
+		auto& scene = GetScene();
 		const auto* lease = scene.FindAsset(sound.Id);
 		if (!lease)
 			lease = scene.TryUseAsset(m_Project.GetCatalog(), sound.Id, AssetKind::Audio);
@@ -589,7 +701,7 @@ namespace Raven
 	{
 		if (!sound.IsValid())
 			return {};
-		auto& scene = m_Session->GetActive();
+		auto& scene = GetScene();
 		const auto& catalog = m_Project.GetCatalog();
 		const auto* lease = scene.FindAsset(sound.Id);
 		if (!lease)
@@ -628,9 +740,9 @@ namespace Raven
 
 	std::optional<PickHit> GameSession::Pick(const Ray& ray, float maxDistance)
 	{
-		if (!m_Picking)
+		if (!GetPicking())
 			return std::nullopt;
-		auto& scene = m_Session->GetActive();
+		auto& scene = GetScene();
 		// Normally a no-op: the frame's world pass already ran. Tools and tests may pick between frames.
 		scene.UpdateWorldTransforms();
 		// Only meshes the scene already leases can be hit; picking never loads an asset.
@@ -645,7 +757,7 @@ namespace Raven
 			const auto& data = mesh->GetData();
 			return { data, data->PickVertices, data->PickIndices };
 		};
-		return m_Picking->Pick(scene, m_Game.GetRegistry(), meshes, ray, maxDistance);
+		return GetPicking()->Pick(scene, GetRegistry(), meshes, ray, maxDistance);
 	}
 
 	void GameSession::ReportCamera(const std::string& message)
@@ -733,7 +845,7 @@ namespace Raven
 	{
 		SceneLook look = LookFromCamera(lens);
 		if (lens.GradingTable.IsValid())
-			if (const auto* table = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id,
+			if (const auto* table = GetScene().TryUseAsset(m_Project.GetCatalog(), lens.GradingTable.Id,
 				AssetKind::Texture); table && table->IsReady())
 				look.GradingTable = table->GetTexture().GetBindlessIndex();
 		return look;
@@ -784,7 +896,7 @@ namespace Raven
 				Decal decal;
 				if (value.Texture.IsValid())
 				{
-					const auto* picture = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), value.Texture.Id,
+					const auto* picture = GetScene().TryUseAsset(m_Project.GetCatalog(), value.Texture.Id,
 						AssetKind::Texture);
 					if (!picture || !picture->IsReady())
 						return;
@@ -867,7 +979,7 @@ namespace Raven
 		if (skyId.IsValid())
 		{
 			lighting.UsesSkyImage = true;
-			if (const auto* lease = m_Session->GetActive().TryUseAsset(m_Project.GetCatalog(), skyId, AssetKind::Sky);
+			if (const auto* lease = GetScene().TryUseAsset(m_Project.GetCatalog(), skyId, AssetKind::Sky);
 				lease && lease->IsReady())
 				lighting.Sky = lease->GetSky();
 		}
@@ -927,7 +1039,7 @@ namespace Raven
 	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
 		std::span<const DebugLineVertex> debugLines)
 	{
-		auto& scene = m_Session->GetActive();
+		auto& scene = GetScene();
 		const auto access = scene.GetAccess();
 		const auto camera = SelectCamera(access);
 		UpdateListener(access, camera);
@@ -1004,7 +1116,7 @@ namespace Raven
 			if (const auto picked = Pick(*ray, *distance))
 			{
 				m_PendingPicks.push_back(*picked);
-				const auto stats = m_Picking->GetStats();
+				const auto stats = GetPicking()->GetStats();
 				Log(LogLevel::Info, std::format("Picked {} (pick sync {:.3f} ms, query {:.3f} ms, {} bodies)",
 					scene.GetAuthoredId(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,
 					static_cast<double>(stats.QueryNanoseconds) / 1e6, stats.Bodies));

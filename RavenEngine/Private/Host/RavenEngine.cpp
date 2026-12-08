@@ -216,7 +216,8 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] [--<game option>...]";
+		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--edit] [--edit-check [frames]] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -273,12 +274,28 @@ int main(int argc, char* argv[])
 				if (config.DeterminismTicks == 0)
 					throw std::invalid_argument("--determinism-check expects at least one tick");
 			}
+			// The editor (docs/EditorDesign.md): development runs only, so in a player build these are the game's options
+			// and nothing opens it (T2). `--edit-check [frames]` plays, stops and checks the edited world is unchanged.
+			else if (option == "--edit" && !playerBuild)
+				config.Editor = true;
+			else if (option == "--edit-check" && !playerBuild)
+			{
+				config.Editor = true;
+				config.EditCheckFrames = 300;
+				if (index + 1 < argc && std::string_view(argv[index + 1]).find_first_not_of("0123456789") == std::string_view::npos)
+					config.EditCheckFrames = static_cast<std::uint32_t>(ParseUnsigned(argv[++index], "--edit-check",
+						std::numeric_limits<std::uint32_t>::max()));
+				if (config.EditCheckFrames == 0)
+					throw std::invalid_argument("--edit-check expects at least one frame");
+			}
 			// Anything else is the game's: `--orbit` becomes the option "orbit".
 			else if (option.starts_with("--") && option.size() > 2)
 				config.GameOptions.emplace_back(option.substr(2));
 			else
 				throw std::invalid_argument(std::string(Usage));
 		}
+		if (config.Editor && config.DeterminismTicks != 0)
+			throw std::invalid_argument("--determinism-check runs the game without the editor; leave out --edit");
 
 		// Development reads the game's source content and rebuilds its module on save; --no-watch
 		// and players run the staged content and the built module as they are.

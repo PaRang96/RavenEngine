@@ -138,6 +138,17 @@ namespace
 		Watcher value;
 		RAVEN_CHECK(other.Read(loaded.Resolve(scene.GetRef(authored.Guard)), value));
 		RAVEN_CHECK(value.Count == 0 && value.State == RavenTests::Mood::Alert && value.Range == 2.5f);
+		// The scene keeps what it could not load, and a capture writes it back (FD-11; docs/EditorDesign.md, T7), without
+		// the rows of entities destroyed since.
+		const auto recaptured = Raven::CaptureScene(loaded);
+		const auto marker = std::find_if(recaptured.Components.begin(), recaptured.Components.end(),
+			[](const SceneFile::Component& component) { return component.Type == "Elsewhere::Marker"; });
+		RAVEN_CHECK(marker != recaptured.Components.end() && marker->Values == unknown.Values);
+		RAVEN_CHECK(recaptured.Unknown.size() == 1 && recaptured.Unknown[0].Kind == 42);
+		loaded.DestroyEntity(loaded.Resolve(scene.GetRef(authored.Guard)));
+		const auto withoutGuard = Raven::CaptureScene(loaded);
+		RAVEN_CHECK(std::none_of(withoutGuard.Components.begin(), withoutGuard.Components.end(),
+			[](const SceneFile::Component& component) { return component.Type == "Elsewhere::Marker"; }));
 
 		// A stored ID already used in the scene is rejected.
 		RAVEN_CHECK_THROWS(Raven::InstantiateScene(decoded, loaded));

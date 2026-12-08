@@ -7,6 +7,7 @@
 
 #include <map>
 #include <limits>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,7 @@ namespace Raven
 {
 	namespace ECS { struct TransformComponent; }
 	class JobSystem;
+	struct SceneFile;
 
 	// Host-owned entities, their hierarchy and persistent IDs, and asset leases for one scene.
 	// Registry and store outlive the scene; game modules borrow only values and handles.
@@ -182,5 +184,9 @@ namespace Raven
 		std::vector<WorldSlot> m_World;
 		bool m_WorldFull = true;
 		std::uint32_t m_WorldTick = 0;
+		// What the scene file held that this build cannot load, written back by every capture (FD-11;
+		// docs/EditorDesign.md, T7): the file's own asset ID, sections of component types that are not
+		// registered, and section kinds the reader does not know. Null when there is none.
+		std::unique_ptr<SceneFile> m_Kept;
 	};
 }

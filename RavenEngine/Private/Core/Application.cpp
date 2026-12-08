@@ -10,6 +10,7 @@
 #include "Core/Paths.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
+#include "Editor/EditorSession.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
 #include "Input/InputBindingsFile.hpp"
 #include "Input/InputRouter.hpp"
@@ -164,6 +165,11 @@ namespace Raven
 		// Picking on Jolt against the static meshes as drawn (FD-34), synced only when a pick runs.
 		PickWorld picking;
 		session.SetPicking(&picking);
+		// The editor (docs/EditorDesign.md): the scene session's world is edited, and Play runs a copy in a play world.
+		// Declared after the physics world and the session, so the play world dies before both.
+		std::optional<EditorSession> editor;
+		if (config.Editor)
+			editor.emplace(session, instance, physics, config.EditCheckFrames);
 		std::vector<DebugLineVertex> debugLines;
 		// Per-user data (docs/GameServicesDesign.md, FD-33), kept by the host across module reloads.
 		std::optional<UserDataService> userData;
@@ -212,6 +218,9 @@ namespace Raven
 				router.SetGame(game->GetInputContexts(), game->GetInputActions());
 				// Record types may have changed with the module (FD-47).
 				gameplay.DropRecords();
+				// The module migrated the edit registry; the play world follows it.
+				if (editor)
+					editor->OnModuleActivated();
 			}
 			if (!bindingsLoaded && userData && (!game || routedGeneration != 0))
 			{
@@ -240,7 +249,7 @@ namespace Raven
 		GpuTimingPanel gpuTiming;
 
 		DeterminismCheck determinism(config.DeterminismTicks);
-		while (!window->ShouldClose() && !determinism.IsFinished())
+		while (!window->ShouldClose() && !determinism.IsFinished() && !(editor && editor->IsCheckFinished()))
 		{
 			const auto frameStart = TraceClock::now();
 			// The frame trace and the GPU timing panel time every frame.
@@ -318,7 +327,8 @@ namespace Raven
 					router.WasDeveloperPressed(DeveloperInput::CycleRenderView),
 					router.WasDeveloperPressed(DeveloperInput::CycleQuality),
 					router.WasDeveloperPressed(DeveloperInput::TogglePlay),
-					router.WasDeveloperPressed(DeveloperInput::RestartPlay) };
+					router.WasDeveloperPressed(DeveloperInput::RestartPlay),
+					router.WasDeveloperPressed(DeveloperInput::StopPlay) };
 				if (router.WasDeveloperPressed(DeveloperInput::ToggleGpuTiming))
 					gpuTiming.Toggle();
 				if (router.WasDeveloperPressed(DeveloperInput::ToggleColliders))
@@ -326,15 +336,26 @@ namespace Raven
 					physics.SetColliderView(!physics.IsColliderViewEnabled());
 					Log(LogLevel::Info, physics.IsColliderViewEnabled() ? "Collider view on" : "Collider view off");
 				}
-				// F9 while paused runs one fixed step: game systems, then physics (FD-32).
-				const bool stepOnce = router.WasDeveloperPressed(DeveloperInput::StepFixed);
+				// F9 while paused runs one fixed step: game systems, then physics (FD-32). The edited world never runs one.
+				const bool stepOnce = router.WasDeveloperPressed(DeveloperInput::StepFixed) && !(editor && !editor->IsPlaying());
 				// The developer quick-save (FD-33) works between frames, on the latest tick.
 				const bool quickSave = router.WasDeveloperPressed(DeveloperInput::QuickSave);
-				const bool quickLoad = router.WasDeveloperPressed(DeveloperInput::QuickLoad);
+				// A snapshot of play never replaces the edited world: with the editor it loads only while playing.
+				bool quickLoad = router.WasDeveloperPressed(DeveloperInput::QuickLoad);
+				if (quickLoad && editor && !editor->IsPlaying())
+				{
+					quickLoad = false;
+					Log(LogLevel::Info, "Quick-load works while playing; F8 plays");
+				}
 				std::optional<std::uint64_t> restoredTick;
+				// The editor switched between the edited and the play world: each keeps its own render and pick world.
+				bool switched = false;
 				boundary.Run(StageBoundary::Prepare, [&]
 				{
-					replaced = session.Prepare(requests, frameTime);
+					auto sessionRequests = requests;
+					if (editor)
+						switched = editor->Prepare(sessionRequests);
+					replaced = session.Prepare(sessionRequests, frameTime);
 					if (!replaced && quickSave)
 						session.QuickSave(gameplay.GetTick());
 					if (!replaced && quickLoad)
@@ -347,7 +368,7 @@ namespace Raven
 				{
 					metrics->GameGeneration = game ? game->GetGeneration() : 0;
 					metrics->DeltaSeconds = frameTime.DeltaSeconds;
-					metrics->SceneReplaced = replaced;
+					metrics->SceneReplaced = replaced || switched;
 				}
 				FrameSection gameplayTime(metrics ? &metrics->Gameplay : nullptr);
 				// Game phases run only while the session plays (docs/DataModelDesign.md, FD-12).
@@ -370,24 +391,25 @@ namespace Raven
 					session.ApplyCommands();
 					{
 						FrameSection physicsTime(metrics ? &metrics->Physics : nullptr);
-						physics.Step(session.GetScene(), instance.GetRegistry(), gameplay.GetStepSeconds());
+						physics.Step(session.GetScene(), session.GetRegistry(), gameplay.GetStepSeconds());
 					}
 					gameplay.ConsumeStep();
 					if (determinism.IsActive())
-						determinism.AfterStep(session.GetScene(), instance.GetRegistry());
+						determinism.AfterStep(session.GetScene(), session.GetRegistry());
 				};
 				const bool played = boundary.Run(StageBoundary::Gameplay, [&]
 				{
 					if (replaced)
 					{
 						physics.Clear();
-						picking.Clear();
+						if (auto* active = session.GetPicking())
+							active->Clear();
 					}
-					if (replaced || !wasDrawable || !session.IsPlaying() || previewing)
+					if (replaced || switched || !wasDrawable || !session.IsPlaying() || previewing)
 					{
 						gameplay.Reset();
 						interpolator.Snap();
-						if (replaced)
+						if (replaced || switched)
 						{
 							determinism.OnRestart();
 							clock.ResetDelta();
@@ -472,6 +494,7 @@ namespace Raven
 				// transforms go through the world pass, the render world and the sprites, and the
 				// latest tick is restored after drawing.
 				bool blended = false;
+				auto& activeRender = editor ? editor->GetRenderWorld(renderWorld) : renderWorld;
 				{
 					auto& scene = session.GetScene();
 					FrameSection gather(metrics ? &metrics->SceneGather : nullptr);
@@ -483,7 +506,7 @@ namespace Raven
 						// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
 						scene.UpdateWorldTransforms(&workers);
 					});
-					boundary.Run(StageBoundary::Extract, [&] { session.Extract(renderWorld, &workers); });
+					boundary.Run(StageBoundary::Extract, [&] { session.Extract(activeRender, &workers); });
 				}
 				boundary.Run(StageBoundary::Render, [&]
 				{
@@ -491,7 +514,7 @@ namespace Raven
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
-					session.Render(renderer, renderWorld, input, debugLines);
+					session.Render(renderer, activeRender, input, debugLines);
 				});
 				// Runs whether or not Render succeeded, so blended transforms never stay authoritative.
 				if (blended)
@@ -544,5 +567,7 @@ namespace Raven
 		}
 		if (determinism.IsActive())
 			determinism.Report();
+		if (editor)
+			editor->Report();
 	}
 }

@@ -99,7 +99,8 @@ namespace Raven
 	// decoding the rest; null when the file has none or the bytes are not a scene file.
 	RAVEN_API AssetId ReadSceneFileId(std::span<const std::byte> bytes) noexcept;
 
-	// Copies the scene's live entities and every registered, non-transient component of them.
+	// Copies the scene's live entities and every registered, non-transient component of them, with what the scene
+	// kept from its file (InstantiateScene): its ID, unknown sections, and unregistered components of live entities.
 	RAVEN_API SceneFile CaptureScene(const Scene& scene);
 
 	// Single records outside a scene, for user data (docs/GameServicesDesign.md, FD-33).
@@ -117,7 +118,9 @@ namespace Raven
 	// Creates the file's entities with their stored IDs and adds their components, matching each
 	// field by name and type against the registered layout. A component type, field or reference
 	// the running code does not know is a data error: it is logged once and its value takes the
-	// default (FD-06). Parents are applied last, through Scene::SetParent. Throws
-	// std::invalid_argument when an entity ID is null or already used in the scene.
+	// default (FD-06), but the scene keeps the file's sections of unregistered component types, its
+	// unknown section kinds and its ID, and CaptureScene writes them back unchanged (FD-11). Parents
+	// are applied last, through Scene::SetParent. Throws std::invalid_argument when an entity ID is
+	// null or already used in the scene.
 	RAVEN_API void InstantiateScene(const SceneFile& file, Scene& scene);
 }
