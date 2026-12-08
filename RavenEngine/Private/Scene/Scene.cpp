@@ -285,6 +285,24 @@ namespace Raven
 		return found == m_Labels.end() ? std::string{} : found->second;
 	}
 
+	void Scene::SetAuthoredId(ECS::Entity entity, const std::string& name)
+	{
+		RequireOwned(entity);
+		const auto index = ECS::Detail::EntityAccess::Index(entity);
+		if (const auto used = m_Names.find(name); !name.empty() && used != m_Names.end() && used->second != entity)
+			throw std::invalid_argument("Duplicate scene entity name: " + name);
+		if (const auto label = m_Labels.find(index); label != m_Labels.end())
+		{
+			if (const auto old = m_Names.find(label->second); old != m_Names.end() && old->second == entity)
+				m_Names.erase(old);
+			m_Labels.erase(label);
+		}
+		if (name.empty())
+			return;
+		m_Names[name] = entity;
+		m_Labels[index] = name;
+	}
+
 	ECS::Entity Scene::Resolve(ECS::EntityRef id) const noexcept
 	{
 		const auto found = m_Ids.find(id.Id);

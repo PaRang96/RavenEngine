@@ -5,6 +5,7 @@
 #include "Raven/Core/GameInstance.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Core/PathText.hpp"
+#include "Raven/Scene/Scene.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 
 #include <algorithm>
@@ -55,6 +56,7 @@ namespace Raven
 		m_Check.Frames = checkFrames;
 		// Editing: game phases stop, and the session draws the edited world.
 		m_Session.SetPlayWorld(nullptr);
+		SyncHistory();
 		Log(LogLevel::Info, "Editing '" + SceneName(m_Session) + "'; F8 plays a copy of it, Ctrl+F8 stops");
 	}
 
@@ -75,6 +77,7 @@ namespace Raven
 
 	bool EditorSession::Prepare(DeveloperRequests& requests)
 	{
+		SyncHistory();
 		if (m_PlayStarted)
 			Log(LogLevel::Info, std::format("First played frame {:.1f} ms after Play", MillisecondsSince(*std::exchange(m_PlayStarted,
 				std::nullopt))));
@@ -119,6 +122,25 @@ namespace Raven
 		}
 	}
 
+	void EditorSession::SyncHistory()
+	{
+		auto& scene = m_Session.GetEditScene();
+		if (m_History.GetScene() == &scene && m_HistorySceneId == scene.GetSceneId())
+			return;
+		// Holding the reload while there are unsaved edits is the saving step's (docs/EditorDesign.md, section 3.7).
+		if (m_History.GetScene() && m_History.IsDirty())
+			Log(LogLevel::Warning, "The edited scene was reloaded from its file; the unsaved edits and their undo history "
+				"are gone");
+		m_History.Reset(scene, m_Edit.GetRegistry());
+		m_HistorySceneId = scene.GetSceneId();
+	}
+
+	EditHistory& EditorSession::GetHistory()
+	{
+		SyncHistory();
+		return m_History;
+	}
+
 	RenderWorld& EditorSession::GetRenderWorld(RenderWorld& edit) noexcept
 	{
 		return m_Play ? m_Play->Render : edit;
@@ -127,6 +149,10 @@ namespace Raven
 	void EditorSession::Play()
 	{
 		const auto start = std::chrono::steady_clock::now();
+		// A drag held when Play is pressed ends as a step of its own; values typed in an earlier play are dropped.
+		SyncHistory();
+		m_History.Commit();
+		m_History.DiscardPlayEdits();
 		auto world = std::make_unique<PlayWorld>();
 		// The play registry starts with every schema the edit registry has: engine, game and user-data types.
 		for (const auto* schema : m_Edit.GetRegistry().GetSchemas())

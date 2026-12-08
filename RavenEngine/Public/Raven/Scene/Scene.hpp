@@ -38,6 +38,8 @@ namespace Raven
 		RAVEN_API ECS::Entity FindEntity(const std::string& name) const;
 		// The label given at creation, or empty.
 		RAVEN_API std::string GetAuthoredId(ECS::Entity entity) const;
+		// Changes the label; empty removes it. Throws std::invalid_argument when another entity has it.
+		RAVEN_API void SetAuthoredId(ECS::Entity entity, const std::string& name);
 		// The live owned entity with this ID, or null.
 		RAVEN_API ECS::Entity Resolve(ECS::EntityRef id) const noexcept;
 		// The persistent ID of an owned entity; null for entities this scene does not own.

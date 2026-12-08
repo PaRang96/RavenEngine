@@ -7,6 +7,7 @@
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "ECS/FieldMatching.hpp"
+#include "Scene/SceneCapture.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -935,6 +936,70 @@ namespace Raven
 			return file;
 		}
 
+		static SceneFile CaptureEntities(const Scene& scene, std::span<const ECS::Entity> roots)
+		{
+			auto& registry = scene.m_Registry;
+			// Each root with its descendants, once, even when one root lies under another.
+			std::vector<std::uint32_t> nodes;
+			std::unordered_set<std::uint32_t> seen;
+			for (const auto root : roots)
+			{
+				scene.RequireOwned(root);
+				const auto first = nodes.size();
+				const auto index = ECS::Detail::EntityAccess::Index(root);
+				if (seen.insert(index).second)
+					nodes.push_back(index);
+				for (auto position = first; position < nodes.size(); ++position)
+					for (auto child = scene.m_Nodes[nodes[position]].FirstChild; child != Scene::NoNode;
+						child = scene.m_Nodes[child].NextSibling)
+						if (seen.insert(child).second && registry.IsAlive(scene.m_Nodes[child].Entity))
+							nodes.push_back(child);
+			}
+			std::vector<std::pair<std::uint64_t, ECS::Entity>> entities;
+			entities.reserve(nodes.size());
+			for (const auto index : nodes)
+				entities.emplace_back(scene.m_Nodes[index].Id, scene.m_Nodes[index].Entity);
+			std::sort(entities.begin(), entities.end(), [](const auto& left, const auto& right) { return left.first < right.first; });
+			SceneFile file;
+			file.Entities.reserve(entities.size());
+			for (const auto& [id, entity] : entities)
+			{
+				const auto label = scene.m_Labels.find(ECS::Detail::EntityAccess::Index(entity));
+				file.Entities.push_back({ id, label == scene.m_Labels.end() ? std::string{} : label->second });
+			}
+			std::vector<std::pair<std::uint64_t, const std::byte*>> rows;
+			for (const auto* schema : registry.GetSchemas())
+			{
+				if (schema->Flags & ECS::ComponentIsTransient)
+					continue;
+				const ECS::ComponentInfo info{ schema->Id, schema->Name, schema->Size, schema->Alignment, schema->LayoutHash };
+				rows.clear();
+				for (const auto& [id, entity] : entities)
+					if (const auto* value = registry.TryGetComponent(entity, info))
+						rows.emplace_back(id, static_cast<const std::byte*>(value));
+				if (rows.empty())
+					continue;
+				SceneFile::Component component;
+				component.Type = schema->Name;
+				component.LayoutHash = schema->LayoutHash;
+				for (const auto& field : schema->Fields)
+					component.Fields.push_back({ field.Name, field.Kind, field.Flags, field.Extent, field.Tag, field.Size });
+				for (const auto& [id, value] : rows)
+					component.Entities.push_back(id);
+				component.Values.reserve(rows.size() * schema->Size);
+				for (const auto& field : schema->Fields)
+					for (const auto& [id, value] : rows)
+					{
+						if (field.Kind == ECS::FieldKind::Entity)
+							component.Values.insert(component.Values.end(), field.Size, std::byte{ 0 });
+						else
+							component.Values.insert(component.Values.end(), value + field.Offset, value + field.Offset + field.Size);
+					}
+				file.Components.push_back(std::move(component));
+			}
+			return file;
+		}
+
 		// The registered schema a stored section of `type` belongs to: its name or one of its old names (FD-16).
 		static const ECS::ComponentSchema* FindStoredSchema(const ECS::Registry& registry, const std::string& type)
 		{
@@ -1110,14 +1175,32 @@ namespace Raven
 					report(std::string("a parent was rejected (") + error.what() + "); the child stays a root");
 				}
 			}
-			if (kept->Id.IsValid() || !kept->Unknown.empty() || !kept->Components.empty())
+			if (!kept->Id.IsValid() && kept->Unknown.empty() && kept->Components.empty())
+				return;
+			// A file instantiated into a scene that already holds one (the editor recreating a destroyed subtree) adds
+			// to what the scene keeps; the scene's own ID stays.
+			if (!scene.m_Kept)
 				scene.m_Kept = std::move(kept);
+			else
+			{
+				if (!scene.m_Kept->Id.IsValid())
+					scene.m_Kept->Id = kept->Id;
+				for (auto& section : kept->Unknown)
+					scene.m_Kept->Unknown.push_back(std::move(section));
+				for (auto& component : kept->Components)
+					scene.m_Kept->Components.push_back(std::move(component));
+			}
 		}
 	};
 
 	SceneFile CaptureScene(const Scene& scene)
 	{
 		return SceneSerializer::Capture(scene);
+	}
+
+	SceneFile CaptureEntities(const Scene& scene, std::span<const ECS::Entity> roots)
+	{
+		return SceneSerializer::CaptureEntities(scene, roots);
 	}
 
 	bool MatchesSchema(std::string_view type, const ECS::ComponentSchema& schema) noexcept

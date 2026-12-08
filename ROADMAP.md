@@ -281,7 +281,7 @@ The first milestone after v1: the modern standard look (planning decision 17's p
 The first editor milestone (the owner's order after M8: editor, global illumination, skeletal animation). It builds what the editor stands on and what the outside agency's visual design cannot change. M10, the editor's panels and look, follows from the agency's delivery; then global illumination and skeletal animation. If the agency has not delivered by M9's joint review, the next milestone is chosen there (ED-B, 2026-12-08). Design, owner decisions ED-A to ED-C and the step order: [EditorDesign.md](docs/EditorDesign.md). The editor's settled behaviour is in `out/suggestions/EditorDesign-decisions.md` and `EditorDesign-specification.md`.
 
 - [x] F0: the design note and the UI plan's sections 3, 5, 6 and 7; owner decisions ED-A to ED-C (2026-12-08).
-- [ ] F1–F2: edit and play worlds with Play and Stop; one recorded path for every change (undo, redo, the unsaved mark).
+- [x] F1–F2: edit and play worlds with Play and Stop; one recorded path for every change (undo, redo, the unsaved mark).
 - [ ] F3–F4: typed text and IME, clipboard, caret; the general widgets, display hints and string tables in one UI contract change.
 - [ ] F5–F7: commands and rebindable keys with user and game settings; the viewport (view rectangle, editor camera, selection, hide and lock); the move, rotate and scale handles.
 - [ ] F8–F9: saving without self-reload, recovery copies; the exit check.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/PlayWorld.hpp"
+#include "Editor/EditHistory.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -45,6 +46,10 @@ namespace Raven
 		// migration the module applied there (docs/HotReloadDesign.md, H6). If it cannot, play stops at the next Prepare.
 		void OnModuleActivated();
 
+		// The history of the edited world (docs/EditorDesign.md, section 3.2), following the scene session's scene: when
+		// the scene is replaced (its file changed outside the editor), the history starts again on the new one.
+		EditHistory& GetHistory();
+
 		bool IsCheckFinished() const noexcept { return m_Check.Frames != 0 && m_Check.Done; }
 		// After the loop: throws unless the check found the edited world unchanged.
 		void Report() const;
@@ -52,11 +57,14 @@ namespace Raven
 	private:
 		void Play();
 		void Stop();
+		void SyncHistory();
 
 		GameSession& m_Session;
 		GameInstance& m_Edit;
 		PhysicsWorld& m_Physics;
 		std::unique_ptr<PlayWorld> m_Play;
+		EditHistory m_History;
+		std::uint32_t m_HistorySceneId = 0;
 		bool m_StopRequested = false;
 		// Play to the first played frame: the frame after Play reports it (budget 3, docs/EditorDesign.md section 8).
 		std::optional<std::chrono::steady_clock::time_point> m_PlayStarted;

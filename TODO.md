@@ -268,7 +268,7 @@ Design note and owner decisions: [EditorDesign.md](docs/EditorDesign.md) (decide
 
 - [x] F0: design note and `UIDesign.md` sections 3, 5, 6 and 7 decided 2026-12-08 (T1–T14 for the joint review); the "Before the next milestone" code-quality row done the same day ([record](docs/EditorDesign.md#f0--code-quality-row-2026-12-08)).
 - [x] F1: `EditorSession`, edit and play worlds, migration on every live registry, unknown scene sections kept. *Done 2026-12-08: `--edit`, F8 / Shift+F8 / Ctrl+F8, the `--edit-check` harness; Play and Stop byte-identical in four scenes, 100k Play to first frame 581 ms ([record](docs/EditorDesign.md#f1--edit-and-play-worlds-2026-12-08)).*
-- [ ] F2: `EditHistory` and `EditHistoryTests`.
+- [x] F2: `EditHistory` and `EditHistoryTests`. *Done 2026-12-08: every command kind as scene-file records, grouped steps and drags, cancel, the unsaved mark, the 64 MB limit, the play-edit list; `EditHistoryTests` passes in Debug and Release ([record](docs/EditorDesign.md#f2--one-recorded-path-for-every-change-2026-12-08)).*
 - [ ] F3: typed text and IME (Windows), clipboard, cursor shapes, caret and hit-testing.
 - [ ] F4: the UI contract commit (widgets, layers, clipping, scrolling, display hints, string tables, the "Next contract batch" row).
 - [ ] F5: commands, the editor input context, user and game settings files.
