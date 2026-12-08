@@ -120,6 +120,8 @@ Mac:
 
 ## Linux contributor: work order
 
+A fuller plan, written 2026-12-08 from a WSL investigation on the Windows laptop, is in [LinuxPortDesign.md](LinuxPortDesign.md): what WSL can and cannot settle (no GPU Vulkan there; lavapipe runs the engine in software), steps L0–L8 with a check each, and the open machine and player-target questions.
+
 1. **Check the X11/XCB target environment**
 
    - [ ] Record the distribution, desktop session, GPU, and use of X11 or XWayland. The current backend uses X11/XCB; there is no native Wayland backend.
