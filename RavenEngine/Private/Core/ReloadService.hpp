@@ -39,15 +39,16 @@ namespace Raven
 		bool operator==(const ReloadSnapshot&) const = default;
 	};
 
-	// What the service knows about one consumer: the dependency record (H1, Q4 A+). Its key,
-	// the input hashes plus ImporterVersion, is what a future derived-data cache would store.
+	// What the service knows about one consumer: the dependency record (H1, Q4 A+). Its key is the
+	// input hashes plus ImporterVersion. The hashes are in-memory digests (ContentDigest.hpp), so a
+	// future derived-data cache that stores this key on disk needs a stable hash of its own.
 	struct ReloadRecord
 	{
 		std::string Name;
 		// Bumped by an importer whenever its output changes for the same input (ImporterVersions.hpp).
 		std::uint32_t ImporterVersion = 0;
 		std::vector<std::filesystem::path> Inputs;
-		// FNV-1a of each input's content at the last successful import.
+		// The digest of each input's content at the last successful import (HashContent).
 		std::vector<std::uint64_t> InputHashes;
 		// The inputs whose content differed from the import before; empty for the first import.
 		std::vector<std::filesystem::path> Trigger;
@@ -138,7 +139,8 @@ namespace Raven
 		static std::unique_ptr<ReloadSubscription> Subscribe(std::vector<ReloadInput> inputs,
 			ReloadConsumer& consumer, ReloadOptions options);
 		static std::vector<ReloadRecord> GetRecords();
-		// The hash dependency records key inputs by, for consumers that hash a baseline on a worker.
+		// The digest dependency records key inputs by, for consumers that hash a baseline on a worker.
+		// In memory only: it may change with any engine version.
 		static std::uint64_t HashContent(std::span<const std::byte> bytes) noexcept;
 		// Threads owned by the service right now: zero, or the watcher plus the workers.
 		static std::size_t GetThreadCount();

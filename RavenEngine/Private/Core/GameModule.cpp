@@ -4,6 +4,7 @@
 #include "Platform/PlatformCapabilities.hpp"
 #include "Platform/PlatformProcess.hpp"
 #include "Core/ImporterVersions.hpp"
+#include "Core/ContentDigest.hpp"
 #include "Core/ReloadService.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/ReloadTrace.hpp"
@@ -32,31 +33,6 @@ namespace Raven
 	{
 		using Clock = std::chrono::steady_clock;
 		std::atomic<std::uint64_t> NextCopy{ 0 };
-		constexpr std::uint64_t HashOffset = 14695981039346656037ull;
-		constexpr std::uint64_t HashPrime = 1099511628211ull;
-
-		void AppendHashByte(std::uint64_t& hash, unsigned char byte)
-		{
-			hash ^= byte;
-			hash *= HashPrime;
-		}
-
-		void HashFile(const std::filesystem::path& path, std::uint64_t& hash)
-		{
-			std::ifstream stream(path, std::ios::binary);
-			if (!stream)
-				throw std::runtime_error("Cannot read watched game file");
-			char buffer[4096];
-			while (stream.read(buffer, sizeof(buffer)) || stream.gcount() > 0)
-			{
-				const auto byteCount = stream.gcount();
-				for (std::streamsize index = 0; index < byteCount; ++index)
-					AppendHashByte(hash, static_cast<unsigned char>(buffer[index]));
-			}
-			if (!stream.eof())
-				throw std::runtime_error("Cannot finish reading watched game file");
-		}
-
 		struct FileStamp
 		{
 			std::filesystem::file_time_type Time{};
@@ -70,11 +46,21 @@ namespace Raven
 			FileStamp stamp;
 			stamp.Time = std::filesystem::last_write_time(path);
 			stamp.Size = std::filesystem::file_size(path);
-			stamp.Digest = HashOffset;
-			HashFile(path, stamp.Digest);
+			stamp.Digest = ContentDigest::OfFile(path);
 			if (stamp.Time != std::filesystem::last_write_time(path) || stamp.Size != std::filesystem::file_size(path))
 				throw std::runtime_error("Game DLL changed during observation; retry reload");
 			return stamp;
+		}
+
+		// Whether the file still has the stamp's size and write time: an unchanged file needs no new digest.
+		bool HasStampMetadata(const std::filesystem::path& path, const FileStamp& stamp)
+		{
+			std::error_code error;
+			const auto time = std::filesystem::last_write_time(path, error);
+			if (error)
+				return false;
+			const auto size = std::filesystem::file_size(path, error);
+			return !error && time == stamp.Time && size == stamp.Size;
 		}
 
 		bool IsSourceFile(const std::filesystem::path& path)
@@ -129,16 +115,16 @@ namespace Raven
 					if (entry.is_regular_file() && IsSourceFile(entry.path()))
 						files.push_back(entry.path());
 			std::sort(files.begin(), files.end());
-			std::uint64_t hash = HashOffset;
+			// In memory only, compared within one host run.
+			ContentDigest signature;
 			for (const auto& path : files)
 			{
-				for (unsigned char byte : GenericPathToUtf8(path))
-					AppendHashByte(hash, byte);
-				AppendHashByte(hash, 0);
-				HashFile(path, hash);
-				AppendHashByte(hash, 0);
+				const auto name = GenericPathToUtf8(path);
+				const std::uint64_t content = ContentDigest::OfFile(path);
+				signature.Append(std::as_bytes(std::span(name.data(), name.size() + 1)));
+				signature.Append(std::as_bytes(std::span(&content, 1)));
 			}
-			return hash;
+			return signature.Finish();
 		}
 
 		// One registered system of the loaded generation; Run points into its module.
@@ -510,9 +496,16 @@ namespace Raven
 	{
 		PreparedGame prepared;
 		prepared.Started = ReloadTrace::Now();
-		prepared.File = Stamp(Path);
-		if (expected && prepared.File != *expected)
-			return std::nullopt;
+		// The build worker's offer was stamped when it was published: an unchanged size and write time keep
+		// that digest, so the file is read once here only to check the copy (CQ2-X-06 step 1).
+		if (expected)
+		{
+			if (!HasStampMetadata(Path, *expected))
+				return std::nullopt;
+			prepared.File = *expected;
+		}
+		else
+			prepared.File = Stamp(Path);
 		prepared.Game = std::make_unique<LoadedGame>();
 		prepared.Stamped = ReloadTrace::Now();
 		if (AutoBuild)
@@ -526,7 +519,7 @@ namespace Raven
 			} while (!std::filesystem::create_directory(directory));
 			prepared.Game->Copy = directory / Path.filename();
 			std::filesystem::copy_file(Path, prepared.Game->Copy);
-			if (!(Stamp(Path) == prepared.File) || Stamp(prepared.Game->Copy).Digest != prepared.File.Digest)
+			if (!HasStampMetadata(Path, prepared.File) || ContentDigest::OfFile(prepared.Game->Copy) != prepared.File.Digest)
 				throw std::runtime_error("Game DLL changed during copy; retry reload");
 		}
 		prepared.Copied = ReloadTrace::Now();

@@ -1,4 +1,5 @@
 #include "Core/ReloadService.hpp"
+#include "Core/ContentDigest.hpp"
 
 #include "Raven/Core/PathText.hpp"
 #include "Core/ReloadTrace.hpp"
@@ -30,13 +31,7 @@ namespace Raven
 
 		std::uint64_t Hash(std::span<const std::byte> bytes) noexcept
 		{
-			std::uint64_t hash = 14695981039346656037ull;
-			for (const std::byte byte : bytes)
-			{
-				hash ^= static_cast<std::uint8_t>(byte);
-				hash *= 1099511628211ull;
-			}
-			return hash;
+			return ContentDigest::Of(bytes);
 		}
 
 		std::vector<std::byte> ReadFile(const ReloadInput& input)
@@ -73,32 +68,13 @@ namespace Raven
 			return content;
 		}
 
-		// Inputs shared by several consumers (an include used by many shaders) are read once per pass.
-		using ReadCache = std::map<std::pair<std::filesystem::path, ReloadInput::ReadFile>, std::vector<std::byte>>;
-
-		ReloadSnapshot ReadSnapshot(const std::vector<ReloadInput>& inputs, ReadCache* cache)
+		ReloadSnapshot ReadSnapshot(const std::vector<ReloadInput>& inputs)
 		{
 			ReloadSnapshot snapshot;
 			try
 			{
 				for (const auto& input : inputs)
-				{
-					if (input.Match)
-					{
-						snapshot.Contents.push_back(ReadDirectory(input));
-						continue;
-					}
-					if (!cache)
-					{
-						snapshot.Contents.push_back(ReadFile(input));
-						continue;
-					}
-					const auto key = std::make_pair(input.Path, input.Read);
-					auto found = cache->find(key);
-					if (found == cache->end())
-						found = cache->emplace(key, ReadFile(input)).first;
-					snapshot.Contents.push_back(found->second);
-				}
+					snapshot.Contents.push_back(input.Match ? ReadDirectory(input) : ReadFile(input));
 			}
 			catch (const std::exception& error)
 			{
@@ -113,6 +89,49 @@ namespace Raven
 			for (const auto& content : snapshot.Contents)
 				hashes.push_back(Hash(content));
 			return hashes;
+		}
+
+		// What the watcher keeps of a subscription's inputs between passes: one digest per input, never
+		// the bytes (CQ2-CORE-06). The bytes are read again only for an import.
+		struct Digests
+		{
+			std::vector<std::uint64_t> Inputs;
+			std::string Error;
+			bool operator==(const Digests&) const = default;
+		};
+
+		Digests DigestsOf(const ReloadSnapshot& snapshot)
+		{
+			return { HashContents(snapshot), snapshot.Error };
+		}
+
+		// Inputs shared by several consumers (an include used by many shaders) are read once per pass.
+		using ReadCache = std::map<std::pair<std::filesystem::path, ReloadInput::ReadFile>, std::uint64_t>;
+
+		Digests ReadDigests(const std::vector<ReloadInput>& inputs, ReadCache& cache)
+		{
+			Digests digests;
+			try
+			{
+				for (const auto& input : inputs)
+				{
+					if (input.Match)
+					{
+						digests.Inputs.push_back(Hash(ReadDirectory(input)));
+						continue;
+					}
+					const auto key = std::make_pair(input.Path, input.Read);
+					auto found = cache.find(key);
+					if (found == cache.end())
+						found = cache.emplace(key, Hash(ReadFile(input))).first;
+					digests.Inputs.push_back(found->second);
+				}
+			}
+			catch (const std::exception& error)
+			{
+				return { {}, error.what() };
+			}
+			return digests;
 		}
 
 		// Size and write time of every file an input covers. A pass reads contents only when these
@@ -183,7 +202,7 @@ namespace Raven
 		mutable std::mutex Mutex;
 		std::condition_variable Idle;
 		std::vector<ReloadInput> Inputs;
-		std::optional<ReloadSnapshot> Observed;
+		std::optional<Digests> Observed;
 		// File sizes and write times when Observed was read.
 		InputMeta ObservedMeta;
 		Clock::time_point StableSince{};
@@ -311,6 +330,8 @@ namespace Raven
 
 					bool busy = false;
 					ReadCache cache;
+					// States whose change has settled: their bytes are read for the import after this loop.
+					std::vector<std::shared_ptr<State>> settled;
 					const auto now = Clock::now();
 					const bool audit = now >= nextAudit;
 					if (audit)
@@ -321,11 +342,9 @@ namespace Raven
 						std::vector<ReloadInput> inputs;
 						{
 							const std::scoped_lock lock(state->Mutex);
+							// An import's end wakes the watcher (Run), so it is not polled meanwhile.
 							if (state->Removed || state->Importing || state->Paused)
-							{
-								busy |= state->Importing;
 								continue;
-							}
 							inputs = state->Inputs;
 						}
 						// Unchanged sizes and write times skip the read, except during the audit.
@@ -335,7 +354,7 @@ namespace Raven
 							if (!audit && state->Observed && state->Handled && !state->Rebase && meta == state->ObservedMeta)
 								continue;
 						}
-						auto current = ReadSnapshot(inputs, &cache);
+						auto current = ReadDigests(inputs, cache);
 						const std::scoped_lock lock(state->Mutex);
 						if (state->Removed || state->Importing || state->Paused)
 							continue;
@@ -345,7 +364,7 @@ namespace Raven
 							state->Rebase = false;
 							state->Observed = std::move(current);
 							state->Handled = true;
-							state->Record.InputHashes = HashContents(*state->Observed);
+							state->Record.InputHashes = state->Observed->Inputs;
 							state->Record.Inputs = InputPaths(inputs);
 						}
 						else if (!state->Observed || current != *state->Observed)
@@ -363,12 +382,33 @@ namespace Raven
 						{
 							busy = true;
 							if (now - state->StableSince >= state->Options.Settle)
-							{
-								state->Handled = true;
-								state->Importing = true;
-								ready.push_back({ state, *state->Observed, inputs, state->ChangedAt });
-							}
+								settled.push_back(state);
 						}
+					}
+					for (const auto& state : settled)
+					{
+						std::vector<ReloadInput> inputs;
+						{
+							const std::scoped_lock lock(state->Mutex);
+							inputs = state->Inputs;
+						}
+						auto snapshot = ReadSnapshot(inputs);
+						auto digests = DigestsOf(snapshot);
+						const std::scoped_lock lock(state->Mutex);
+						if (state->Removed || state->Importing || state->Paused || state->Handled || state->Rebase)
+							continue;
+						if (!state->Observed || digests != *state->Observed)
+						{
+							// Saved again between the digest pass and this read: settle again.
+							state->Observed = std::move(digests);
+							state->StableSince = Clock::now();
+							state->Consumer->Changed();
+							busy = true;
+							continue;
+						}
+						state->Handled = true;
+						state->Importing = true;
+						ready.push_back({ state, std::move(snapshot), std::move(inputs), state->ChangedAt });
 					}
 					if (!ready.empty())
 					{
@@ -398,6 +438,8 @@ namespace Raven
 						m_Jobs.pop_front();
 					}
 					Run(job, stop);
+					// The watcher skips importing states instead of polling them; it looks again now.
+					WakeWatcher();
 				}
 			}
 
@@ -432,11 +474,11 @@ namespace Raven
 				}
 				const auto finished = Clock::now();
 				// A save can supersede the snapshot while the import runs.
-				const bool current = ReadSnapshot(job.Inputs, nullptr) == job.Snapshot;
+				const bool current = ReadSnapshot(job.Inputs) == job.Snapshot;
 				// An import that replaced the inputs (a shader's includes) takes their contents now,
 				// right after confirming the import is current, so a later save is never mistaken
 				// for one already imported.
-				std::optional<ReloadSnapshot> rebased;
+				std::optional<Digests> rebased;
 				if (current)
 				{
 					std::vector<ReloadInput> inputs;
@@ -446,7 +488,7 @@ namespace Raven
 							inputs = state.Inputs;
 					}
 					if (!inputs.empty())
-						rebased = ReadSnapshot(inputs, nullptr);
+						rebased = DigestsOf(ReadSnapshot(inputs));
 				}
 
 				const std::scoped_lock lock(state.Mutex);
@@ -493,7 +535,7 @@ namespace Raven
 					{
 						state.Rebase = false;
 						state.Observed = std::move(*rebased);
-						record.InputHashes = HashContents(*state.Observed);
+						record.InputHashes = state.Observed->Inputs;
 						record.Inputs = InputPaths(state.Inputs);
 					}
 					record.LastError.clear();
@@ -527,6 +569,12 @@ namespace Raven
 				}
 				state.Importing = false;
 				state.Idle.notify_all();
+			}
+
+			void WakeWatcher()
+			{
+				const std::scoped_lock lock(m_Mutex);
+				m_Wake.request_stop();
 			}
 
 			mutable std::mutex m_Mutex;
@@ -630,11 +678,12 @@ namespace Raven
 		state->Record.Inputs = InputPaths(inputs);
 		if (options.Baseline)
 		{
-			state->Observed = std::move(options.Baseline);
-			state->Handled = true;
 			// A large file's hash is costly; a consumer may bring it from the worker that decoded it.
-			state->Record.InputHashes = options.BaselineHashes.size() == state->Observed->Contents.size()
-				? std::move(options.BaselineHashes) : HashContents(*state->Observed);
+			auto hashes = options.BaselineHashes.size() == options.Baseline->Contents.size()
+				? std::move(options.BaselineHashes) : HashContents(*options.Baseline);
+			state->Observed = Digests{ hashes, options.Baseline->Error };
+			state->Handled = true;
+			state->Record.InputHashes = std::move(hashes);
 			options.Baseline.reset();
 			options.BaselineHashes.clear();
 		}

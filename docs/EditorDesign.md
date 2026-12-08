@@ -323,4 +323,12 @@ Built from the agency's delivery on these parts: the top bar with the six menus 
 
 ## 11. Implementation record
 
-Nothing yet.
+### F0 — code-quality row (2026-12-08)
+
+The "Before the next milestone" row of `TODO.md`, built before any editor code.
+
+- **CQ2-X-06 step 1 (DLL stamps).** A prepared module now trusts the digest the build worker took when it offered the DLL: `Prepare` compares only time and size against that stamp and hashes the copy once to prove its bytes. An automatic reload reads the DLL twice instead of four times; all of it runs on the build worker, so activation costs 0 ms on the frame. The digest is the new private `Core/ContentDigest.hpp`, a four-lane, word-at-a-time 64-bit digest for in-memory comparisons only; it is never written to a file (rule 4). `SourceSignature` uses it too. Step 2 (`StableHash` and the persisted uses) stays with the next contract batch, which F4's UI contract commit carries.
+- **CQ2-CORE-06 steps 1 and 4 (reload service).** Each subscription keeps one digest per input instead of a resident copy of the bytes, and the per-pass read cache holds digests too, so the 2 s full audit (owner decision D3 A) stays but nothing is kept or copied. Settled states are read and compared after the scan, outside the lock. The watcher is woken when an import ends instead of polling every 40 ms while one runs; the short poll remains only while files are still settling. Step 2 is not adopted (it would reverse D3); step 3 rides with the asset-system row (CQ2-ASSET-01 step 5).
+- **Measured on the laptop (Debug, Sponza, 20 s calm runs).** Private memory 1,507 MB before, 1,404–1,409 MB after (about 100 MB less, matching the derived 60 MB of copies plus the per-state snapshots). Process CPU 1.6–2.0 s per 20 s before and after; the watcher's share was not isolated, because it is too small against the frame threads.
+- **Checks.** Debug and Release build with no warnings; CPU tests 8/8 in both. The Debug live check passes in full (every reload, rejection and recovery; game modules generation 2 and 3 loaded on the build thread in 35 and 36 ms, activation 0 ms) and the 3D smoke check passes.
+- **Seen while measuring.** About one Sponza run in four showed one non-main thread using a full core. A code review of every engine thread loop (reload watcher and workers, game build worker, job system, logger, crash writer, audio) found no path that spins, before or after this change; the thread is most likely a driver or system thread. Not confirmed, because no debugger was attached; to be looked at again if it shows in an editor measurement.
