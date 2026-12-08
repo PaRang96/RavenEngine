@@ -1,0 +1,326 @@
+# M9 — Editor foundations: design note
+
+Status: **decided 2026-12-08** (ED-A to ED-C; T1–T14 delegated, for confirmation at the joint review). Built directly with one joint review (ED-C). The owner chose this milestone on 2026-12-08 ("Editor 1 foundations") over global illumination, skeletal animation and open loose ends. Owner decisions (2026-12-08): ED-A (a), keys and the viewport; ED-B (a), M10 the panels next; ED-C (a), built directly with one joint review.
+
+M8 is accepted, so editor code can start. The owner's priority after M8 is the editor, then global illumination, then skeletal animation. The editor's direction was settled with the owner from 2026-12-02 to 2026-12-06: feel, main user, layout, look base, interaction rules, languages and the behaviour of every menu, tool and panel. The working records are `out/suggestions/EditorDesign-decisions.md` and `out/suggestions/EditorDesign-specification.md` (parts S1–S8 and the keys). An outside design agency finishes the visual design inside those decisions (icons, type, spacing, motion, final colours and the finished design of each panel) from the brief `out/suggestions/EditorDesign-agency-brief.md`. Each of its deliveries gets a feasibility check here before the owner accepts it.
+
+**This milestone builds what the editor stands on and what the agency's design cannot change:** two worlds with play and stop, one recorded path for every change (undo and redo), text input with IME, the general UI widgets, the scene drawn into a rectangle with an editor camera, selection, the move/rotate/scale handles, one command list with rebindable keys, settings files, and saving with recovery copies. The panels and bars whose finished look comes from the agency (hierarchy, inspector, content, log, menus, command search, top and bottom bars) are the next milestone, built from the agency's delivery on top of these parts.
+
+The earlier proposal (`out/suggestions/Proposal-A-Editor.md`, 2026-12-01) is the base. Where the later decisions or today's code differ from it, this note follows them and says so.
+
+Windows is the head platform (planning decision 21). Text input, the clipboard and cursor shapes are platform interfaces; macOS and Linux follow by implementing them.
+
+## 1. What exists (checked 2026-12-08, master `cd19e3d`)
+
+Paths are under `RavenEngine/`.
+
+- **One world.** `Application::Run` owns one `GameInstance` with the only `Registry`, one `RenderWorld`, `PhysicsWorld` and `PickWorld` (`Private/Core/Application.cpp:136-169`). `GameSession` owns the `SceneProject`, the `SceneSession` and the scene commands; scenes are built on that one registry (`GameSession.cpp:100`). A candidate scene can briefly share the registry during a reload; scene IDs tell them apart (`Registry::AllocateSceneId`).
+- **Playing is a flag.** `GameSession::m_Playing` stops the game phases; F8 toggles it and Shift+F8 restarts the scene from its file (`GameSession.cpp:143-178`). The game runs in the loaded scene itself. There is no edit state.
+- **Schemas and migration are per registry.** A game-module reload checks, migrates and registers schemas only on `Game->GetRegistry()` (`GameModule.cpp:618-625`). Registry has no global cache; render, physics and pick worlds re-bind whenever the registry or scene changes. A second registry needs the same schema replay and migration.
+- **Scene files.** `CaptureScene`, `InstantiateScene`, `CaptureRecord`, `ApplyRecord`, `Encode`, `Save` (atomic) exist (`Public/Raven/Scene/SceneFile.hpp:82-122`). Sections for components that are not registered survive a decode and encode of a file, but **not** an instantiate and capture: `InstantiateScene` logs and skips them (`SceneFile.cpp:983-986`), and `CaptureScene` writes only registered schemas. A save from the live scene would lose them today.
+- **Entities.** `Scene::CreateEntity(name, EntityRef)`, `DestroyEntity` (subtree), `SetParent` (keeps local transform), `GetRef`, `Resolve` (`Scene.hpp:34-63`). Children are an intrusive list, newest first; no sibling order is stored, and there is no public accessor for a node's children.
+- **Reload of the open scene.** Each active scene has a settled file watch; any change to the bytes reloads it (`SceneSession.cpp:198-257`). Nothing ignores the process's own write; the nearest hook is `ReloadSubscription::SetInputs`, which takes the current contents as the new baseline (`ReloadService.hpp:110-112`). The developer quick-save (Ctrl+F5) is in memory only.
+- **Picking.** `PickWorld::Pick(Scene&, Registry&, resolver, Ray, maxDistance)` hits exact triangles of static meshes only (`Private/Physics/PickWorld.hpp:63`). `ScreenPointToRay` exists (`Public/Raven/Renderer/CameraView.hpp:31`).
+- **Highlight.** `OutlineComponent { Color, WidthPixels, Visibility }` outlines static meshes (M8 V8). It is a scene component, so using it for selection would write the selection into the scene.
+- **Frame size.** Every render target and the camera aspect follow the swapchain (`VulkanContext.cpp:880-881`, `GameSession.cpp:944`). Graph images can already be sized apart from the output (`ImageDesc::Extent`), but each pass sets its viewport to the full extent (`VulkanRenderGraph.cpp:397-401`). One camera per frame; M8's per-view split is GPU culling (camera plus shadow cascades).
+- **Debug lines** are drawn depth-tested from a span passed to `DrawFrame`; only the collider view fills it.
+- **UI.** `Ui` has containers, `Text`, `Button`, `Toggle`, `Image`, `Focus`, `Localize` and `UiText` (`Public/Raven/UI/Ui.hpp:120-154`). No text field, number drag, scroll box, list, pop-up layer or slider. The overlay shader can clip (`OverlayQuad::Clip`), but `UiContext` never sets a clip and reads no scroll input. Two contexts: the game's and the developer overlay's, drawn in that order after the scene.
+- **Text.** Shaping (HarfBuzz) and bidirectional order (ICU) work, and clusters exist inside `TextSystem.cpp`, but nothing maps a point to a character or gives caret positions (`Private/Text/TextSystem.hpp:47-86`).
+- **Input.** Prioritized mapping contexts (FD-29) and a developer context with F3–F10 (`Private/Input/InputRouter.cpp:81-100`). **No typed text and no IME:** the Win32 window handles no `WM_CHAR` or `WM_IME_*` (`Win32Window.cpp:218-333`). No clipboard and no cursor-shape API on any platform.
+- **Field tables.** `FieldInfo { Name, Offset, Size, Kind, Flags, Extent, Tag }` with 20 kinds (`Public/Raven/ECS/Component.hpp:73-100`). No display data; the header already says editor metadata belongs in a separate list outside the layout hash, and `RAVEN_COMPONENT_ALIASES` shows the pattern (an optional static member read with a `requires` check).
+- **Translation.** `Ui::Localize` returns the key with its arguments filled in; there are no string tables yet (AA2-MEDIA-06).
+- **User data (FD-33).** `UserDataStore` keeps typed records in files under the user-data root (development: `out/User/<game>`); key bindings already live there as a text file.
+- **Jobs.** `JobSystem::Submit(..., Priority::Background)` for work off the frame; completion is the caller's to track.
+- **Development define.** `RAVEN_DEVELOPMENT` is set on RavenCore for Debug and RelWithDebInfo only. No preset builds RelWithDebInfo, and every measurement so far is Release.
+
+## 2. What the editor's settled behaviour asks of the engine
+
+Read from the decisions record and the specification; each row is built in this milestone unless marked.
+
+| Settled behaviour | Engine part it needs |
+| --- | --- |
+| Play runs on a copy; Stop returns the scene unchanged; values typed during play can be kept on Stop (decision 5b) | Edit and play worlds with the same entity IDs; the history records hand-typed play values apart from game changes |
+| Every action is one named command reached by menus, search, right-click and keys (S1, S2, 7b, 7c) | One command list with names, availability and a reason when unavailable |
+| Every key rebindable; a clash warns on both commands; one key map per user for every game (S8b) | Editor actions in the input mapping; a per-user key file outside any game |
+| Two settings levels: the user's and the game's (S8) | A per-user settings file and a per-game text file |
+| Viewport: right-drag look with WASD, Alt orbit, middle pan, wheel zoom, F frame; fly speed in m/s (7a) | Editor camera outside the scene, driven through input mapping |
+| One tool at a time plus dragging along surfaces; snapping in real units; Esc cancels a drag; one drag is one undo step (S3) | Handles, snapping, the surface under the cursor, grouped history steps |
+| Hide and lock, editor-only (S4) | Editor-side per-entity flags that never reach the game or the scene file |
+| Inspector built from declared values plus hints; code name on hover (S5) | A display-hint table per component, outside the layout hash |
+| What the user types can be in any language from the first version (decision 8) | Typed text and IME composition, caret and selection in shaped text |
+| All interface text through a translation table; start and end, never left and right (decision 8) | String tables behind `UiText`; the `Edges` rename to start and end |
+| Save is explicit; recovery copies every minute and before Play, five per scene, 14 days; three dialogs only (S7) | Save without self-reload, unknown sections kept, recovery store, outside-change handling |
+| Hierarchy, inspector, content, log, menus, command search, bars | **Next milestone** (M10), from the agency's design on these parts |
+
+## 3. Design
+
+### 3.1 Edit and play worlds
+
+FD-13 decided one registry per world, with a play session as a second world that keeps the same entity IDs.
+
+| World | Holds | Runs |
+| --- | --- | --- |
+| **Edit world** | The authored scene | World transforms and the render-world sync, so it draws. No game systems, physics step or input stream |
+| **Play world** | A copy made when Play is pressed | Exactly what the engine runs today |
+
+- **A new owner, `EditorSession`** (`Private/Editor/`), holds the edit world and creates and destroys the play world. `GameSession` keeps driving whichever world is active, as it drives the one world today.
+- **Play:** a recovery copy is written (S7), then `CaptureScene(edit)` and `InstantiateScene` into a new `GameInstance` registry and scene. IDs are kept, so a selection survives.
+- **Stop:** the play world, its physics world and its render world are destroyed; the edit world was never touched.
+- **Render, physics and pick worlds:** one set per world, so switching never re-syncs 50k objects. The edit world needs no physics world; picking in edit mode uses the edit world's pick world.
+- **Game reload:** `GameModule` migrates and registers schemas on every live registry, not only the play one. This is checked first in step F1.
+- **Without the editor** (players, `--no-editor` runs, tests), there is one world exactly as today.
+
+### 3.2 One recorded path for every change
+
+Every editor change to the edit world goes through `EditHistory`. Nothing else writes to it. This gives undo, redo, the unsaved mark and the play-time notice, and keeps a separate editor process possible later.
+
+```cpp
+// Entities are named by EntityRef, never by Entity handles, so a command still applies after
+// its entity was destroyed and recreated by an undo.
+enum class EditKind : std::uint8_t
+{
+	SetComponent,     // before and after records of one component
+	AddComponent,
+	RemoveComponent,
+	CreateEntities,   // a captured subtree, with its IDs
+	DestroyEntities,  // the same capture, applied in reverse
+	SetParent,        // old and new parent
+	Rename,
+};
+
+class EditHistory
+{
+public:
+	void Begin(UiText label);              // one undo step ("Move Lantern_01"); a drag opens it on press
+	void Apply(const EditCommand& command);
+	void Commit();                         // and closes it on release
+	void Cancel();                         // Esc during a drag: reverts the open step
+	bool Undo();
+	bool Redo();
+	bool IsDirty() const noexcept;         // position differs from the last save
+};
+```
+
+- **Values are stored as scene-file records** (`CaptureRecord`, `ApplyRecord`), matched by field name, so an undo still applies after a game reload changed a layout. A field that vanished is skipped and logged once.
+- **Recreating** uses `Scene::CreateEntity(name, id)`, so references stay valid.
+- **A drag is one step:** repeated `SetComponent` commands on the same component inside an open step replace each other.
+- **Host-owned components** (the parent link) change only through `SetParent`.
+- **Memory limit:** oldest steps dropped past 64 MB; a large capture is stored once and shared by its undo and redo.
+- **During play** the inspector writes straight to the play world and records nothing in the history. Each hand-typed value is kept in a separate play-edit list (entity, component, field, typed value) for the Stop notice (5b); keeping them applies them to the edit world as one step. The notice itself is drawn in the next milestone.
+
+### 3.3 Commands, keys and settings
+
+- **One command list** (`Private/Editor/EditorCommands`): each command has a stable name, a `UiText` label, an availability check returning the reason when it cannot run ("only while editing"), and its default keys. Menus, right-click menus, the command search and the Keys tab (next milestone) all read this list.
+- **Keys** go through the FD-29 input mapping in an editor context between the developer context and the game's. Navigation (7a) and every command are actions, so all are rebindable. A clash is two commands active in the same state with the same keys; flying and not-flying are different states (S8b).
+- **The engine's developer keys** (F5–F10 and their variants) keep their actions; F8 becomes Play from editing, Ctrl+F8 Stop (S8b). F3 and F4 stay for runs without the editor.
+- **Per-user settings** (keys, interface scale, density, language, viewport, recovery-copy limits, programmer options) are one text file in the user's own Raven settings folder, outside every game (S8b point 3: one key map per user for every game). On Windows this is under the user's local application data; a platform function gives the folder.
+- **Per-game settings** (snapping steps, the scene opened at start) are one text file in the game's folder, under version control (S8, level two).
+- Both files use the existing user-data text format with registered record types, so they get the same field migration and error handling as player data.
+
+### 3.4 Text input and the widgets
+
+- **Typed text joins the input snapshot** as a list kept apart from physical keys, as `InputProcessing.md` planned: committed text (UTF-8) and the current IME composition (text, caret and target range). The Win32 window handles `WM_CHAR` and the `WM_IME_*` messages, positions the candidate window at the caret, and turns IME off when no text field has focus, so game keys never open a composition.
+- **Clipboard** (text) and **cursor shapes** (arrow, text beam, resize, move, hidden for fly) are new platform functions behind `Platform/`.
+- **Caret and hit-testing** are added to `TextSystem`: map a point to a cluster boundary, give the caret's x for a boundary, and the rectangles of a selected range, in visual order for mixed-direction text.
+- **New general widgets in the public `Raven/UI/Ui.hpp`**, because games need them too (inventories, chat, settings):
+
+| Widget | Behaviour |
+| --- | --- |
+| `TextField` | One line, caret, selection, clipboard, IME composition shown in place; Enter keeps, Esc restores, Tab moves on (S5) |
+| `DragNumber` | Drag sideways to change, click to type; Shift fine, Ctrl stepped; unit at the end; one drag or edit reports one change |
+| `ScrollBox` | A clipped container with wheel and bar scrolling |
+| `List` | Virtualized: only visible rows are declared, so 10,000 rows cost the same as a screenful |
+| `Popup` | A layer above everything, closed by clicking outside or Esc; menus, dropdowns and the command search use it |
+| `Dropdown` | A choice from a list, in a `Popup` |
+| `Slider` | A bounded number |
+
+- **Clipping and scrolling** use the overlay's existing clip rectangle; `UiContext` gains clip regions, scroll offsets and a layer order.
+- **A third UI context, the editor's**, sits between the game's and the developer overlay's.
+- **The interim look** for these widgets is a small style table (colours, sizes, spacing by role). The agency's values replace the table's values in the next milestone; no widget code changes for that.
+- **One contract commit:** the widgets, the display-hint macro (3.6), the string-table `UiText` API (AA2-MEDIA-06), the `Edges` rename to start and end (CQ2-ASSET-09 step 3) and the other items of the "Next contract batch" row in `TODO.md` land together, so games rebuild for the UI once.
+
+### 3.5 The viewport
+
+- **A view rectangle on the frame.** The scene is rendered at the rectangle's pixel size and the output pass writes into that rectangle of the window; the camera aspect and picking use the same rectangle. Window-sized graph images follow the rectangle, and each pass's viewport follows its image. In this milestone the rectangle is the whole window; the next milestone's panels shrink it. A separate image per view, for several viewports later, stays open through M8's per-view split.
+- **The editor camera is not an entity.** It builds its own `CameraView` and never enters the saved scene. Navigation follows 7a through input actions; fly speed in metres per second, changed with the wheel while flying. Perspective, top, front and side (S3), the last three orthographic.
+- **Selection** (S3): click, Ctrl+click, box drag, click on empty space. A click builds a ray through the rectangle and calls `PickWorld::Pick`. Entities without a mesh (lights, cameras, empty parents) are hit-tested on screen at their position before the mesh pick; their icons come from the agency's set later, and until then a plain marker drawn with debug lines.
+- **Highlight:** M8's outline, driven by an editor-side selection set in the render world, not by `OutlineComponent`, so selecting never changes the scene or the history.
+- **Hide and lock** (S4) are editor-side flags in the same place: hidden entities are skipped by the render-world sync for the edit view, locked ones by picking.
+- **Handles** (S3): one tool at a time (select, move, rotate, scale), world or local axes, constant size on screen, snapping on by default (0.5 m, 15°, 0.1), Ctrl inverts snapping for one drag, Esc cancels. Drawn with debug lines and overlay quads, hit-tested on screen. Every drag is one history step.
+- **Dragging along surfaces** (S3, option C): dragging an object's body with any tool slides it over the surface under the cursor, using a pick that ignores the dragged objects. Each surface kind is checked (meshes, terrain later).
+- **Grid:** a ground grid in edit mode, off in play mode.
+
+### 3.6 Display hints
+
+An optional display table per component, declared next to `RAVEN_COMPONENT` the way `RAVEN_COMPONENT_ALIASES` is, read with a `requires` check and kept **outside the layout hash**, so changing a label never migrates or restarts anything:
+
+```cpp
+RAVEN_COMPONENT_DISPLAY(
+	Field("SunLux").Label("Illuminance").Unit("lx").Range(0.0, 150'000.0).Step(100.0),
+	Field("Shape").Choices({ "Box", "Sphere", "Capsule" }),
+	Field("Yaw").Angle());
+```
+
+Items: label, unit, range and step, slider, colour, angle (degrees shown, radians stored), direction, names for enum values, hidden, read-only. Components without a table still work with member names. The engine's own components get their hints in this milestone; the inspector that shows them is the next milestone's. Hints are game data: they put no interface code into game components (S5).
+
+### 3.7 Saving
+
+- **Save** captures the edit world on the main thread; encoding and the atomic write run as a background job; the frame waits only for the capture.
+- **No self-reload:** after writing, the editor sets the scene watch's baseline to the bytes it wrote (through `ReloadSubscription::SetInputs`, exposed by `SceneSession`), so its own save never reloads the scene or clears the history.
+- **Unknown sections kept:** the scene keeps the sections of its file that belong to components not registered now (FD-11), and capture writes them back unchanged. This fixes the gap in section 1 for every writer, not only the editor.
+- **Unsaved mark** comes from the history position (`IsDirty`).
+- **Recovery copies** (S7): written about once a minute while there are unsaved changes, and before each Play, into the user's data folder, never into game content. At most five per scene (the oldest replaced), removed by a successful save, older than 14 days removed at start. All three numbers are per-user settings. After a crash the next start offers the newest.
+- **An outside change to the open file** (S7): with no unsaved changes the scene reloads and the history is cleared; with unsaved changes nothing reloads and the editor keeps both choices (keep mine, load the file) for the notice the next milestone draws. The play world is never reloaded under a running game.
+
+### 3.8 Frame order in edit mode
+
+1. Poll input; route it through the developer, editor and game contexts.
+2. Declare the editor UI and handles; commands go to the history.
+3. Apply the history's commands to the edit world.
+4. World transforms, then the render-world sync, as today.
+5. Draw the scene into the view rectangle, then debug lines and handles, then the game's UI context (empty in edit mode), the editor's and the developer overlay.
+
+In play mode the engine's existing frame runs on the play world.
+
+### 3.9 Where the code goes
+
+| Part | Location |
+| --- | --- |
+| `EditorSession`, `EditHistory`, commands, camera, selection, handles, saving, settings | `RavenEngine/Private/Editor/`, one file per responsibility |
+| Widgets, display-hint macro, string tables | `RavenEngine/Public/Raven/UI/`, `Public/Raven/ECS/Component.hpp`, `Private/UI/` |
+| Typed text, IME, clipboard, cursor shapes | The input contract, `Private/Platform/` interfaces and `Platform/Windows/` |
+| Caret and hit-testing | `Private/Text/TextSystem` |
+| View rectangle | `Private/Renderer/Vulkan/` (frame renderer and render graph) |
+
+## 4. Threads and processes
+
+| Work | Cost | Where | Why |
+| --- | --- | --- | --- |
+| Editor UI declare and layout | Grows with visible rows, not scene size | Main thread; layout on a worker as the UI plan says | One context is single-threaded; lists are virtualized |
+| Applying edits | Small per command | Main thread, before the world pass | The edit world must not change during a frame's passes |
+| Capture for Play, Save and recovery | Grows with scene size | Main thread | It reads the registry |
+| Encode and write of Save and recovery copies | Grows with scene size | Background job | Nothing in the frame waits for it |
+| World pass and render-world sync, per world | As measured in M6B | Job system, unchanged | Only the active world runs them |
+| Asset import, shader compiles, game builds | High | Separate processes, as today | Crash isolation |
+
+The editor stays in the engine's process (section 6, T1). A separate editor process stays possible: the edit world is its own world and every change is already a command.
+
+## 5. Owner decisions
+
+Three decisions. They change scope or what a designer sees.
+
+### ED-A — What can be tried by hand at the end of M9
+
+| Option | What a designer sees | Strength | Cost |
+| --- | --- | --- | --- |
+| **(a) Keys and the viewport** | A developer key opens edit mode: the scene in the whole window, the editor camera, selection with outlines, the handles, Play and Stop, undo and redo, Save, all by keys; state shown as text in the existing developer overlay. No editor bars or panels | Every foundation is used by hand and judged before the panels; nothing is drawn that the agency's design replaces | Values cannot be typed into components until the inspector (next milestone); the widgets are seen only in a test screen |
+| (b) Also plain working panels | (a) plus a hierarchy and an inspector in the interim look | Designers can change values sooner | Panel layouts the agency's finished designs will redo; an unfinished look may set expectations for the real one |
+| (c) Checks only | Nothing to use by hand | Least work | The owner cannot try the foundations before the panels |
+
+**Recommendation: (a).** The owner chose foundations so that nothing waits for, or is replaced by, the agency's design; (a) keeps to that and still lets the whole path be tried.
+
+**Decided 2026-12-08: (a)** (owner: "Keys and viewport").
+
+### ED-B — Where M9 sits in the roadmap
+
+| Option | Strength | Cost |
+| --- | --- | --- |
+| **(a) M9 editor foundations now; M10 the editor's panels and look when the agency delivers; then global illumination and skeletal animation** | Follows the owner's order (editor, GI, skeletal); each milestone is reviewable on its own | If the agency is late, M10 waits; the next milestone is then chosen at M9's review |
+| (b) M9 foundations, then global illumination while the agency works, panels when the design arrives | No idle time | Moves GI before the editor's first usable version |
+| (c) One milestone through the panels, one review at the end | One review | A long milestone whose end depends on the agency's schedule |
+
+**Recommendation: (a),** deciding at M9's joint review whether M10 can start or GI goes first.
+
+**Decided 2026-12-08: (a)** (owner: "Panels next (a)").
+
+### ED-C — Build mode
+
+| Option | Strength | Cost |
+| --- | --- | --- |
+| **(a) Built directly with one joint review, as M5–M8** | Fastest; the owner reviews the whole milestone once | Problems surface at the end |
+| (b) A review after each step | Early course correction | Many interruptions |
+
+**Recommendation: (a),** with pushes only on the owner's approval.
+
+**Decided 2026-12-08: (a)** (owner: "Directly, one review").
+
+## 6. Delegated technical choices (recorded for confirmation at the joint review)
+
+Made by business alignment and expandability (owner, 2026-11-25).
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| T1 | The editor is a mode of the engine program, not a separate program | Reuses the renderer, hot reload, UI and picking; Play starts at once. Game exceptions are already contained per system, and recovery copies cover a hard crash. A separate process stays possible (section 4) |
+| T2 | Editor code is compiled into every configuration and opens only in development runs, never in a player build (the same gate as `ApplicationConfig::DeveloperInput`) | Release is the configuration every measurement and the development launch use; no preset builds RelWithDebInfo, and a second optimized build would double build time. A player build cannot open it. The size it adds to RavenCore is measured at the exit |
+| T3 | One render, physics and pick world per game world | Switching between edit and play never re-syncs the scene |
+| T4 | History values as scene-file records matched by field name; 64 MB limit | Undo survives a game reload that changed a layout |
+| T5 | Selection, hide and lock are editor-side sets in the render world, not components | They never reach the scene file, the history or the game (S4) |
+| T6 | Save writes on a background job and moves the watch baseline to the written bytes | The frame holds only for the capture; the editor's own save never reloads |
+| T7 | Unknown sections are kept by the scene and written back by every capture | FD-11 promised it; today only a decode and encode keeps them |
+| T8 | Per-user settings and the key map in one per-user folder outside every game; per-game settings in a text file in the game folder | S8 and S8b as settled; the existing user-data format gives migration and error handling |
+| T9 | Typed text and IME composition as a separate per-snapshot list; IME off unless a text field has focus | `InputProcessing.md`'s plan; game keys never open a composition |
+| T10 | Widgets public in `Ui.hpp`, landed with the pending UI contract items in one commit | Games need the same widgets; games rebuild for the UI once |
+| T11 | An interim style table for widget looks, filled with the agency's values later | No widget code changes when the design arrives |
+| T12 | The view rectangle renders the scene at the rectangle's size, not at window size then cropped | Fewer pixels shaded when panels take room; one path for every panel size |
+| T13 | Display hints in an optional per-component table outside the layout hash | Labels never trigger migration; components without hints still work |
+| T14 | One tracked CPU test, `EditHistoryTests` (F2) | The minimal-tests rule: M10's panels and later editing build on this path |
+
+## 7. Step order
+
+Each step leaves nothing to replace and ends with its own check.
+
+| Step | Content | Check |
+| --- | --- | --- |
+| **F0** | This note; `UIDesign.md` sections 3, 5, 6 and 7; owner review. The "Before the next milestone" code-quality row (CQ2-X-06 step 1, then CQ2-CORE-06) | Approved; the row's checks |
+| **F1** | `EditorSession`: edit and play worlds, Play and Stop, one render/physics/pick world each, migration on every live registry, unknown sections kept | Play, let the game change values, Stop: the edit world's capture is byte-identical to before Play. A game reload in edit mode migrates both worlds. A scene with a section from an unloaded component keeps it through instantiate and capture. Play time measured on the 100k scene |
+| **F2** | `EditHistory` with every command kind, grouped steps, cancel, the memory limit, the unsaved mark, the play-edit list | `EditHistoryTests`: for each kind, do, undo and redo give byte-identical captures; undo after a destroy restores the same IDs and references |
+| **F3** | Typed text and IME (Windows), clipboard, cursor shapes, caret and hit-testing in `TextSystem` | Korean (IME), Arabic and Latin typed into a probe field with the composition shown; caret and selection correct in mixed-direction text |
+| **F4** | The UI contract commit: widgets, clipping, scrolling, layers, the editor's UI context, the interim style table, display hints with the engine components' hints, string tables, the `Edges` rename, the "Next contract batch" items | A widget test screen with every widget; a 10,000-row list scrolls inside budget 1; Samples and Arena rebuild and run |
+| **F5** | Commands and keys: the command list, the editor input context, per-user and per-game settings files, the developer key that opens edit mode | Every command in S1–S3 that F1–F6 make possible is in the list with its availability; a rebound key works after restart in two games |
+| **F6** | The viewport: view rectangle, editor camera and navigation, selection, outline highlight, hide and lock, grid | The scene fills a probe rectangle; clicks select the object under the cursor at several rectangle sizes and DPI scales; nothing in the scene file changes when selecting, hiding or locking |
+| **F7** | Handles with snapping, Esc cancel and dragging along surfaces, through the history | Move, rotate and scale a parented, scaled object; one undo restores it exactly; a dragged object lands on the surface under the cursor |
+| **F8** | Saving: background write, no self-reload, recovery copies and their limits, outside changes | Save, close, reopen: identical capture. A killed process offers its recovery copy. An outside change reloads when nothing is unsaved and is held when something is |
+| **F9** | Exit check and measurements | Section 8 |
+
+## 8. Budgets and exit checklist (Windows, minimum-spec laptop, 2560 × 1440, Release)
+
+"Typical" is the middle frame (p50); "slow" is the 95th of 100 frames (p95). The UI numbers are first targets from M6C's measurement (0.29 ms for 196 quads) and are confirmed by F4's first measurement.
+
+| # | Measurement | Target |
+| --- | --- | --- |
+| 1 | Editor UI CPU time, the widget test screen with a 10,000-row list | Typical ≤ 1.0 ms, slow ≤ 1.5 ms |
+| 2 | Frame rate in edit mode on both showcase scenes at high quality | 60 FPS or more, the same floor as play |
+| 3 | Play pressed to first played frame, 100k-entity scene | ≤ 1.0 s |
+| 4 | Undo or redo of a single-entity step | Within one frame |
+| 5 | Save of the 100k-entity scene: time the frame is held | ≤ the capture time alone |
+| 6 | 50k steady state with the editor closed | No regression against M8 |
+
+**Exit checklist:**
+
+1. Play and Stop leave the edit world byte-identical; a selection survives both.
+2. One hundred mixed steps undo and redo to byte-identical captures.
+3. A throwing game system, a failed game reload and a failed asset reload lose no unsaved work.
+4. A killed process offers its recovery copy on the next start, within the copy limits.
+5. A probe text field accepts Korean through the IME, and Arabic and Latin text.
+6. A player build cannot open the editor: no key or launch option responds.
+7. Every measurement above is recorded and inside its target.
+8. Every tracked test passes, including `DeterminismCheck` and `EditHistoryTests`; CI passes with warnings as errors on Windows, macOS and Linux.
+
+## 9. Risks
+
+| Risk | Effect | Handling |
+| --- | --- | --- |
+| Migration assumes one registry | Editing breaks after a game reload | Checked first in F1 |
+| The view rectangle touches every window-sized pass | F6 grows | The graph already sizes images apart from the output; each pass's viewport follows its image |
+| IME work is larger than expected | F3 slips | Isolated in the Windows platform area behind the input contract |
+| The UI cost grows with visible rows | Edit mode misses 60 FPS | Virtualized lists from the first version; budget 1 measured in F4 |
+| A game component changes layout between a step and its undo | Stale data applied | Records matched by field name; a vanished field is skipped and logged once |
+| The agency's design needs something the widgets cannot draw | Rework in M10 | Each delivery's feasibility check; the style table carries values, not code |
+
+## 10. Next: M10, the editor's panels
+
+Built from the agency's delivery on these parts: the top bar with the six menus (S1), right-click menus (S2), the command search (7c), the hierarchy (S4), the inspector with display hints (S5), content and log (S6), the dialogs and notices of S7 and 5b, the settings page and Keys tab (S8), saved arrangements (decision 4), and the panels' finished look. Its exit includes rebuilding the Overlook showcase scene from an empty scene using only the editor.
+
+## 11. Implementation record
+
+Nothing yet.

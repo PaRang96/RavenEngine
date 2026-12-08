@@ -101,14 +101,18 @@ The owner approved (c), with a visual designer added later: "We will support vis
 
 ---
 
-## 3. Layout (to be written before work beyond the early deliverable)
+## 3. Layout (written 2026-12-08 for M9, [EditorDesign.md](EditorDesign.md); decided with it)
 
 **Library decided (U3, owner, 2026-11-25): option D** ([U3 options in detail](UIAudioLibraries.md#u3-options-in-detail-2026-11-25)). Yoga 3.2.1 does flex layout: rows, columns, wrapping, min and max sizes, and absolute positioning with percentage insets. Its right-to-left direction flips start and end. Our own grid, virtualized list, scroll box and scale box sit in Yoga's tree as leaves with a measure function, and follow the same direction and sizing rules. Anchors, stacks and DPI scaling in the early deliverable are expressed through Yoga from the start, so nothing is replaced later. Each UI context's tree lays out on one worker (section 8).
 
-Open questions, settled when this section is written:
+**Answers for the editor (M9):**
 
-- How far layout must go for the editor: docking and splitters.
-- The exact rules our grid and list follow inside Yoga's sizing.
+- **Docking and splitters.** The editor's layout is fixed places with dividers and folds, plus saved arrangements (editor decision 4, 2026-12-02); no drag-docking in the first version. A divider is a Yoga container whose basis the user drags; an arrangement is a saved model of open panels and their sizes, so tab groups and drag-docking can be added later without replacing it.
+- **Scroll box.** A Yoga node whose children lay out at their natural size inside a clip rectangle; the scroll offset moves the children's draw positions, not their layout. Wheel and bar scrolling; the clip goes to the overlay quad's existing clip rectangle.
+- **Virtualized list.** A leaf with a measure function: its height is row count times row height, and only the rows inside the visible range (plus one above and below) are declared each frame, keyed by row index. Fixed row height in the first version; variable heights wait for a user.
+- **Grid.** Our own leaf, laid out in rows of equal cells inside Yoga's width; it follows the direction (right-to-left fills from the end).
+- **Layers.** A context has an ordered set of layers: the base layer, then pop-ups (menus, dropdowns, the command search, tips). A pop-up is laid out on its own against the window and drawn after the base layer, so it is never clipped by a scroll box.
+- **Start and end.** Every horizontal inset and edge is start or end, never left or right (the `Edges` rename, CQ2-ASSET-09 step 3), so a mirrored window needs no second layout.
 
 ---
 
@@ -181,7 +185,7 @@ On-screen reload diagnostics and physics or frame statistics use the same text d
 
 ---
 
-## 5. Input and text editing (to be written before work beyond the early deliverable)
+## 5. Input and text editing (written 2026-12-08 for M9, [EditorDesign.md](EditorDesign.md); decided with it)
 
 The early deliverable has pointer hover and click, keyboard focus and keyboard activation (built 2026-11-25):
 - Tab and Shift+Tab, Up and Down (with repeat) move focus;
@@ -189,17 +193,31 @@ The early deliverable has pointer hover and click, keyboard focus and keyboard a
 - the modifiers of each key event decide;
 - while the game listens for a key to bind, the UI leaves the keyboard alone.
 
-Open questions:
+**Text editing (M9, step F3 and F4):**
+
+- **Typed text** joins each input snapshot as a list apart from physical keys: committed UTF-8 text and the current IME composition (text, caret, target range). On Windows it comes from `WM_CHAR` and the `WM_IME_*` messages; macOS and Linux implement the same platform interface. The IME is enabled only while a text field has focus, so game keys never open a composition, and the candidate window is placed at the caret.
+- **`TextField`:** one line; caret and selection by mouse and keys (arrows, Home and End, Ctrl for words, Shift to extend); cut, copy, paste and select all through a new platform clipboard; the composition drawn in place, underlined. Enter keeps, Esc restores the value it had on focus, Tab moves to the next field. Caret positions are cluster boundaries from the shaped text, in visual order for mixed-direction text, so Korean, Arabic and Latin behave correctly in one field.
+- **`DragNumber`:** drag sideways to change, click to type; Shift drags finely, Ctrl in steps; the unit is drawn at the end. One drag or one typed edit reports one change, which the editor turns into one undo step.
+- **While a field has focus** it takes text and editing keys; the command search key (Ctrl+K) and the developer keys still work (editor decision 7c).
+
+**Still open, each settled when its first user arrives:**
 
 - Gamepad navigation: spatial or explicit neighbors.
-- Text fields: caret, selection, clipboard, IME composition (needs the typed-text input deferred in FD-29).
-- Drag and drop between editor panels.
+- Drag and drop between editor panels (M10: hierarchy rows, content items and inspector values).
+- Multi-line text.
 
 ---
 
-## 6. Editor path (to be written before work beyond the early deliverable)
+## 6. Editor path (written 2026-12-08 for M9, [EditorDesign.md](EditorDesign.md); decided with it)
 
-Planned order: the component inspector first, built from the field tables, starting with drag-to-change number fields so it needs no text editing; then text fields, trees and tables; then docking. Open questions: whether designers author UI as documents, and where editor panels live relative to game play sessions.
+**Revised order.** The editor's direction was settled with the owner from 2026-12-02 to 2026-12-06 (`out/suggestions/EditorDesign-decisions.md` and `EditorDesign-specification.md`), and an outside agency finishes its visual design. M9 builds the parts that design cannot change: text input, the general widgets, an editor UI context and an interim style table. M10 builds the panels (hierarchy, inspector, content, log, menus, command search, bars) from the agency's delivery. Saved arrangements replace docking in the first version.
+
+**Answers to the open questions:**
+
+- **Where editor panels live relative to play sessions:** the editor is a mode of the engine program with its own UI context between the game's and the developer overlay's. Play runs the game on a copy of the edited world in the same process; the panels stay drawn and show the play world (EditorDesign.md, 3.1 and T1).
+- **Whether designers author UI as documents:** still layer 3 below, after the editor's panels; nothing in M9 closes it.
+
+**Rules for editor interface text (editor decision 8):** every string goes through `UiText` and the string tables from the first line; layouts use start and end; the pseudo-locale and reversed-direction previews are run on the editor regularly. What the user types can be in any language from the first version.
 
 ### Visual editing and preview (owner request, 2026-11-25; decided)
 
@@ -228,7 +246,11 @@ Retained engines edit visually through documents: Unreal UMG's designer, Unity's
 
 ---
 
-## 7. Budgets (to be written before work beyond the early deliverable)
+## 7. Budgets (written 2026-12-08 for M9; decided with it)
+
+**The editor (M9, [EditorDesign.md](EditorDesign.md#8-budgets-and-exit-checklist-windows-minimum-spec-laptop-2560--1440-release)):** the editor's UI on the widget test screen with a 10,000-row list takes 1.0 ms of CPU in a typical frame and 1.5 ms in slow frames, in Release on the laptop; first targets, confirmed by the first measurement in step F4. Edit mode keeps the 60 FPS floor on both showcase scenes at high quality.
+
+**The game UI (M6C):**
 
 Proposed for the early deliverable, to be confirmed by measurement 7 in [GameServicesDesign.md](GameServicesDesign.md#measurements-that-gate-provisional-parts): the arena HUD plus the pause menu under 0.3 ms of CPU per frame in Release on the laptop, drawn in one or two instanced draws.
 

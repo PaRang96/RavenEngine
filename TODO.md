@@ -238,7 +238,7 @@ Design and step order: [ReleaseDesign.md](docs/ReleaseDesign.md) (accepted 2026-
 - [ ] The Visual Studio breakpoint hand check across a reload (R3). *Skipped by the owner on 2026-11-30 (away from the laptop); steps in [section 6](docs/ReleaseDesign.md#6-joint-review-guide-2026-11-28).*
 - [ ] Make the `x64-asan` CI job blocking once it has passed ten runs on GitHub (owner decision C6, 2026-11-30): drop its `continue-on-error` in `.github/workflows/windows.yml`.
 
-## M8 — Visual quality (current)
+## M8 — Visual quality (accepted 2026-12-06)
 
 Design, decisions and step order: [VisualQualityDesign.md](docs/VisualQualityDesign.md) (decided 2026-11-30). Built directly, one joint review at the end (V-G); each download waits for the owner's yes.
 
@@ -261,6 +261,21 @@ Design, decisions and step order: [VisualQualityDesign.md](docs/VisualQualityDes
   - *Decided 2026-12-05, V10 Q1 (what the quality tiers change): option (b).* Low, medium and high set the sun's shadow resolution and distance, the ambient occlusion resolution, the bloom steps, and how many local lights cast shadows and how soft their edges are; anti-aliasing stays a separate player setting. Medium must stay within 8.3 ms of GPU time on slow frames (p95).
   - *Decided 2026-12-05, V10 Q2 (how quality is switched): option (b).* The engine reads and sets the tier and the anti-aliasing setting through `GameServices`, saves them in the player's profile and takes `--quality low|medium|high`; Shift+F7 cycles the tiers for testing. Games build their own settings menus. The owner chose a ready-made engine settings screen only if other engines ship one; they do not: Unreal keeps scalability and `UGameUserSettings` in the engine and shows a menu in the Lyra sample, Unity offers `QualitySettings` for game-made menus, and Godot shows one in a demo project.
   - *Decided 2026-12-05, V10 Q3 (Nsight Graphics): option (a), download it.* For the depth pass trace (CQ2-RLOOK-03 step 2), the outline trim and the second-queue trial. The file, source and size are confirmed with the owner before it is downloaded; any NVIDIA sign-in is the owner's.
+
+## M9 — Editor foundations (current)
+
+Design note and owner decisions: [EditorDesign.md](docs/EditorDesign.md) (decided 2026-12-08: ED-A keys and viewport, ED-B panels next as M10, ED-C built directly with one joint review).
+
+- [ ] F0: design note and `UIDesign.md` sections 3, 5, 6 and 7 decided 2026-12-08 (T1–T14 for the joint review). Open: the "Before the next milestone" code-quality row rides with it.
+- [ ] F1: `EditorSession`, edit and play worlds, migration on every live registry, unknown scene sections kept.
+- [ ] F2: `EditHistory` and `EditHistoryTests`.
+- [ ] F3: typed text and IME (Windows), clipboard, cursor shapes, caret and hit-testing.
+- [ ] F4: the UI contract commit (widgets, layers, clipping, scrolling, display hints, string tables, the "Next contract batch" row).
+- [ ] F5: commands, the editor input context, user and game settings files.
+- [ ] F6: view rectangle, editor camera, selection, outline highlight, hide and lock, grid.
+- [ ] F7: handles, snapping, dragging along surfaces.
+- [ ] F8: saving without self-reload, recovery copies, outside changes.
+- [ ] F9: exit check and measurements.
 
 ### Code-quality tracking (rule 7)
 
