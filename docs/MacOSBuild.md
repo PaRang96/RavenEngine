@@ -42,7 +42,8 @@ Xcode 26 and Vulkan SDK 1.4.363.0: the vendored and platform-code checks, Debug 
 ## Platform backends
 
 The port contract is in [PlatformHandoff.md](PlatformHandoff.md#port-contract-2026-11-27). On macOS every area
-has a native backend and every capability is on:
+has a native backend and every capability is on, except the system clipboard and IME input that M9 added
+(see [PlatformHandoff.md](PlatformHandoff.md#macos-status-2026-12-06)):
 
 | Area | Files |
 | --- | --- |

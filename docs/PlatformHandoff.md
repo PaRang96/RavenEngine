@@ -1,6 +1,6 @@
 # macOS / Linux contributor handoff
 
-Status as of 2026-10-14; macOS updated 2026-12-06. **macOS has reached parity with Windows:** every area below has a native backend and every capability is on ([MacOSBuild.md](MacOSBuild.md), with its verification record). The rest of this page is the Linux work. The goal is to **run the engine and perspective/orthographic samples currently verified on Windows through the same shared interfaces**. Each platform contributor implements and verifies the work below on the target OS. Check items only after recording verification results. Platform services and current sample checks can proceed alongside Windows ECS development; gameplay and reload paths receive their final platform checks once those features exist.
+Status as of 2026-10-14; macOS updated 2026-12-06. **macOS has reached parity with Windows:** every area below has a native backend and every capability is on ([MacOSBuild.md](MacOSBuild.md), with its verification record), except the clipboard, IME and UI-language areas M9 added later ([macOS status](#macos-status-2026-12-06)). The rest of this page is the Linux work. The goal is to **run the engine and perspective/orthographic samples currently verified on Windows through the same shared interfaces**. Each platform contributor implements and verifies the work below on the target OS. Check items only after recording verification results. Platform services and current sample checks can proceed alongside Windows ECS development; gameplay and reload paths receive their final platform checks once those features exist.
 
 ## Current baseline and ownership
 
@@ -117,6 +117,17 @@ Mac:
 - A crash under an attached debugger (macOS's Developer Tools Access prompt), the crash message's Yes button, and
   audio heard. Unicode paths and minimize and restore passed on 2026-12-07
   ([record](MacOSBuild.md#hand-checks-2026-12-07)).
+- **macOS CI: a CPU test fails (2026-12-09).** Since the M9 push (cd19e3d..4c781ca), the macOS job builds in Debug
+  and Release but `ctest -LE gpu` exits with code 8 (run 48314734726, both jobs). Run 1 on cd19e3d passed. Which
+  test fails is in the job log, which GitHub shows only to signed-in users. Ruled out: the tests the push added or
+  changed (DataFormats, EditHistory, FixedStep, SceneFile, Registry, UserData, InputMapping) pass with MSVC and with
+  Clang 18 on Linux (libstdc++), so suspect macOS's libc++ (hash-map order, number formatting) or Mac-only code.
+  Windows is the head platform, so this waits for the macOS contributor (owner, 2026-12-09).
+- **New platform areas from M9, not yet native on macOS.** The clipboard (`PlatformClipboard.hpp`) uses
+  `FallbackClipboard` (in-process only), `SystemClipboard` and `ImeInput` are off in
+  `Mac/PlatformCapabilitiesOs.hpp`, so the editor's text fields take typed text without an IME. The UI language
+  (`PlatformLocale.hpp`) comes from `Posix/PosixLocale.cpp`, which reads `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG`,
+  not the macOS preferred-languages list.
 
 ## Linux contributor: work order
 
