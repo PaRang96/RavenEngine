@@ -143,3 +143,13 @@ Five decisions, brought one at a time:
 Under each option these use INI: the editor's and the game's settings files (step F5), the player's graphics settings and key bindings (today `Graphics.ravendata.txt` and `Bindings.ravendata.txt` in Raven's scene text), and the player package's launch file. Saves, profiles and the project file stay in their current formats.
 
 **Recommendation: (a).**
+
+### DF-2 — The JSON library
+
+| Option | Strength | Cost |
+| --- | --- | --- |
+| **(a) yyjson 0.13.0** (MIT, one `.c` and one `.h`) | About 2 GB/s read and write, so a 100 MB table parses in about 50–70 ms; exact 64-bit integers and doubles; line and column on errors; comments and trailing commas behind flags; checks UTF-8; active (0.13.0, 2026-09-08) | A download and one more vendored library; a C API the engine class wraps |
+| (b) nlohmann/json 3.12.0 (MIT, one header) | The most widely used C++ JSON library; line and column on errors | About 80 MB/s, so a 100 MB table takes over a second; heavy compile times; no release in 2026 |
+| (c) Raven's own parser | No download; full control; `from_chars`/`to_chars` already give exact numbers | A parser to write, fuzz and maintain; slower than (a) unless much work goes into speed |
+
+**Recommendation: (a).** Under any option, games and tools see only Raven's classes, so the library can be swapped later.
