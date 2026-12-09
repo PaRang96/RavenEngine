@@ -102,7 +102,7 @@ Sources: each project's GitHub repository and releases page (ibireme/yyjson, nlo
 - **One value tree for tree formats.** It holds null, bool, signed and unsigned integers, double, string, array, and an object that keeps its key order. JSON reads and writes it; XML or TOML can read into it later.
 - **CSV gets its own table class.** A table is rows of text cells with a header, not a tree. It converts cells to numbers on request, and reports errors with row and column.
 - **Errors.** Every reader throws a data-file error naming the file, line and column.
-- **Writing.** Output is deterministic: document key order, shortest exact numbers, LF line endings, UTF-8. A file then diffs cleanly in version control and reads back to the same values.
+- **Writing.** Output is deterministic: document key order, shortest exact numbers, LF line endings, UTF-8 (CSV follows its dialect, DF-4). A file then diffs cleanly in version control and reads back to the same values.
 - **Library behind a seam.** A third-party parser stays behind the engine's class in `Private/` (the vendoring rule), so games see only Raven types. Public headers sit beside `Files.hpp` under `Raven/Core/`, since games and tools read designer tables too.
 - **Existing formats stay as they are.** The `raven-*` line formats and the scene text are Raven's own and keep their readers. Their shared line reader stays the separate CQ2-DATA-10 item. The frame-trace CSV writer and the Python build profiles move to the new classes when next touched.
 
