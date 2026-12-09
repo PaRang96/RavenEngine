@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; DF-1 to DF-4 decided 2026-12-09, yyjson vendored; DF-5 open, brought to the owner one at a time.**
+Status: **research done 2026-12-09; DF-1 to DF-5 decided 2026-12-09, yyjson vendored.**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -113,7 +113,7 @@ Five decisions, brought one at a time:
 - **DF-2** (licence and download): the JSON library. *Decided 2026-12-09.*
 - **DF-3** (designer-visible): what JSON files may contain beyond standard JSON. *Decided 2026-12-09.*
 - **DF-4** (designer-visible): the CSV dialect and encoding. *Decided 2026-12-09.*
-- **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it.
+- **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it. *Decided 2026-12-09.*
 
 ### DF-1 — Which formats, and when
 
@@ -172,6 +172,8 @@ Excel on Korean Windows (the laptop's locale) shows the problem: its default "CS
 Under each option these use INI: the editor's and the game's settings files (step F5), the player's graphics settings and key bindings (today `Graphics.ravendata.txt` and `Bindings.ravendata.txt` in Raven's scene text), and the player package's launch file. Saves, profiles and the project file stay in their current formats.
 
 **Recommendation: (a).**
+
+**Decided 2026-12-09: (a) layered settings** (owner: "I approve layered settings"). `[Section]`, `key = value`, `;` or `#` comments, quotes only when needed, lists as `a, b, c`. A value comes from the engine's defaults, then the game's defaults file, then the user file, which holds only what the user changed. The settings files listed above move to INI when step F5 builds them.
 
 ### DF-2 — The JSON library
 
