@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; DF-1 to DF-3 decided 2026-12-09, yyjson vendored; DF-4 and DF-5 open, brought to the owner one at a time.**
+Status: **research done 2026-12-09; DF-1 to DF-4 decided 2026-12-09, yyjson vendored; DF-5 open, brought to the owner one at a time.**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -112,7 +112,7 @@ Five decisions, brought one at a time:
 - **DF-1** (scope): which formats are supported, and when. *Decided 2026-12-09.*
 - **DF-2** (licence and download): the JSON library. *Decided 2026-12-09.*
 - **DF-3** (designer-visible): what JSON files may contain beyond standard JSON. *Decided 2026-12-09.*
-- **DF-4** (designer-visible): the CSV dialect and encoding.
+- **DF-4** (designer-visible): the CSV dialect and encoding. *Decided 2026-12-09.*
 - **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it.
 
 ### DF-1 — Which formats, and when
@@ -157,6 +157,8 @@ Excel on Korean Windows (the laptop's locale) shows the problem: its default "CS
 | (c) Also accept the system code page and `;` separators | Any Excel save works | No Save As step | The reader must guess the encoding, and a file can be valid in two; the same file reads differently on PCs with other locales; ICU's converter data adds size. A silent misread is worse than a clear error |
 
 **Recommendation: (a).** Cells stay text until code asks for a number, so `007` or a long ID is never changed the way Excel's own display changes it.
+
+**Decided 2026-12-09: (a) Excel's "CSV UTF-8" exactly** (owner: "Approved"). Comma separators, RFC 4180 quoting, a header row, UTF-8. Raven reads with or without a BOM and with CRLF or LF, and rejects a file that is not UTF-8 with a message naming Excel's "CSV UTF-8" save type. It writes a BOM, CRLF and quotes only where needed. Cells are text until read as numbers.
 
 
 ### DF-5 — The INI dialect, and which settings use it
