@@ -173,7 +173,7 @@ Under each option these use INI: the editor's and the game's settings files (ste
 
 **Recommendation: (a).**
 
-**Decided 2026-12-09: (a) layered settings** (owner: "I approve layered settings"). `[Section]`, `key = value`, `;` or `#` comments, quotes only when needed, lists as `a, b, c`. A value comes from the engine's defaults, then the game's defaults file, then the user file, which holds only what the user changed. The settings files listed above move to INI when step F5 builds them.
+**Decided 2026-12-09: (a) layered settings** (owner: "I approve layered settings"), **then changed the same day to (c)** (owner: "I think layered plus Unreal style list editing would be better"). `[Section]`, `key = value`, `;` or `#` comments, quotes only when needed, lists as `a, b, c`. A value comes from the engine's defaults, then the game's defaults file, then the user file, which holds only what the user changed. A higher layer may edit an inherited list instead of replacing it: `+Key = a, b` adds the items the list lacks, `-Key = c` removes items, applied in file order. A key is either set or edited in one file, never both, and each `+` or `-` line appears once per section. A user's changed list is stored as `+`/`-` lines when they reproduce it, so items a game update adds to the defaults still reach that user; a reordered list is stored whole. The settings files listed above move to INI when step F5 builds them.
 
 ### DF-2 — The JSON library
 
@@ -199,7 +199,7 @@ Built on Windows after DF-5, as the delegated design in section 5. Games and too
 | Value tree | `Raven/Core/DataValue.hpp`: `DataValue` (null, bool, Int, UInt above the int64 range, Double, string, array, `DataObject`) with `Try*` and throwing `As*` reads; `DataObject` keeps key order and indexes its keys past 16 entries | Header only |
 | JSON | `Raven/Core/Json.hpp`: `Parse`, `ReadFile`, `Write`, `WriteFile` | `Private/Core/Json.cpp` on yyjson |
 | CSV | `Raven/Core/CsvTable.hpp`: `CsvTable` (columns, text cells, `CellInt`/`CellDouble` with the cell's position), `Csv::Parse`/`ReadFile`/`Write`/`WriteFile` | `Private/Core/CsvTable.cpp` |
-| INI | `Raven/Core/IniFile.hpp`: `IniDocument` (typed finds, edits that keep comments and order), `IniLayers` (DF-5 layering; setting a value the lower layers give removes it from the user layer), `Ini::Parse`/`ReadFile`/`Write`/`WriteFile` | `Private/Core/IniFile.cpp` |
+| INI | `Raven/Core/IniFile.hpp`: `IniDocument` (typed finds, edits that keep comments and order), `IniLayers` (DF-5 layering with `+`/`-` list edits; setting a value the lower layers give removes it from the user layer), `Ini::Parse`/`ReadFile`/`Write`/`WriteFile` | `Private/Core/IniFile.cpp` |
 | Shared | – | `Private/Core/DataText.hpp/.cpp`: UTF-8 check, line and column, the 512 MB file limit and the 128-level nesting limit |
 
 **Choices made while building (delegated).**
@@ -207,7 +207,7 @@ Built on Windows after DF-5, as the delegated design in section 5. Games and too
 - **JSON errors:** syntax errors point at the offending character (a trailing comma at the comma itself); errors found after parsing (a duplicate key, nesting past 128 levels) name the JSON path, such as `/items/3/cost`. A leading byte-order mark is skipped, which RFC 8259 permits, so this is not one of DF-3's extensions.
 - **JSON output:** four-space indents, a final newline, UTF-8 text unescaped.
 - **CSV:** blank lines are skipped; a lone empty cell in a one-column table is therefore written as `""`. A row with the wrong number of cells, a duplicate or empty column name, and an unclosed or undoubled quote are errors at their position.
-- **INI:** comments take whole lines, so values may hold `;` and `#`; keys outside a section, repeated sections and repeated keys are errors; `true`/`false` are the only booleans; values are one line, quoted only for edge spaces or a leading quote (`\"` and `\` inside); list items are quoted when they hold a comma. Edits rewrite only the edited key's line; new keys go after their section's last key, new sections at the end.
+- **INI:** comments take whole lines, so values may hold `;` and `#`; keys outside a section, repeated sections and repeated keys are errors; `true`/`false` are the only booleans; values are one line, quoted only for edge spaces or a leading quote (`\"` and `\` inside); list items are quoted when they hold a comma. `+` and `-` add only missing items and remove every copy; removing an absent item is not an error, so a mod can remove what an older default had; reading a list-edited key as a single value is an error at its first edit line. Edits rewrite only the edited key's line; new keys go after their section's last key, new sections at the end.
 
 **Measured** (Release, i7-12700H, generated tables with Korean text; three runs each, typical):
 - JSON: a 60 MB file of 400,000 objects parses into the tree in about 205 ms and writes in about 135 ms.

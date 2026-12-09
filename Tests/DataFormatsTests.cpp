@@ -144,6 +144,33 @@ namespace RavenTests
 		RAVEN_CHECK(CaptureError([] { Ini::Parse("X = 1\n", "d.ini"); }).Line() == 1);
 		RAVEN_CHECK_THROWS(Ini::Parse("[A]\nX = \"open\n", "e.ini").Find("A", "X"));
 	}
+
+	void IniListEdits()
+	{
+		// DF-5 (c): +Key adds missing items to an inherited list, -Key removes items, in file order.
+		using Items = std::vector<std::string>;
+		IniLayers layers;
+		layers.Push(Ini::Parse("[Game]\nLanguages = en, ko, \"a, b\"\nTitle = Raven\n", "Engine.ini"));
+		layers.Push(Ini::Parse("[Game]\n-Languages = ko\n+Languages = ja, en\n", "Game.ini"));
+		layers.Push(Ini::Parse("", "User.ini"));
+		RAVEN_CHECK((layers.FindList("Game", "Languages") == Items{ "en", "a, b", "ja" }));
+		const auto scalar = CaptureError([&] { layers.Find("Game", "Languages"); });
+		RAVEN_CHECK(scalar.File() == "Game.ini" && scalar.Line() == 2);
+
+		// A user change that edits can express is stored as edits, so later default items still arrive.
+		layers.SetUserList("Game", "Languages", Items{ "en", "ja", "fr" });
+		RAVEN_CHECK(Ini::Write(layers.User()) == "[Game]\n-Languages = \"a, b\"\n+Languages = fr\n");
+		RAVEN_CHECK((layers.FindList("Game", "Languages") == Items{ "en", "ja", "fr" }));
+		// A new order cannot be an edit, so the list is stored whole and replaces the edits.
+		layers.SetUserList("Game", "Languages", Items{ "ja", "en" });
+		RAVEN_CHECK(Ini::Write(layers.User()) == "[Game]\nLanguages = ja, en\n");
+		layers.SetUserList("Game", "Languages", Items{ "en", "a, b", "ja" });
+		RAVEN_CHECK(Ini::Write(layers.User()) == "[Game]\n");
+
+		RAVEN_CHECK(CaptureError([] { Ini::Parse("[A]\nX = 1\n+X = 2\n", "f.ini"); }).Line() == 3);
+		RAVEN_CHECK(CaptureError([] { Ini::Parse("[A]\n-X = 1\n-X = 2\n", "g.ini"); }).Line() == 3);
+		RAVEN_CHECK(CaptureError([] { Ini::Parse("[A]\n+ = 1\n", "h.ini"); }).Line() == 2);
+	}
 }
 
 int main()
@@ -154,5 +181,6 @@ int main()
 		RavenTests::JsonRejects();
 		RavenTests::CsvDialect();
 		RavenTests::IniLayering();
+		RavenTests::IniListEdits();
 	});
 }

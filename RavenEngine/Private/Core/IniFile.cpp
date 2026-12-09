@@ -107,6 +107,12 @@ namespace Raven
 			return out;
 		}
 
+		// The prefix that marks a list edit, file format; never change.
+		std::string_view EditPrefix(IniListEdit edit) noexcept
+		{
+			return edit == IniListEdit::Add ? "+" : "-";
+		}
+
 		std::string FormatDouble(double value)
 		{
 			if (!std::isfinite(value))
@@ -130,23 +136,29 @@ namespace Raven
 		}
 	};
 
-	const IniDocument::Line* IniDocument::FindLine(std::string_view section, std::string_view key) const noexcept
+	const IniDocument::Line* IniDocument::FindLine(std::string_view section, std::string_view key, LineKind kind) const noexcept
 	{
 		for (const auto& line : m_Lines)
-			if (line.Kind == LineKind::Key && line.Section == section && line.Key == key)
+			if (line.Kind == kind && line.Section == section && line.Key == key)
 				return &line;
 		return nullptr;
 	}
 
 	void IniDocument::FailValue(const Line& line, std::string_view message) const
 	{
-		std::string text = "INI: [" + line.Section + "] " + line.Key + ": " + std::string(message);
+		const std::string_view prefix = line.Kind == LineKind::ListAdd ? "+" : line.Kind == LineKind::ListRemove ? "-" : "";
+		std::string text = "INI: [" + line.Section + "] " + std::string(prefix) + line.Key + ": " + std::string(message);
 		throw DataFileError(m_Source, line.Number, line.Number == 0 ? 0 : line.ValueColumn, text);
 	}
 
 	bool IniDocument::Has(std::string_view section, std::string_view key) const noexcept
 	{
 		return FindLine(section, key) != nullptr;
+	}
+
+	bool IniDocument::HasListEdits(std::string_view section, std::string_view key) const noexcept
+	{
+		return FindLine(section, key, LineKind::ListAdd) || FindLine(section, key, LineKind::ListRemove);
 	}
 
 	std::vector<std::string> IniDocument::Sections() const
@@ -162,7 +174,8 @@ namespace Raven
 	{
 		std::vector<std::string> keys;
 		for (const auto& line : m_Lines)
-			if (line.Kind == LineKind::Key && line.Section == section)
+			if ((line.Kind == LineKind::Key || line.Kind == LineKind::ListAdd || line.Kind == LineKind::ListRemove) &&
+				line.Section == section && std::find(keys.begin(), keys.end(), line.Key) == keys.end())
 				keys.push_back(line.Key);
 		return keys;
 	}
@@ -189,6 +202,23 @@ namespace Raven
 		const auto* line = FindLine(section, key);
 		if (!line)
 			return std::nullopt;
+		return DecodeList(*line);
+	}
+
+	std::vector<std::pair<IniListEdit, std::vector<std::string>>> IniDocument::ListEdits(std::string_view section,
+		std::string_view key) const
+	{
+		std::vector<std::pair<IniListEdit, std::vector<std::string>>> edits;
+		for (const auto& line : m_Lines)
+			if ((line.Kind == LineKind::ListAdd || line.Kind == LineKind::ListRemove) && line.Section == section &&
+				line.Key == key)
+				edits.emplace_back(line.Kind == LineKind::ListAdd ? IniListEdit::Add : IniListEdit::Remove, DecodeList(line));
+		return edits;
+	}
+
+	std::vector<std::string> IniDocument::DecodeList(const Line& listLine) const
+	{
+		const auto* line = &listLine;
 		std::vector<std::string> items;
 		const std::string_view raw = line->Raw;
 		std::size_t index = 0;
@@ -265,21 +295,33 @@ namespace Raven
 		return number;
 	}
 
-	void IniDocument::SetRaw(std::string_view section, std::string_view key, std::string raw)
+	void IniDocument::SetRaw(std::string_view section, std::string_view key, LineKind kind, std::string raw)
 	{
 		const auto keyText = Trim(key);
 		const auto sectionText = Trim(section);
 		if (keyText.empty() || keyText != key || key.find('=') != std::string_view::npos ||
-			key.starts_with('[') || key.starts_with(';') || key.starts_with('#'))
+			key.starts_with('[') || key.starts_with(';') || key.starts_with('#') || key.starts_with('+') ||
+			key.starts_with('-'))
 			throw DataError("\"" + std::string(key) + "\" cannot be an INI key");
 		if (sectionText.empty() || sectionText != section || section.find(']') != std::string_view::npos)
 			throw DataError("\"" + std::string(section) + "\" cannot be an INI section name");
 		CheckOneLine(key);
 		CheckOneLine(section);
 
+		// A key is either set or edited with + and -, never both (the class comment).
+		if (kind == LineKind::Key)
+		{
+			RemoveLines(section, key, LineKind::ListAdd);
+			RemoveLines(section, key, LineKind::ListRemove);
+		}
+		else
+			RemoveLines(section, key, LineKind::Key);
+
+		const std::string_view prefix = kind == LineKind::ListAdd ? EditPrefix(IniListEdit::Add) :
+			kind == LineKind::ListRemove ? EditPrefix(IniListEdit::Remove) : "";
 		Line line;
-		line.Text = std::string(key) + " = " + raw;
-		line.Kind = LineKind::Key;
+		line.Text = std::string(prefix) + std::string(key) + " = " + raw;
+		line.Kind = kind;
 		line.Section = section;
 		line.Key = key;
 		line.Raw = std::move(raw);
@@ -288,7 +330,7 @@ namespace Raven
 			line.Text.pop_back();
 
 		const auto existing = std::find_if(m_Lines.begin(), m_Lines.end(), [&](const Line& candidate)
-			{ return candidate.Kind == LineKind::Key && candidate.Section == section && candidate.Key == key; });
+			{ return candidate.Kind == kind && candidate.Section == section && candidate.Key == key; });
 		if (existing != m_Lines.end())
 		{
 			*existing = std::move(line);
@@ -306,7 +348,8 @@ namespace Raven
 				haveSection = true;
 				insertAt = index + 1;
 			}
-			else if (candidate.Kind == LineKind::Key && candidate.Section == section)
+			else if (candidate.Kind != LineKind::Other && candidate.Kind != LineKind::Section &&
+				candidate.Section == section)
 				insertAt = index + 1;
 		}
 		if (!haveSection)
@@ -325,37 +368,53 @@ namespace Raven
 
 	void IniDocument::Set(std::string_view section, std::string_view key, std::string_view value)
 	{
-		SetRaw(section, key, EncodeScalar(value));
+		SetRaw(section, key, LineKind::Key, EncodeScalar(value));
 	}
 
 	void IniDocument::SetList(std::string_view section, std::string_view key, std::span<const std::string> items)
 	{
-		SetRaw(section, key, EncodeList(items));
+		SetRaw(section, key, LineKind::Key, EncodeList(items));
 	}
 
 	void IniDocument::SetBool(std::string_view section, std::string_view key, bool value)
 	{
-		SetRaw(section, key, value ? "true" : "false");
+		SetRaw(section, key, LineKind::Key, value ? "true" : "false");
 	}
 
 	void IniDocument::SetInt(std::string_view section, std::string_view key, std::int64_t value)
 	{
-		SetRaw(section, key, std::to_string(value));
+		SetRaw(section, key, LineKind::Key, std::to_string(value));
 	}
 
 	void IniDocument::SetDouble(std::string_view section, std::string_view key, double value)
 	{
-		SetRaw(section, key, FormatDouble(value));
+		SetRaw(section, key, LineKind::Key, FormatDouble(value));
+	}
+
+	void IniDocument::SetListEdit(std::string_view section, std::string_view key, IniListEdit edit,
+		std::span<const std::string> items)
+	{
+		SetRaw(section, key, edit == IniListEdit::Add ? LineKind::ListAdd : LineKind::ListRemove, EncodeList(items));
+	}
+
+	bool IniDocument::RemoveListEdit(std::string_view section, std::string_view key, IniListEdit edit)
+	{
+		return RemoveLines(section, key, edit == IniListEdit::Add ? LineKind::ListAdd : LineKind::ListRemove);
+	}
+
+	bool IniDocument::RemoveLines(std::string_view section, std::string_view key, LineKind kind)
+	{
+		const auto removed = std::erase_if(m_Lines, [&](const Line& candidate)
+			{ return candidate.Kind == kind && candidate.Section == section && candidate.Key == key; });
+		return removed != 0;
 	}
 
 	bool IniDocument::Remove(std::string_view section, std::string_view key)
 	{
-		const auto existing = std::find_if(m_Lines.begin(), m_Lines.end(), [&](const Line& candidate)
-			{ return candidate.Kind == LineKind::Key && candidate.Section == section && candidate.Key == key; });
-		if (existing == m_Lines.end())
-			return false;
-		m_Lines.erase(existing);
-		return true;
+		const bool set = RemoveLines(section, key, LineKind::Key);
+		const bool added = RemoveLines(section, key, LineKind::ListAdd);
+		const bool removed = RemoveLines(section, key, LineKind::ListRemove);
+		return set || added || removed;
 	}
 
 	void IniLayers::Push(IniDocument document)
@@ -373,46 +432,85 @@ namespace Raven
 	const IniDocument* IniLayers::FindLayer(std::string_view section, std::string_view key) const noexcept
 	{
 		for (auto layer = m_Layers.rbegin(); layer != m_Layers.rend(); ++layer)
-			if (layer->Has(section, key))
+			if (layer->Has(section, key) || layer->HasListEdits(section, key))
 				return &*layer;
 		return nullptr;
 	}
 
-	const IniDocument* IniLayers::FindBelowUser(std::string_view section, std::string_view key) const noexcept
+	const IniDocument* IniLayers::FindScalarLayer(std::string_view section, std::string_view key, std::size_t count) const
 	{
-		for (std::size_t index = m_Layers.size(); index-- > 1;)
-			if (m_Layers[index - 1].Has(section, key))
-				return &m_Layers[index - 1];
+		for (std::size_t index = std::min(count, m_Layers.size()); index-- > 0;)
+		{
+			const auto& layer = m_Layers[index];
+			if (layer.Has(section, key))
+				return &layer;
+			if (layer.HasListEdits(section, key))
+			{
+				// At the first + or - line in the file.
+				for (const auto& line : layer.m_Lines)
+					if ((line.Kind == IniDocument::LineKind::ListAdd || line.Kind == IniDocument::LineKind::ListRemove) &&
+						line.Section == section && line.Key == key)
+						layer.FailValue(line, "is edited with + or -, so it holds a list; read it as a list");
+			}
+		}
 		return nullptr;
+	}
+
+	std::optional<std::vector<std::string>> IniLayers::ComposeList(std::string_view section, std::string_view key,
+		std::size_t count) const
+	{
+		std::optional<std::vector<std::string>> list;
+		for (std::size_t index = 0; index < std::min(count, m_Layers.size()); ++index)
+		{
+			const auto& layer = m_Layers[index];
+			if (auto items = layer.FindList(section, key))
+			{
+				list = std::move(*items);
+				continue;
+			}
+			for (auto& [edit, items] : layer.ListEdits(section, key))
+			{
+				if (!list)
+					list.emplace();
+				for (auto& item : items)
+				{
+					const bool present = std::find(list->begin(), list->end(), item) != list->end();
+					if (edit == IniListEdit::Add && !present)
+						list->push_back(std::move(item));
+					else if (edit == IniListEdit::Remove)
+						std::erase(*list, item);
+				}
+			}
+		}
+		return list;
 	}
 
 	std::optional<std::string> IniLayers::Find(std::string_view section, std::string_view key) const
 	{
-		const auto* layer = FindLayer(section, key);
+		const auto* layer = FindScalarLayer(section, key, m_Layers.size());
 		return layer ? layer->Find(section, key) : std::nullopt;
 	}
 
 	std::optional<std::vector<std::string>> IniLayers::FindList(std::string_view section, std::string_view key) const
 	{
-		const auto* layer = FindLayer(section, key);
-		return layer ? layer->FindList(section, key) : std::nullopt;
+		return ComposeList(section, key, m_Layers.size());
 	}
 
 	std::optional<bool> IniLayers::FindBool(std::string_view section, std::string_view key) const
 	{
-		const auto* layer = FindLayer(section, key);
+		const auto* layer = FindScalarLayer(section, key, m_Layers.size());
 		return layer ? layer->FindBool(section, key) : std::nullopt;
 	}
 
 	std::optional<std::int64_t> IniLayers::FindInt(std::string_view section, std::string_view key) const
 	{
-		const auto* layer = FindLayer(section, key);
+		const auto* layer = FindScalarLayer(section, key, m_Layers.size());
 		return layer ? layer->FindInt(section, key) : std::nullopt;
 	}
 
 	std::optional<double> IniLayers::FindDouble(std::string_view section, std::string_view key) const
 	{
-		const auto* layer = FindLayer(section, key);
+		const auto* layer = FindScalarLayer(section, key, m_Layers.size());
 		return layer ? layer->FindDouble(section, key) : std::nullopt;
 	}
 
@@ -420,7 +518,7 @@ namespace Raven
 	void IniLayers::SetUserValue(std::string_view section, std::string_view key, const Value& value, Read read, Write write)
 	{
 		auto& user = User();
-		const auto* below = FindBelowUser(section, key);
+		const auto* below = FindScalarLayer(section, key, m_Layers.size() - 1);
 		if (below && read(*below) == value)
 			user.Remove(section, key);
 		else
@@ -436,9 +534,39 @@ namespace Raven
 
 	void IniLayers::SetUserList(std::string_view section, std::string_view key, std::span<const std::string> items)
 	{
-		SetUserValue(section, key, std::optional<std::vector<std::string>>(std::in_place, items.begin(), items.end()),
-			[&](const IniDocument& layer) { return layer.FindList(section, key); },
-			[&](IniDocument& layer) { layer.SetList(section, key, items); });
+		auto& user = User();
+		const std::vector<std::string> wanted(items.begin(), items.end());
+		const auto below = ComposeList(section, key, m_Layers.size() - 1);
+		if (below == wanted)
+		{
+			user.Remove(section, key);
+			return;
+		}
+		if (below)
+		{
+			// Store the change as + and - lines, so items the defaults add later still reach the user.
+			std::vector<std::string> removed;
+			std::vector<std::string> added;
+			for (const auto& item : *below)
+				if (std::find(wanted.begin(), wanted.end(), item) == wanted.end() &&
+					std::find(removed.begin(), removed.end(), item) == removed.end())
+					removed.push_back(item);
+			for (const auto& item : wanted)
+				if (std::find(below->begin(), below->end(), item) == below->end())
+					added.push_back(item);
+			if (removed.empty())
+				user.RemoveListEdit(section, key, IniListEdit::Remove);
+			else
+				user.SetListEdit(section, key, IniListEdit::Remove, removed);
+			if (added.empty())
+				user.RemoveListEdit(section, key, IniListEdit::Add);
+			else
+				user.SetListEdit(section, key, IniListEdit::Add, added);
+			// Edits keep the inherited order and cannot repeat an item; anything else is stored whole.
+			if (ComposeList(section, key, m_Layers.size()) == wanted)
+				return;
+		}
+		user.SetList(section, key, items);
 	}
 
 	void IniLayers::SetUserBool(std::string_view section, std::string_view key, bool value)
@@ -526,15 +654,26 @@ namespace Raven
 			const auto equals = trimmed.find('=');
 			if (equals == std::string_view::npos)
 				FailAt(source, number, columnAt(trimmed), "expected [Section], key = value, or a comment starting with ; or #");
-			const auto key = Trim(trimmed.substr(0, equals));
+			auto key = Trim(trimmed.substr(0, equals));
+			auto kind = IniDocument::LineKind::Key;
+			if (key.starts_with('+') || key.starts_with('-'))
+			{
+				kind = key.starts_with('+') ? IniDocument::LineKind::ListAdd : IniDocument::LineKind::ListRemove;
+				key = Trim(key.substr(1));
+			}
 			if (key.empty())
 				FailAt(source, number, columnAt(trimmed), "a key needs a name before =");
 			if (section.empty())
 				FailAt(source, number, columnAt(trimmed), "key \"" + std::string(key) + "\" comes before any [Section]");
-			if (document.Has(section, key))
-				FailAt(source, number, columnAt(key), "key \"" + std::string(key) + "\" appears twice in [" + section + "]");
+			if (document.FindLine(section, key, kind))
+				FailAt(source, number, columnAt(trimmed), "\"" + std::string(trimmed.substr(0, equals)) +
+					"\" appears twice in [" + section + "]");
+			const bool set = kind == IniDocument::LineKind::Key;
+			if (set ? document.HasListEdits(section, key) : document.Has(section, key))
+				FailAt(source, number, columnAt(trimmed), "key \"" + std::string(key) + "\" is both set and edited with + or - in [" +
+					section + "]; a file does one or the other");
 			const auto raw = Trim(trimmed.substr(equals + 1));
-			line.Kind = IniDocument::LineKind::Key;
+			line.Kind = kind;
 			line.Section = section;
 			line.Key = key;
 			line.Raw = raw;
