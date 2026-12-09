@@ -270,6 +270,8 @@ How a translated text holds its arguments, plurals and numbers.
 
 **Recommendation: (a).** Either way `UiText` arguments gain numbers beside text, so plurals and number styles are chosen per language (delegated, follows from the choice).
 
+**Decided 2026-12-09: (a)** (owner: "Approve a"). The owner added at the same time: since string tables are JSON, the engine provides JSON reading and writing wrapped in a proper class, and readers for other data formats too (JSON and CSV first), chosen from research on the formats others use ([DataFormats.md](DataFormats.md)).
+
 ## 6. Delegated technical choices (recorded for confirmation at the joint review)
 
 Made by business alignment and expandability (owner, 2026-11-25).
@@ -457,4 +459,4 @@ The "Before the next milestone" row of `TODO.md`, built before any editor code.
 
 **ICU `i18n` (2026-12-09, the owner's yes to the download):** `icu4c-79.1-sources.tgz` was fetched again (28,162,455 bytes; SHA-256 equal to the 2026-11-25 record; its `common` byte-identical to the vendored copy). `scripts/UpdateIcu.cmake` now also copies `source/i18n`, unmodified, and the data list adds `plurals.res` and `pluralRanges.res` (40 items, 3,493,072 bytes, 40 KB more). `cmake/RavenIcu.cmake` builds `RavenIcuI18n` beside `RavenIcu`, with formatting no longer compiled out (plural rules are part of it) and `advapi32` linked on Windows as ICU's own build does; the text stack links it. A temporary probe against the filtered data gave CLDR's forms for English, Korean, Russian, Arabic, French, Polish and Japanese (Russian 21 "one", Arabic 0 "zero" and 11 "many", French 0 and 1.5 "one"). Debug and Release build with no warnings, CPU tests 9/9 in both, `DeterminismCheck` passes, the vendored check matches all 16 folders, and the widget test screen still shapes Korean and mixed Arabic and Latin.
 
-**Open:** string tables (the per-language files behind `UiText`) are JSON files, one per language (ED-D, 2026-12-09); they wait for the owner's choice of message syntax (ED-E). Locale number symbols join the data only if messages format numbers. The widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).
+**Open:** string tables (the per-language files behind `UiText`) are JSON files, one per language (ED-D, 2026-12-09); messages use ICU MessageFormat (ED-E, 2026-12-09). They wait for the data-format readers the owner asked for the same day ([DataFormats.md](DataFormats.md)). Locale number symbols join the data only if messages format numbers. The widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).

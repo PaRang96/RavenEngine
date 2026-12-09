@@ -1,0 +1,125 @@
+# Data file formats: research and decisions
+
+Status: **research done 2026-12-09; decisions DF-1 to DF-4 open, brought to the owner one at a time.**
+
+The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
+
+## 1. What the engine has today
+
+Every engine reader is hand-written. Third-party text parsers are used only inside importers: cgltf (glTF JSON, with its own internal jsmn tokenizer), ufbx (FBX) and stb_image (the Radiance `.hdr` header). No engine code reads or writes JSON or CSV outside those; Python scripts read the JSON build profiles and the frame-trace CSV.
+
+| Format | Reader | Writer | Kind | Errors |
+| --- | --- | --- | --- | --- |
+| `raven-project 3` | `Scene/SceneProject.cpp` `Decode` | `ProjectText::FormatSettings`, `ProjectUpgrade`, `PlayerContent` | Line reader | Line only |
+| `.ravenasset` sidecars and part tables | `Assets/ContentIndex.cpp` `ParseSidecar` | `FormatSidecar` | Line reader | Line only |
+| `.ravensound` | `Audio/SoundEvent.cpp` `ParseSoundEvent` | Arena tool | Line reader; `#` cut even inside quotes | Line only |
+| `.ravenmaterial` | `Renderer/MaterialFile.cpp` `ParseMaterial` | `GltfModel.cpp` | Line reader; `#` cut even inside quotes | Line only |
+| Scene text (`dump`/`apply`) and user data text (settings, bindings) | `Scene/SceneFile.cpp` `FromText` (the only real tokenizer) | `ToText` | Tokenizer with escapes | The offending line's text, no number |
+| `.ravenlaunch`, `WatchedInputs.txt`, DXC `.d` | Host, GameModule, ShaderLibrary | Scripts, CMake, DXC | Prefix and line splitters | None |
+| Frame trace CSV | Python only | `Core/FrameTrace.cpp` (its own `Quote`; system names are written unquoted) | Writer only | n/a |
+
+Shared helpers are few: `Core/TextFormat` `StripComment` (used by two of the four line readers), `Files::ReadText`/`WriteAtomic`, `PathText`. Number parsing, quoting and shortest-number writing exist only as file-local copies (`SceneFile.cpp`, `FrameTrace.cpp`). The code-quality item CQ2-DATA-10 already proposes one shared line reader for the four `raven-*` formats.
+
+## 2. What others use
+
+| Engine or game | Settings | Designer tables | Strings | Exchange with outside tools |
+| --- | --- | --- | --- | --- |
+| Unreal 5 | Layered `.ini` | DataTables imported from CSV or JSON | String tables in CSV; pipeline files in JSON | PO export and import |
+| Unity 6 | PlayerPrefs (registry) | Its own YAML for assets | Localization package tables | CSV, XLIFF 1.2/2.0, Google Sheets |
+| Godot 4 | ConfigFile (INI-like, "not standardized") | `.tres` text resources | CSV (plural columns since 4.6) or PO | PO, CSV from spreadsheets |
+| O3DE | JSON settings registry with JSON Patch | – | – | – |
+| Flax | JSON | JSON assets | JSON string tables | PO import |
+| Defold | INI | Protobuf text | Community JSON, Lua or CSV | Sheets → JSON (community) |
+| Bevy | – | RON scenes; a community plugin adds JSON, TOML, YAML, CSV, XML | – | – |
+| Paradox (Clausewitz) | – | Own `key = { }` script | `.yml` that is not real YAML (UTF-8 with BOM) | Community validators |
+| StarCraft II / Warcraft III | – | SC2 XML; WC3 SLK spreadsheets | `key=value` text per language | Excel |
+| Factorio | `config.ini` | Lua prototypes | INI-like `.cfg` per language | – |
+| RimWorld | – | XML Defs with XML patches | XML per language | – |
+| Total War | – | Binary tables | Binary | Mod tool exports TSV for Excel |
+
+Sources: Unreal configuration files, data-driven gameplay, DataTable Python API, string tables and localization tools (dev.epicgames.com); Unity text scene format, PlayerPrefs, Localization XLIFF and changelog (docs.unity.com, docs.unity3d.com); Godot ConfigFile, TSCN, localization with spreadsheets and gettext (docs.godotengine.org); O3DE settings (docs.o3de.org); Flax localization (docs.flaxengine.com); Defold project settings (defold.com); bevy_scene and bevy_common_assets (docs.rs); cwtools, Steam and Paradox forums; s2editor-guides; war3mpq SLK; Factorio mod structure and localisation (lua-api.factorio.com, wiki.factorio.com); RimWorld wiki; RPFM manual.
+
+**The pattern.**
+- Designers keep tables in Google Sheets or Excel. A CSV or JSON export is committed to version control and loaded by the game; Hutch, Bugnet and a GDC spreadsheet microtalk describe this. Unreal's DataTables and Godot's CSV translations follow the same model.
+- Settings are mostly an engine's own INI dialect.
+- Long-lived mod scenes prefer hand-edited text that diffs and patches well: XML, their own script, or Lua.
+
+**Translation services** (from each service's format documentation):
+- **Crowdin:** JSON, XLSX, ARB, XLIFF 1.2/2.0, PO and CSV. Its JSON and XLSX pages say plurals are not supported there, and its ICU support is *unverified*.
+- **Lokalise:** flat, nested and structured JSON, ARB, CSV, XLSX, PO, YAML and XLIFF 1.2.
+- **Phrase:** XLIFF 1.2/2.0 and i18next JSON. Its ICU support is *unverified*.
+- **Smartling:** CSV, PO, ICU MessageFormat, JSON, XLIFF 1.2/2.0, XLSX and YAML.
+- **Weblate:** PO, XLIFF, CSV, XLSX, ARB, i18next JSON, Format.JS JSON (which is ICU MessageFormat), TOML, INI and YAML.
+
+Vendor guidance favours XLIFF for professional translation tools, and CSV or XLSX with context and comment columns for translators who work in spreadsheets (gridly.com, moddb.com localization-kit tutorial).
+
+**Correction to the ED-E comparison.** It said translation services check ICU MessageFormat inside JSON. That is confirmed for Smartling and Weblate, but *unverified* for Crowdin and Phrase. The choice of ICU MessageFormat stands: it is the one plural syntax every one of these services can carry, whether as ICU in JSON or through an XLIFF or CSV export. Plural forms inside plain JSON depend on the service.
+
+## 3. Formats
+
+| Format | Standard | Strengths | Weaknesses | Typical game use |
+| --- | --- | --- | --- | --- |
+| JSON | RFC 8259 / ECMA-404, stable | Universal; every tool and translation service reads it | No comments, no trailing commas, no integer/float distinction | Tables, string tables, saves, settings |
+| JSONC / JSON5 | JSONC: community draft; JSON5 1.0.0 (2018) | Comments and trailing commas for hand editing | Dialects differ; outside tools may reject them | Hand-edited config (VS Code) |
+| CSV | RFC 4180 (informational, 2005); no single master spec | What spreadsheets and vendors exchange | Excel uses `;` in many locales, saves the system code page unless "CSV UTF-8" is chosen, and needs a BOM to open UTF-8 correctly | Designer tables, string tables |
+| TSV | No formal spec | No quoting trouble for ordinary text | Tabs and newlines in text need escaping | Mod-tool table export |
+| XML | W3C XML 1.0, stable | Schemas; XLIFF is XML; patching | Verbose | Mod data (RimWorld, SC2), XLIFF |
+| YAML | 1.2.2 (2021) | Readable | Large spec; 1.1's `no`/`yes` booleans (the "Norway problem"); unsafe loaders; alias bombs | Unity and Stride assets |
+| TOML | v1.1.0 (December 2025) | Typed, unambiguous, comments | Awkward for deep or row data | Settings |
+| INI | None | Trivial; familiar to players | Every implementation is a dialect | Engine and player settings |
+| XLIFF | 2.1 OASIS Standard (2018); 2.2 Committee Specification (2025) | Built for translation exchange; keeps tags intact | XML; only for translation | Exchange with translation vendors |
+| CBOR / MessagePack / FlatBuffers | RFC 8949 / community spec / Google | Compact binary | Not readable | Runtime and network data |
+
+Sources: rfc-editor.org (RFC 8259, RFC 8949), spec.json5.org, jsonc.org, datatracker.ietf.org (RFC 4180), iana.org text/csv, learn.microsoft.com (Excel CSV), yaml.org (1.2.2, bool type), toml.io v1.1.0, docs.oasis-open.org (XLIFF 2.2), blog.unicode.org (CLDR 47 and MessageFormat 2).
+
+## 4. Libraries (C++, checked on GitHub releases 2026-12-09)
+
+**JSON**
+
+| Library | License | Latest | Read / write | Line, column | Comments, trailing commas | Numbers | Speed (published) | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **yyjson** | MIT | 0.13.0, 2026-09-08 | Immutable and mutable DOM; pretty output; keeps document order | `yyjson_locate_pos` | Flags; full JSON5 optional | Exact int64, uint64, double; round-trip output | Parse 1.7–2.4 GB/s, write 1.4–2.0 GB/s | One `.c` and one `.h`, C89; validates UTF-8; allocator hook; error codes. Used by DuckDB |
+| nlohmann/json | MIT | 3.12.0, 2025-04-11 | DOM and SAX | Yes | Comments; trailing commas unreleased | Exact; round-trip | About 80 MB/s | Most widely used; slow parse and heavy compile |
+| simdjson | Apache-2.0 / MIT | 5.4.1, 2026-12-05 | Mostly read; writer new and changing | No | No | Exact | Several GB/s | Input needs padding |
+| glaze | MIT | 9.1.0, 2026-10-28 | Reflection into structs | Yes | Read only | Exact | About 1.2 GB/s | C++23 templates, slow compiles, fast-moving API |
+| RapidJSON | MIT | 1.1.0, **2016** | DOM and SAX | Offset only | Flags | Exact | 0.3–0.8 GB/s | Two 2024 CVEs fixed only in unreleased code; used by O3DE |
+| Boost.JSON, jsoncons | BSL-1.0 | Current | DOM and streaming | No / yes | Yes | Exact | Mid-range | Boost dependencies / heavy headers |
+
+Unreal, Godot and Unity each have their own JSON code.
+
+**CSV.** Unreal (`FCsvParser`) and Godot (`get_csv_line` / `store_csv_line`) write their own. RFC 4180 needs quoted fields, doubled quotes, line breaks inside quotes, CRLF or LF and a BOM skip: a few hundred lines, with exact line and column in errors. The best library, if wanted, is vincentlaucsb/csv-parser (MIT, 5.8.0, 2026-11-12). rapidcsv handles quoted line breaks only behind an option, and fast-cpp-csv-parser not at all.
+
+**Others, for later.**
+- **XML:** pugixml (MIT, 1.16, 2026-06-16; errors give a byte offset, which the wrapper turns into line and column).
+- **TOML:** toml++ (MIT, 3.5.1, 2026-11-22; TOML 1.1).
+- **YAML:** rapidyaml (MIT, 0.16.0, 2026-07-22; about 30× yaml-cpp).
+- **INI:** inih (BSD-3, read only).
+
+Sources: each project's GitHub repository and releases page (ibireme/yyjson, nlohmann/json, simdjson/simdjson, stephenberry/glaze, Tencent/rapidjson with its CVE issues and NVD CVE-2024-38517, boost.org, danielaparker/jsoncons, vincentlaucsb/csv-parser, d99kris/rapidcsv, ben-strasser/fast-cpp-csv-parser, zeux/pugixml, marzer/tomlplusplus, biojppm/rapidyaml, benhoyt/inih). The speed figures are the projects' own tables.
+
+## 5. Shape of the engine classes (delegated technical design)
+
+- **One value tree for tree formats.** It holds null, bool, signed and unsigned integers, double, string, array, and an object that keeps its key order. JSON reads and writes it; XML or TOML can read into it later.
+- **CSV gets its own table class.** A table is rows of text cells with a header, not a tree. It converts cells to numbers on request, and reports errors with row and column.
+- **Errors.** Every reader throws a data-file error naming the file, line and column.
+- **Writing.** Output is deterministic: document key order, shortest exact numbers, LF line endings, UTF-8. A file then diffs cleanly in version control and reads back to the same values.
+- **Library behind a seam.** A third-party parser stays behind the engine's class in `Private/` (the vendoring rule), so games see only Raven types. Public headers sit beside `Files.hpp` under `Raven/Core/`, since games and tools read designer tables too.
+- **Existing formats stay as they are.** The `raven-*` line formats and the scene text are Raven's own and keep their readers. Their shared line reader stays the separate CQ2-DATA-10 item. The frame-trace CSV writer and the Python build profiles move to the new classes when next touched.
+
+## 6. Decisions for the owner
+
+Four decisions, brought one at a time:
+- **DF-1** (scope): which formats are supported, and when.
+- **DF-2** (licence and download): the JSON library.
+- **DF-3** (designer-visible): what JSON files may contain beyond standard JSON.
+- **DF-4** (designer-visible): the CSV dialect and encoding.
+
+### DF-1 — Which formats, and when
+
+| Option | Strength | Cost |
+| --- | --- | --- |
+| **(a) JSON and CSV now; XML (with XLIFF) when translation vendors or mods need it; TOML, YAML and INI not planned** | Covers what every engine and translation service shares (tables, string tables, spreadsheets); XML has two real triggers (vendor XLIFF, RimWorld-style mod data) | Hand-edited settings stay in Raven's scene text; vendors who insist on XLIFF wait for the trigger |
+| (b) JSON, CSV and XML now | XLIFF and mod data ready early | A library and a reader nothing uses yet |
+| (c) JSON, CSV, XML, TOML and YAML now | Every common format | Three readers without a user; YAML's safety and ambiguity problems |
+
+**Recommendation: (a).**
