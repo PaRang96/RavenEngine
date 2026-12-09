@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; decisions DF-1 to DF-4 open, brought to the owner one at a time.**
+Status: **research done 2026-12-09; DF-1 decided 2026-12-09; DF-2 to DF-5 open, brought to the owner one at a time.**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -108,11 +108,12 @@ Sources: each project's GitHub repository and releases page (ibireme/yyjson, nlo
 
 ## 6. Decisions for the owner
 
-Four decisions, brought one at a time:
-- **DF-1** (scope): which formats are supported, and when.
+Five decisions, brought one at a time:
+- **DF-1** (scope): which formats are supported, and when. *Decided 2026-12-09.*
 - **DF-2** (licence and download): the JSON library.
 - **DF-3** (designer-visible): what JSON files may contain beyond standard JSON.
 - **DF-4** (designer-visible): the CSV dialect and encoding.
+- **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it.
 
 ### DF-1 — Which formats, and when
 
@@ -121,5 +122,24 @@ Four decisions, brought one at a time:
 | **(a) JSON and CSV now; XML (with XLIFF) when translation vendors or mods need it; TOML, YAML and INI not planned** | Covers what every engine and translation service shares (tables, string tables, spreadsheets); XML has two real triggers (vendor XLIFF, RimWorld-style mod data) | Hand-edited settings stay in Raven's scene text; vendors who insist on XLIFF wait for the trigger |
 | (b) JSON, CSV and XML now | XLIFF and mod data ready early | A library and a reader nothing uses yet |
 | (c) JSON, CSV, XML, TOML and YAML now | Every common format | Three readers without a user; YAML's safety and ambiguity problems |
+
+**Recommendation: (a).**
+
+**Decided 2026-12-09: (a) plus INI** (owner: "A approved + ini. I found ini is good for settings, from my past experience. Json become too long when writing setup files"). JSON and CSV for data, INI for settings files, XML when XLIFF or mod data needs it; TOML and YAML are not planned. INI has no standard, so Raven defines its dialect (DF-5).
+
+**INI readers (research for DF-5).**
+- **Settings in other engines:** Unreal layers `.ini` files (engine base, then project defaults, then the saved user file, each overriding the one before), and arrays take `+` and `-` prefixes. Godot's ConfigFile is INI-like with typed values. Defold, Skyrim and Factorio use plain `key = value` sections.
+- **Libraries:** inih (BSD-3) reads only and reports the first error's line. mINI (MIT) writes and keeps formatting, but reports no error position.
+- **Raven's reader (delegated):** an INI reader and writer of Raven's own, like CSV's. It gives line and column in errors, and when it rewrites a file it keeps the comments and key order, so a hand-edited file survives the engine saving one changed value.
+
+### DF-5 — The INI dialect, and which settings use it
+
+| Option | What a designer or player sees | Strength | Cost |
+| --- | --- | --- | --- |
+| **(a) Layered settings** | `[Section]`, `key = value`, `;` or `#` comments, quotes only when a value needs them, lists as `a, b, c`. The engine's defaults, then the game's defaults file, then a user file that holds only the values the user changed | Short files; a game update changes defaults without overwriting a player's choices; a player's file shows only what they changed | Finding a value's origin means looking at up to three files (the editor can show it) |
+| (b) One full file per scope | The same syntax; each file holds every setting | Each file is complete on its own | Long user files; a new default never reaches players who saved once |
+| (c) Unreal-style arrays as well | (a) plus `+key`/`-key` to add to and remove from lists across layers | Lists can be extended by a game or mod without copying them | A rule designers must learn; few settings are lists |
+
+Under each option these use INI: the editor's and the game's settings files (step F5), the player's graphics settings and key bindings (today `Graphics.ravendata.txt` and `Bindings.ravendata.txt` in Raven's scene text), and the player package's launch file. Saves, profiles and the project file stay in their current formats.
 
 **Recommendation: (a).**
