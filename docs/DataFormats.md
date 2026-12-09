@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; DF-1 and DF-2 decided 2026-12-09, yyjson vendored; DF-3 to DF-5 open, brought to the owner one at a time.**
+Status: **research done 2026-12-09; DF-1 to DF-3 decided 2026-12-09, yyjson vendored; DF-4 and DF-5 open, brought to the owner one at a time.**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -111,7 +111,7 @@ Sources: each project's GitHub repository and releases page (ibireme/yyjson, nlo
 Five decisions, brought one at a time:
 - **DF-1** (scope): which formats are supported, and when. *Decided 2026-12-09.*
 - **DF-2** (licence and download): the JSON library. *Decided 2026-12-09.*
-- **DF-3** (designer-visible): what JSON files may contain beyond standard JSON.
+- **DF-3** (designer-visible): what JSON files may contain beyond standard JSON. *Decided 2026-12-09.*
 - **DF-4** (designer-visible): the CSV dialect and encoding.
 - **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it.
 
@@ -140,7 +140,24 @@ Five decisions, brought one at a time:
 | (b) Standard JSON only | Exactly RFC 8259 | Every tool, spreadsheet exporter and translation service reads every file | No way to leave a note in a table; a stray comma is an error |
 | (c) JSON5 | (a) plus unquoted keys, single quotes, hex numbers, `Infinity` and `NaN` | Shortest to type by hand | Many tools and translation services reject it; two styles of the same table in one project |
 
-**Recommendation: (a).** yyjson reads all three; the choice is which reader flags Raven turns on.
+**First recommendation: (a).** yyjson reads all three; the choice is which reader flags Raven turns on.
+
+The owner asked why JSON needs comments at all. Reconsidered, the recommendation changed to (b): comments in JSON are mostly a developer-tool habit (VS Code's settings, `tsconfig.json`), and Raven's hand-edited files are INI since DF-1, which has comments. Tables and string tables are mostly written by tools, translation services expect standard JSON, and comments would vanish silently whenever the engine re-saved a file. Unreal's project and plugin files and Unity's package manifest are standard JSON too. Notes for translators and designers go in a field instead (Chrome's `messages.json` uses `"description"`, Flutter's ARB `"@key"` entries), which survives every tool.
+
+**Decided 2026-12-09: (b) standard JSON only** (owner: "B approved"). Raven's JSON reader turns on no extension flags: a comment or a trailing comma is an error naming the file, line and column. Notes go in a field such as `"description"`, defined with the string-table layout.
+
+### DF-4 — The CSV dialect and encoding
+
+Excel on Korean Windows (the laptop's locale) shows the problem: its default "CSV" save writes the system code page (CP949), not UTF-8, and it opens a UTF-8 file without a byte-order mark (BOM) as CP949, so Hangul turns to garbage. Its "CSV UTF-8 (Comma delimited)" save writes UTF-8 with a BOM, CRLF line endings and RFC 4180 quoting. Google Sheets exports UTF-8 without a BOM.
+
+| Option | What a designer sees | Strength | Cost |
+| --- | --- | --- | --- |
+| **(a) Excel's "CSV UTF-8" exactly** | Comma separators, RFC 4180 quoting, the first row names the columns, UTF-8. Raven reads files with or without a BOM and with CRLF or LF; a file that is not UTF-8 is an error saying to save as "CSV UTF-8". Raven writes a BOM, CRLF and quotes only where needed | A Raven-written file opens correctly in Excel by double-click, in every language; saving it back from Excel changes only the edited cells; Google Sheets exports read as they are | Designers must pick "CSV UTF-8" in Excel's Save As once; the error message says so |
+| (b) UTF-8 without a BOM | The same, but Raven writes no BOM | Cleanest for scripts and command-line tools | A Raven-written file opened in Korean Excel shows garbled Hangul |
+| (c) Also accept the system code page and `;` separators | Any Excel save works | No Save As step | The reader must guess the encoding, and a file can be valid in two; the same file reads differently on PCs with other locales; ICU's converter data adds size. A silent misread is worse than a clear error |
+
+**Recommendation: (a).** Cells stay text until code asks for a number, so `007` or a long ID is never changed the way Excel's own display changes it.
+
 
 ### DF-5 — The INI dialect, and which settings use it
 
