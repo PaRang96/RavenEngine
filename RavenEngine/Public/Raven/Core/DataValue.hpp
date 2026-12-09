@@ -55,7 +55,7 @@ namespace Raven
 
 		std::size_t Size() const noexcept;
 		bool Empty() const noexcept;
-		void Reserve(std::size_t count) { m_Entries.reserve(count); }
+		void Reserve(std::size_t count);
 		const DataValue* Find(std::string_view key) const;
 		DataValue* Find(std::string_view key);
 		// Replaces the value of an existing key in place, or adds the key last.
@@ -213,6 +213,8 @@ namespace Raven
 
 	inline std::size_t DataObject::Size() const noexcept { return m_Entries.size(); }
 	inline bool DataObject::Empty() const noexcept { return m_Entries.empty(); }
+	// Defined after DataValue: reserving needs the complete entry type.
+	inline void DataObject::Reserve(std::size_t count) { m_Entries.reserve(count); }
 	inline std::span<const DataObject::Entry> DataObject::Entries() const noexcept { return m_Entries; }
 	inline std::vector<DataObject::Entry>::const_iterator DataObject::begin() const noexcept { return m_Entries.begin(); }
 	inline std::vector<DataObject::Entry>::const_iterator DataObject::end() const noexcept { return m_Entries.end(); }

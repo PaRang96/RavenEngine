@@ -393,7 +393,9 @@ namespace Raven
 		if (m_Open)
 			throw std::logic_error("An edit step is already open");
 		RequireScene();
-		m_Open.emplace();
+		// Assigned rather than emplaced: Clang judges a nested struct with member defaults not default-constructible
+		// inside its enclosing class, which rejects optional::emplace().
+		m_Open = Step{};
 		m_Open->Label = std::move(label);
 	}
 
