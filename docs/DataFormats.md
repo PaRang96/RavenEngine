@@ -132,6 +132,16 @@ Five decisions, brought one at a time:
 - **Libraries:** inih (BSD-3) reads only and reports the first error's line. mINI (MIT) writes and keeps formatting, but reports no error position.
 - **Raven's reader (delegated):** an INI reader and writer of Raven's own, like CSV's. It gives line and column in errors, and when it rewrites a file it keeps the comments and key order, so a hand-edited file survives the engine saving one changed value.
 
+### DF-3 — What JSON files may contain beyond standard JSON
+
+| Option | What a designer sees | Strength | Cost |
+| --- | --- | --- | --- |
+| **(a) Comments and trailing commas when reading; Raven writes standard JSON** | `// note` and `/* note */` anywhere, and a comma after the last item, as in VS Code's own settings files ("JSON with Comments") | Hand-made tables can explain themselves; adding a row never breaks on a missing comma; editors already colour it | A file the engine re-saves loses its comments; files for translation services must stay standard (a check warns) |
+| (b) Standard JSON only | Exactly RFC 8259 | Every tool, spreadsheet exporter and translation service reads every file | No way to leave a note in a table; a stray comma is an error |
+| (c) JSON5 | (a) plus unquoted keys, single quotes, hex numbers, `Infinity` and `NaN` | Shortest to type by hand | Many tools and translation services reject it; two styles of the same table in one project |
+
+**Recommendation: (a).** yyjson reads all three; the choice is which reader flags Raven turns on.
+
 ### DF-5 — The INI dialect, and which settings use it
 
 | Option | What a designer or player sees | Strength | Cost |
