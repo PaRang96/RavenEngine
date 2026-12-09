@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; DF-1 to DF-5 decided 2026-12-09, yyjson vendored.**
+Status: **research done 2026-12-09; DF-1 to DF-5 decided 2026-12-09; yyjson vendored and the JSON, CSV and INI classes built the same day (section 7).**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -188,3 +188,31 @@ Under each option these use INI: the editor's and the game's settings files (ste
 **Decided 2026-12-09: (a)** (owner: "Approve a. Proceed with it"). yyjson 0.13.0 was downloaded the same day (three files, 756,745 bytes; hashes in `ThirdParty/yyjson/README.md`) and vendored unmodified, with its settings in `cmake/RavenYyjson.cmake` and `scripts/UpdateYyjson.cmake` to replace it. It builds as the static `RavenYyjson`, linked privately into RavenCore; its own file functions are compiled out, since Raven reads and writes files itself.
 
 **No other library is needed for DF-1's formats (delegated, 2026-12-09).** CSV and INI get Raven's own readers and writers (section 4 and DF-1's INI research): CSV is a few hundred lines with exact error positions, and no INI library both writes files keeping comments and reports where a mistake is. ICU, already vendored, covers MessageFormat and plurals in string tables. XML, when its trigger comes, would bring pugixml, asked for as its own download then.
+
+## 7. Implementation (2026-12-09)
+
+Built on Windows after DF-5, as the delegated design in section 5. Games and tools include only Raven's headers; yyjson stays in `Private/Core/Json.cpp`.
+
+| Piece | Public header | Implementation |
+| --- | --- | --- |
+| Errors | `Raven/Core/DataError.hpp`: `DataError` (moved from `Private/`) and `DataFileError` with file, line and column, printed as `file(line,column): message` so Visual Studio can jump to it | – |
+| Value tree | `Raven/Core/DataValue.hpp`: `DataValue` (null, bool, Int, UInt above the int64 range, Double, string, array, `DataObject`) with `Try*` and throwing `As*` reads; `DataObject` keeps key order and indexes its keys past 16 entries | Header only |
+| JSON | `Raven/Core/Json.hpp`: `Parse`, `ReadFile`, `Write`, `WriteFile` | `Private/Core/Json.cpp` on yyjson |
+| CSV | `Raven/Core/CsvTable.hpp`: `CsvTable` (columns, text cells, `CellInt`/`CellDouble` with the cell's position), `Csv::Parse`/`ReadFile`/`Write`/`WriteFile` | `Private/Core/CsvTable.cpp` |
+| INI | `Raven/Core/IniFile.hpp`: `IniDocument` (typed finds, edits that keep comments and order), `IniLayers` (DF-5 layering; setting a value the lower layers give removes it from the user layer), `Ini::Parse`/`ReadFile`/`Write`/`WriteFile` | `Private/Core/IniFile.cpp` |
+| Shared | – | `Private/Core/DataText.hpp/.cpp`: UTF-8 check, line and column, the 512 MB file limit and the 128-level nesting limit |
+
+**Choices made while building (delegated).**
+- **JSON numbers:** Int never reads from a Double, so `1.5` in a count is an error, not a silent 1; Double reads accept whole numbers. A whole number beyond 64 bits is an error naming its path, not a rounded double.
+- **JSON errors:** syntax errors point at the offending character (a trailing comma at the comma itself); errors found after parsing (a duplicate key, nesting past 128 levels) name the JSON path, such as `/items/3/cost`. A leading byte-order mark is skipped, which RFC 8259 permits, so this is not one of DF-3's extensions.
+- **JSON output:** four-space indents, a final newline, UTF-8 text unescaped.
+- **CSV:** blank lines are skipped; a lone empty cell in a one-column table is therefore written as `""`. A row with the wrong number of cells, a duplicate or empty column name, and an unclosed or undoubled quote are errors at their position.
+- **INI:** comments take whole lines, so values may hold `;` and `#`; keys outside a section, repeated sections and repeated keys are errors; `true`/`false` are the only booleans; values are one line, quoted only for edge spaces or a leading quote (`\"` and `\` inside); list items are quoted when they hold a comma. Edits rewrite only the edited key's line; new keys go after their section's last key, new sections at the end.
+
+**Measured** (Release, i7-12700H, generated tables with Korean text; three runs each, typical):
+- JSON: a 60 MB file of 400,000 objects parses into the tree in about 205 ms and writes in about 135 ms.
+- CSV: a 24 MB file of 400,000 rows and 5 columns parses in about 145 ms and writes in about 60 ms.
+- Two fixes found by the measurement are in: the object index is allocated only past 16 keys (an empty standard map allocates on MSVC, which made JSON 2.6 times slower), and CSV columns are counted once per line instead of once per cell (1.6 times faster).
+- Debug is about 20 times slower in Raven's own code (a 14 MB JSON file in 1.3 s, a 5 MB CSV in 1.05 s). Trigger: when a game's tables or string tables take more than a second to load in Debug, compile these four files optimized in Debug, as the text libraries are (`RAVEN_TEXT_OPTIMIZE_DEBUG`).
+
+**Checked:** Debug and Release build without warnings; `Tests/DataFormatsTests.cpp` (CPU) guards the decided dialects, round trips and error positions for string tables and the F5 settings files, and failed once on a wrong expected position before passing; GCC 13 compiles the new files without warnings (`-Wall -Wextra`, WSL syntax check). Not yet used by engine code: string tables and the F5 settings files are the first users.

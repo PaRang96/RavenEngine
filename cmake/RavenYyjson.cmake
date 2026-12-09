@@ -1,7 +1,7 @@
 # yyjson 0.13.0: the JSON reader and writer behind Raven's own JSON classes (docs/DataFormats.md, DF-2).
 #
 # ThirdParty/yyjson is an unmodified upstream copy, replaced only by scripts/UpdateYyjson.cmake. Every
-# Raven setting lives in this file. Only the JSON classes under Private/ include it; games and public
+# Raven setting lives in this file. Only Private/Core/Json.cpp includes it; games and public
 # headers see Raven's value tree, never yyjson.
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/RavenThirdParty.cmake")
