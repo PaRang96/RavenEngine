@@ -207,7 +207,7 @@ The editor stays in the engine's process (section 6, T1). A separate editor proc
 
 ## 5. Owner decisions
 
-Three decisions. They change scope or what a designer sees.
+Three decisions at the start, and two for string tables during F4 (ED-D, ED-E). They change scope or what a designer or translator sees.
 
 ### ED-A — What can be tried by hand at the end of M9
 
@@ -243,6 +243,32 @@ Three decisions. They change scope or what a designer sees.
 **Recommendation: (a),** with pushes only on the owner's approval.
 
 **Decided 2026-12-08: (a)** (owner: "Directly, one review").
+
+### ED-D — The file format of string tables (F4)
+
+One file per language, each entry a key and its translated text.
+
+| Option | Strength | Cost |
+| --- | --- | --- |
+| **(a) JSON, one file per language** | The translation services studios use (Crowdin, Lokalise, Phrase) import and export it directly; no converter | No comments, so translator notes go in a separate field; quotes are escaped |
+| (b) Gettext PO | The long-standing open-source standard; every tool reads it; translator notes built in | Its own plural system, which clashes with ICU's CLDR rules: two plural systems to keep |
+| (c) Raven's own text format | Easiest to read and compare between versions; comments, like the scene and project text | Every translation service needs a converter Raven writes and keeps |
+
+**Recommendation: (a).**
+
+**Decided 2026-12-09: (a)** (owner: "Json").
+
+### ED-E — The message syntax of string tables (F4)
+
+How a translated text holds its arguments, plurals and numbers.
+
+| Option | Example | Strength | Cost |
+| --- | --- | --- | --- |
+| **(a) ICU MessageFormat** | `{0, plural, one {# drone} other {# drones}}` | The syntax translation services check inside JSON, showing each language's plural forms to translators; ICU's stable implementation is in the vendored `i18n`; Arena's existing `Score {0}` is already valid | Translators must keep braces and apostrophes intact (the services check them); numbers in each language's style need that language's number symbols in the data, a few KB each |
+| (b) MessageFormat 2 | `.input {$n :number} .match $n one {{{$n} drone}} * {{{$n} drones}}` | Unicode's successor, cleaner and more expressive | ICU 79's C++ version is still a technology preview (its header says so); few translation services support it yet |
+| (c) Plural keys | `"drones_one": "{0} drone"`, `"drones_other": "{0} drones"` | Simplest for translators; some services read it | Raven's own picking rules; no gender or other choices; numbers not in each language's style unless added |
+
+**Recommendation: (a).** Either way `UiText` arguments gain numbers beside text, so plurals and number styles are chosen per language (delegated, follows from the choice).
 
 ## 6. Delegated technical choices (recorded for confirmation at the joint review)
 
@@ -431,4 +457,4 @@ The "Before the next milestone" row of `TODO.md`, built before any editor code.
 
 **ICU `i18n` (2026-12-09, the owner's yes to the download):** `icu4c-79.1-sources.tgz` was fetched again (28,162,455 bytes; SHA-256 equal to the 2026-11-25 record; its `common` byte-identical to the vendored copy). `scripts/UpdateIcu.cmake` now also copies `source/i18n`, unmodified, and the data list adds `plurals.res` and `pluralRanges.res` (40 items, 3,493,072 bytes, 40 KB more). `cmake/RavenIcu.cmake` builds `RavenIcuI18n` beside `RavenIcu`, with formatting no longer compiled out (plural rules are part of it) and `advapi32` linked on Windows as ICU's own build does; the text stack links it. A temporary probe against the filtered data gave CLDR's forms for English, Korean, Russian, Arabic, French, Polish and Japanese (Russian 21 "one", Arabic 0 "zero" and 11 "many", French 0 and 1.5 "one"). Debug and Release build with no warnings, CPU tests 9/9 in both, `DeterminismCheck` passes, the vendored check matches all 16 folders, and the widget test screen still shapes Korean and mixed Arabic and Latin.
 
-**Open:** string tables (the per-language files behind `UiText`) wait for the owner's choices of file format and message syntax. Locale number symbols join the data only if messages format numbers. The widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).
+**Open:** string tables (the per-language files behind `UiText`) are JSON files, one per language (ED-D, 2026-12-09); they wait for the owner's choice of message syntax (ED-E). Locale number symbols join the data only if messages format numbers. The widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).
