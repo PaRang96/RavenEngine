@@ -1,4 +1,4 @@
-# Replaces ThirdParty/icu4c with ICU4C's common library and a filtered data package from an ICU source
+# Replaces ThirdParty/icu4c with ICU4C's common and i18n libraries and a filtered data package from an ICU source
 # release (ThirdParty/icu4c/README.md). The sources are copied unmodified. The data package is ICU's own
 # prebuilt one (source/data/in/icudt<N>l.dat), reduced to the items in cmake/RavenIcuData.txt by ICU's
 # own icupkg tool, which this script builds from the same release (cmake/IcuTools).
@@ -13,7 +13,7 @@ if(NOT DEFINED SOURCE)
     message(FATAL_ERROR "Pass -DSOURCE=<the icu folder of an ICU4C source release>")
 endif()
 file(REAL_PATH "${SOURCE}" source)
-foreach(path source/common source/stubdata source/tools/icupkg LICENSE)
+foreach(path source/common source/i18n source/stubdata source/tools/icupkg LICENSE)
     if(NOT EXISTS "${source}/${path}")
         message(FATAL_ERROR "${source} is not an ICU4C source release: ${path} is missing")
     endif()
@@ -93,7 +93,7 @@ foreach(child IN LISTS children)
     endif()
 endforeach()
 file(MAKE_DIRECTORY "${target}/source" "${target}/data")
-file(COPY "${source}/source/common" "${source}/source/stubdata" DESTINATION "${target}/source")
+file(COPY "${source}/source/common" "${source}/source/i18n" "${source}/source/stubdata" DESTINATION "${target}/source")
 file(COPY "${source}/LICENSE" DESTINATION "${target}")
 file(COPY "${work}/icudt${major}l.dat" DESTINATION "${target}/data")
 file(REMOVE_RECURSE "${work}")

@@ -5,7 +5,7 @@
 #   msdfgen 1.13.1,
 #   msdf-atlas-gen 1.4       cmake/RavenMsdf.cmake       scripts/UpdateMsdf.cmake
 #   Yoga 3.2.1               cmake/RavenYoga.cmake       scripts/UpdateYoga.cmake
-#   ICU4C 79.1 (common)      cmake/RavenIcu.cmake        scripts/UpdateIcu.cmake
+#   ICU4C 79.1 (common, i18n) cmake/RavenIcu.cmake        scripts/UpdateIcu.cmake
 include_guard(GLOBAL)
 
 foreach(library FreeType HarfBuzz Msdf Yoga Icu)
@@ -26,5 +26,5 @@ function(raven_add_text target)
         set(CMAKE_CXX_FLAGS_DEBUG "-O2")
     endif()
     add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RavenTextLibraries" "${CMAKE_BINARY_DIR}/ThirdParty/Text")
-    target_link_libraries(${target} PRIVATE RavenFreeType RavenHarfBuzz RavenMsdfgen RavenMsdfAtlasGen RavenYoga RavenIcu)
+    target_link_libraries(${target} PRIVATE RavenFreeType RavenHarfBuzz RavenMsdfgen RavenMsdfAtlasGen RavenYoga RavenIcuI18n)
 endfunction()

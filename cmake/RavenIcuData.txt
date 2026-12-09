@@ -1,8 +1,13 @@
 # ICU data items Raven ships (scripts/UpdateIcu.cmake filters ICU's prebuilt package to these).
-# One glob per line, matched against the item names `icupkg -l` prints. The text stack uses ICU's
-# common library only (decision U5): break iterators with their rules and dictionaries, plus the
-# emoji and Indic layout properties those rules consult. Core character properties, bidi classes
-# and NFC are compiled into the library and need no data.
+# One glob per line, matched against the item names `icupkg -l` prints. Core character properties,
+# bidi classes and NFC are compiled into the common library and need no data.
+#
+# The text stack (decision U5): break iterators with their rules and dictionaries, plus the emoji
+# and Indic layout properties those rules consult.
 brkitr/*
 uemoji.icu
 ulayout.icu
+# String tables: the plural rules of every language (which form "1 drone" / "2 drones" takes) and
+# the plural form of a range ("1-3 drones"). Locale number symbols join if messages format numbers.
+plurals.res
+pluralRanges.res
