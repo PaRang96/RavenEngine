@@ -22,6 +22,8 @@ namespace Raven::ImporterVersion
 	inline constexpr std::uint32_t Material = 2;
 	inline constexpr std::uint32_t Project = 1;
 	inline constexpr std::uint32_t Hlsl = 1;
+	// String tables (docs/UIDesign.md; docs/EditorDesign.md, ED-D).
+	inline constexpr std::uint32_t StringTable = 1;
 	// Change notices only: the game module builds and verifies its own output.
 	inline constexpr std::uint32_t GameSources = 1;
 }

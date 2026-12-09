@@ -3,7 +3,6 @@
 #include "ArenaSystems.hpp"
 #include "ArenaUi.hpp"
 
-#include <format>
 #include <string>
 #include <string_view>
 
@@ -40,22 +39,13 @@ namespace Arena
 		corner.Background = PanelColor;
 		corner.CornerRadius = 8.0f;
 		ui.Begin("Hud", corner);
-		// Shown through the string tables (UiText): the key is the English text, numbers are its arguments.
-		const auto score = std::to_string(model.Score);
-		const auto best = std::to_string(model.Best);
+		// Shown through the string tables (UiText): the key is the English message, numbers are its arguments, shown
+		// in each language's style. The seconds use the number skeleton integer-width/*00: at least two digits.
 		const auto seconds = static_cast<int>(model.Time);
-		const auto minutes = std::to_string(seconds / 60);
-		const auto secondsInMinute = std::format("{:02}", seconds % 60);
-		const auto drones = std::to_string(model.Drones);
-		const std::string_view scoreArgs[]{ score };
-		const std::string_view bestArgs[]{ best };
-		const std::string_view timeArgs[]{ minutes, secondsInMinute };
-		const std::string_view droneArgs[]{ drones };
-		const std::string_view resultArgs[]{ score, best };
-		ui.Text("Score", UiText{ "Score {0}", scoreArgs }, TextStyle(28.0f, AccentColor));
-		ui.Text("Best", UiText{ "Best {0}", bestArgs }, TextStyle(16.0f, MutedColor));
-		ui.Text("Time", UiText{ "Time {0}:{1}", timeArgs }, TextStyle(16.0f, MutedColor));
-		ui.Text("Drones", UiText{ "Drones {0}", droneArgs }, TextStyle(16.0f, MutedColor));
+		ui.Text("Score", UiText{ "Score {0}", { model.Score } }, TextStyle(28.0f, AccentColor));
+		ui.Text("Best", UiText{ "Best {0}", { model.Best } }, TextStyle(16.0f, MutedColor));
+		ui.Text("Time", UiText{ "Time {0}:{1, number, ::integer-width/*00}", { seconds / 60, seconds % 60 } }, TextStyle(16.0f, MutedColor));
+		ui.Text("Drones", UiText{ "Drones {0}", { model.Drones } }, TextStyle(16.0f, MutedColor));
 		ui.End();
 
 		if (!model.Starting && !model.Over)
@@ -73,7 +63,7 @@ namespace Arena
 		else
 		{
 			ui.Text("Title", UiText{ model.FellOut ? "Fell out of the arena" : "Caught by a drone" }, TextStyle(32.0f));
-			ui.Text("Result", UiText{ model.NewBest ? "Score {0} - a new best!" : "Score {0}   Best {1}", resultArgs },
+			ui.Text("Result", UiText{ model.NewBest ? "Score {0} - a new best!" : "Score {0}   Best {1}", { model.Score, model.Best } },
 				TextStyle(18.0f, model.NewBest ? AccentColor : MutedColor));
 		}
 		ui.End();

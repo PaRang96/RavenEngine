@@ -123,6 +123,17 @@ namespace Raven
 		virtual GraphicsSettings GetGraphicsSettings() const noexcept = 0;
 		virtual void SetGraphicsSettings(const GraphicsSettings& settings) = 0;
 
+		// The language of UiText (docs/UIDesign.md, string tables), as a BCP 47 tag: "ko", "pt-BR", "zh-Hant". A
+		// game's tables are Content/Strings/<tag>.json. At start the engine picks the first of the player's system
+		// languages the game has a table for (`--language <tag>` overrides it), else the project's source language.
+		// A key missing from a table falls back along the tag's parents ("de-CH", then "de") to the source language,
+		// then to the key itself. SetLanguage applies to the next declared text; the game keeps the player's choice
+		// in its user data and sets it at start. A malformed tag throws std::invalid_argument.
+		virtual std::string GetLanguage() const = 0;
+		// The source language and every language with a table, as tags, sorted.
+		virtual std::vector<std::string> GetLanguages() const = 0;
+		virtual void SetLanguage(std::string_view language) = 0;
+
 	protected:
 		~GameServices() = default;
 	};

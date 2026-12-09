@@ -214,7 +214,7 @@ namespace
 		return 1;
 	}
 
-	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--no-warning-panel] [--seed <n>] "
+	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--<game option>...]";
@@ -254,6 +254,13 @@ int main(int argc, char* argv[])
 			}
 			else if (option == "--no-watch")
 				noWatch = true;
+			// The language of the game's text for this run (docs/UIDesign.md, string tables).
+			else if (option == "--language")
+			{
+				if (++index == argc || !config.Language.empty())
+					throw std::invalid_argument("--language expects one language tag, such as ko or pt-BR");
+				config.Language = argv[index];
+			}
 			// For automated checks and measurements: problems are logged but not drawn.
 			else if (option == "--no-warning-panel")
 				config.ShowWarningPanel = false;

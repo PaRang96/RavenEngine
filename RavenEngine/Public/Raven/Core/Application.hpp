@@ -40,6 +40,9 @@ namespace Raven
 		// every problem is still logged.
 		bool ShowWarningPanel = true;
 		std::optional<AssetId> StartScene;
+		// `--language <tag>`: the language of the game's text for this run, in place of the player's system languages
+		// (docs/UIDesign.md, string tables). Empty picks from the system.
+		std::string Language;
 		// `--name` options the engine does not use itself, for GameServices::HasOption.
 		std::vector<std::string> GameOptions;
 		// Optional buffered timing capture, written after the run.

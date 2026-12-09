@@ -2,11 +2,14 @@
 
 #include "Raven/Assets/AssetRef.hpp"
 
+#include <concepts>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace Raven::UI
 {
@@ -101,13 +104,68 @@ namespace Raven::UI
 		std::uint16_t Weight = 400;
 	};
 
-	// Text to show through the game's string tables (docs/UIDesign.md, section 2): a stable key and
-	// the values for its {0}, {1}... placeholders. Until string tables exist the key itself is shown,
-	// with the arguments filled in, so screens written now need no change when tables arrive.
+	// One argument of a UiText: text, or a number. Numbers are shown in the language's own style ("1,234",
+	// "1.234", "1 234") and choose plural forms. Text is borrowed for the call, like the key.
+	class UiArg
+	{
+	public:
+		enum class Kind : std::uint8_t
+		{
+			Text,
+			Integer,
+			Number,
+		};
+
+		UiArg(std::string_view text) noexcept : m_Text(text) {}
+		UiArg(const char* text) noexcept : m_Text(text) {}
+		UiArg(const std::string& text) noexcept : m_Text(text) {}
+		template<std::integral T>
+			requires (!std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, char8_t> &&
+				!std::same_as<T, char16_t> && !std::same_as<T, char32_t> && !std::same_as<T, wchar_t>)
+		UiArg(T value) noexcept
+		{
+			if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(std::int64_t))
+				if (value > static_cast<T>(std::numeric_limits<std::int64_t>::max()))
+				{
+					m_Kind = Kind::Number;
+					m_Number = static_cast<double>(value);
+					return;
+				}
+			m_Kind = Kind::Integer;
+			m_Integer = static_cast<std::int64_t>(value);
+		}
+		UiArg(double value) noexcept : m_Kind(Kind::Number), m_Number(value) {}
+		UiArg(float value) noexcept : m_Kind(Kind::Number), m_Number(value) {}
+		// A yes/no is text a translator words, not a number: pass the words.
+		UiArg(bool) = delete;
+
+		Kind GetKind() const noexcept { return m_Kind; }
+		std::string_view GetText() const noexcept { return m_Text; }
+		std::int64_t GetInteger() const noexcept { return m_Integer; }
+		double GetNumber() const noexcept { return m_Number; }
+
+	private:
+		std::string_view m_Text;
+		Kind m_Kind = Kind::Text;
+		std::int64_t m_Integer = 0;
+		double m_Number = 0.0;
+	};
+
+	// Text shown through the game's string tables (docs/UIDesign.md, section 2): a stable key and the arguments of its
+	// message. A table entry is an ICU MessageFormat message, such as `{0, plural, one {# drone} other {# drones}}`
+	// or `Score {0}`; a key no table translates is shown as a message itself, so English keys need no table.
+	// Everything is borrowed for the call: `ui.Text("Score", UiText{ "Score {0}", { score } }, style)`. Explicit, so a
+	// plain string stays shown text and only a UiText is looked up.
 	struct UiText
 	{
+		explicit UiText(std::string_view key) noexcept : Key(key) {}
+		explicit UiText(const char* key) noexcept : Key(key) {}
+		explicit UiText(std::string_view key, std::span<const UiArg> args) noexcept : Key(key), Args(args) {}
+		explicit UiText(std::string_view key, std::initializer_list<UiArg> args) noexcept
+			: Key(key), Args(args.begin(), args.size()) {}
+
 		std::string_view Key;
-		std::span<const std::string_view> Args{};
+		std::span<const UiArg> Args{};
 	};
 
 	// What happened to an element, from the previous frame's layout.

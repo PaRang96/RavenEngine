@@ -169,6 +169,9 @@ namespace Raven
 		void CutCamera() noexcept override { m_CameraCut = true; }
 		GraphicsSettings GetGraphicsSettings() const noexcept override;
 		void SetGraphicsSettings(const GraphicsSettings& settings) override;
+		std::string GetLanguage() const override;
+		std::vector<std::string> GetLanguages() const override;
+		void SetLanguage(std::string_view language) override;
 		void RequestScene(AssetRef<SceneAsset> scene) noexcept override;
 		void RequestNextScene() noexcept override;
 		void RequestRestart() noexcept override;
@@ -188,6 +191,10 @@ namespace Raven
 		VulkanContext& m_Renderer;
 		GameInstance& m_Game;
 		std::vector<std::string> m_Options;
+		// The game's string tables (docs/UIDesign.md), made with the text stack in SetUi; `--language` or empty.
+		std::unique_ptr<Text::StringTables> m_Strings;
+		std::string m_LanguageOption;
+		bool m_WatchContent = false;
 		// Graphics settings the command line names, which neither the project's defaults nor the saved ones replace
 		// (V10).
 		bool m_QualityFromCommandLine = false;

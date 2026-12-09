@@ -87,7 +87,20 @@ The owner approved (c), with a visual designer added later: "We will support vis
 - **The label is a stable key, never the displayed text.** In `ui.Button("Resume")`, `"Resume"` names the element. Its shown text comes from the string table for the current language.
 - **Why:** if IDs were hashed from displayed text, switching to Korean would change every ID. Focus, scroll and animation state would be lost, and UI documents (layer 3) could not find their elements by name.
 - **Text that is not a label** (a player name, a score) is passed as a value and is never hashed into an ID.
-- **String tables** (keyed text per language, plural rules and argument formatting) are researched with U5.
+- **String tables** (keyed text per language, plural rules and argument formatting): built in M9 F4, see [String tables](#string-tables-m9-f4-2026-12-09) below.
+
+#### String tables (M9 F4, 2026-12-09)
+
+Decided with the owner: JSON, one file per language (ED-D), ICU MessageFormat messages (ED-E), and number data for every language and region (decision A). The rest was delegated and is recorded in [EditorDesign.md](EditorDesign.md#string-tables-2026-12-09).
+
+- **Files.** `Content/Strings/<tag>.json`, one per language, named by its BCP 47 tag (`ko.json`, `pt-BR.json`, `zh-Hant.json`). Each is one flat JSON object from keys to messages, the "key-value JSON" that translation services import and export. Any other value is an error.
+- **Messages.** ICU MessageFormat with numbered arguments: `Score {0}`, `{0, plural, one {# drone} other {# drones}}`, `{0, select, ...}`, `{1, number, ::integer-width/*00}` (number skeletons; the older pattern form keeps a space after the comma). A message is formatted in the language of the table it came from, so its plural forms and number style match its words.
+- **Arguments.** `UiText{ "Score {0}", { score } }`: each `UiArg` is text or a number (integers and floating point). A number argument is shown in the language's style ("1,234", "1.234", "1 234", "12,34,567") and picks plural forms. Everything is borrowed for the call.
+- **Lookup.** The current language, then its parents (`de-CH`, then `de`), then the project's source language (`source-language <tag>` in the project file, `en` by default), then the key itself as a source-language message. English keys with arguments therefore need no table. A broken table or message gives one log line and the next step of the chain is shown (FD-06).
+- **Language choice.** At start: `--language <tag>`, else the first of the player's system languages (most preferred first) whose chain reaches a table, else the source language. Games read and set it through `GameServices::GetLanguage`, `GetLanguages` and `SetLanguage`, and keep the player's choice in their own user data.
+- **Iteration.** In development the tables in use reload when saved; a new language file is found at the next start. Pseudo-localization (Shift+F6 in preview mode) applies to the formatted text.
+- **Cost.** A message compiles once per language (0.01–0.15 ms on first use) and then formats in under 1 µs (Release).
+- **Editor and developer text.** Their contexts use an engine table set with no files yet: English keys formatted as messages.
 
 **Refinement for retention (approved).**
 - **Default:** state for an ID not declared for 2 frames is collected.

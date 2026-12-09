@@ -12,6 +12,7 @@
 #include "Core/TextFormat.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Core/Paths.hpp"
+#include "Text/StringTables.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -158,6 +159,13 @@ namespace Raven
 						throw std::runtime_error("expected graphics-defaults low, medium or high; taa, smaa or none; "
 							"and a sharpening from 0 to 1");
 					result.Settings.GraphicsDefaults = GraphicsSettings{ *tier, *mode, sharpening };
+				}
+				else if (kind == "source-language")
+				{
+					std::string tag;
+					if (!(input >> tag) || Text::NormalizeLanguageTag(tag) != tag)
+						throw std::runtime_error("expected source-language and a BCP 47 tag, such as en or pt-BR");
+					result.Settings.SourceLanguage = tag;
 				}
 				else if (version == 3 && kind == "scene")
 				{

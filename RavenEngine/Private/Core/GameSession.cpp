@@ -11,6 +11,8 @@
 #include "Audio/SoundEvent.hpp"
 
 #include "Physics/PickWorld.hpp"
+#include "Platform/PlatformLocale.hpp"
+#include "Text/StringTables.hpp"
 #include "Renderer/Vulkan/VulkanMesh.hpp"
 
 #include "Raven/Components/CameraComponent.hpp"
@@ -89,6 +91,8 @@ namespace Raven
 		: m_Renderer(renderer),
 		  m_Game(game),
 		  m_Options(config.GameOptions),
+		  m_LanguageOption(config.Language),
+		  m_WatchContent(config.WatchContent),
 		  m_QualityFromCommandLine(config.QualityFromCommandLine),
 		  m_AntiAliasingFromCommandLine(config.AntiAliasingFromCommandLine),
 		  m_SharpeningFromCommandLine(config.SharpeningFromCommandLine),
@@ -124,6 +128,8 @@ namespace Raven
 
 	GameSession::~GameSession()
 	{
+		if (m_Ui)
+			m_Ui->SetStrings(nullptr);
 		if (!m_MaskTexture.IsNull())
 			m_Renderer.ReleaseTexture(m_MaskTexture);
 	}
@@ -182,6 +188,8 @@ namespace Raven
 
 	bool GameSession::Prepare(const DeveloperRequests& requests, const FrameTime& time)
 	{
+		if (m_Strings)
+			m_Strings->Update();
 		if (requests.RestartPlay && !m_Playing)
 		{
 			m_Playing = true;
@@ -642,8 +650,29 @@ namespace Raven
 		m_Ui = game;
 		m_EditorUi = editor;
 		m_DeveloperUi = developer;
+		if (text && !m_Strings)
+		{
+			// The game's string tables, in the language `--language` names, else the first of the player's system
+			// languages the game has a table for, else its source language.
+			m_Strings = std::make_unique<Text::StringTables>(m_Project.GetContentRoot() / "Strings",
+				m_Project.GetSettings().SourceLanguage, m_WatchContent);
+			const auto system = Platform::GetPreferredLanguages();
+			if (!m_LanguageOption.empty())
+				m_Strings->SetLanguage(m_LanguageOption);
+			else
+				m_Strings->SetLanguage(m_Strings->PickLanguage(system));
+			std::string systemText, tables;
+			for (const auto& tag : system)
+				systemText += (systemText.empty() ? "" : ", ") + tag;
+			for (const auto& tag : m_Strings->GetLanguages())
+				tables += (tables.empty() ? "" : ", ") + tag;
+			Log(LogLevel::Info, std::format("Language {} ({}; system languages: {}; tables: {})", m_Strings->GetLanguage(),
+				m_LanguageOption.empty() ? "from the system" : "from --language", systemText.empty() ? "none" : systemText,
+				tables));
+		}
 		if (!m_Ui)
 			return;
+		m_Ui->SetStrings(m_Strings.get());
 		// UI images use the active scene's texture leases, like sprites; a bad reference draws nothing, and
 		// a texture loading in the background draws white until it arrives (FD-22).
 		m_Ui->SetTextureResolver([this](const AssetId& id) -> std::optional<std::uint32_t>
@@ -666,6 +695,27 @@ namespace Raven
 	const PhysicsLimits& GameSession::GetPhysicsLimits() const noexcept
 	{
 		return m_Project.GetSettings().Physics;
+	}
+
+	std::string GameSession::GetLanguage() const
+	{
+		return m_Strings ? m_Strings->GetLanguage() : m_Project.GetSettings().SourceLanguage;
+	}
+
+	std::vector<std::string> GameSession::GetLanguages() const
+	{
+		return m_Strings ? m_Strings->GetLanguages() : std::vector<std::string>{ m_Project.GetSettings().SourceLanguage };
+	}
+
+	void GameSession::SetLanguage(std::string_view language)
+	{
+		if (Text::NormalizeLanguageTag(language).empty())
+			throw std::invalid_argument("\"" + std::string(language) + "\" is not a BCP 47 language tag");
+		if (m_Strings && m_Strings->GetLanguage() != Text::NormalizeLanguageTag(language))
+		{
+			m_Strings->SetLanguage(language);
+			Log(LogLevel::Info, "Language " + m_Strings->GetLanguage());
+		}
 	}
 
 	void GameSession::StartSimulation() noexcept

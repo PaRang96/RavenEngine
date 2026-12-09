@@ -5,6 +5,7 @@
 #include "Raven/Platform/Window.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/UI/Ui.hpp"
+#include "Text/StringTables.hpp"
 #include "Text/TextSystem.hpp"
 #include "UI/TextEditor.hpp"
 
@@ -45,6 +46,9 @@ namespace Raven::UI
 		// Preview switches (UIDesign.md, layer 1): mirrored layout and pseudo-localized text.
 		void SetRightToLeft(bool rightToLeft) noexcept { m_RightToLeft = rightToLeft; }
 		void SetPseudoLocalized(bool pseudo) noexcept { m_Pseudo = pseudo; }
+		// The string tables Localize reads (docs/UIDesign.md); they outlive the context or are replaced first. Without
+		// them a key is shown as it is.
+		void SetStrings(const Text::StringTables* strings) noexcept { m_Strings = strings; }
 
 		// Before routing: withholds pointer buttons over an interactive element of the previous frame's
 		// layout, and Tab, Enter, Space and the arrows while an element has focus, so gameplay never
@@ -215,6 +219,7 @@ namespace Raven::UI
 		float m_CursorX = -1.0f, m_CursorY = -1.0f;
 		bool m_RightToLeft = false;
 		bool m_Pseudo = false;
+		const Text::StringTables* m_Strings = nullptr;
 		// The input BeginFrame was given; valid until EndFrame.
 		const InputState* m_Input = nullptr;
 		// The focused text field's editing state, and the IDs of last frame's text fields (and typed numbers).

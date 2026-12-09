@@ -16,6 +16,7 @@
 #include "Input/InputRouter.hpp"
 #include "Core/JobSystem.hpp"
 #include "Core/LogHistory.hpp"
+#include "Text/StringTables.hpp"
 #include "Text/TextSystem.hpp"
 #include "UI/UiContext.hpp"
 #include "Core/UiProbe.hpp"
@@ -151,9 +152,14 @@ namespace Raven
 		// (docs/EditorDesign.md, section 3.4) and the developer overlay's. Engine content beside the executable holds
 		// the fonts and ICU data.
 		Text::TextSystem text(renderer, workers, Paths::GetExecutableDirectory() / "Content");
+		// The editor's and the developer overlay's text: English keys, formatted as messages, until the engine ships
+		// its own tables. The game's tables come with the session (GameSession::SetUi).
+		Text::StringTables engineStrings({}, "en", false);
 		UI::UiContext gameUi(text);
 		UI::UiContext editorUi(text);
 		UI::UiContext developerUi(text);
+		editorUi.SetStrings(&engineStrings);
+		developerUi.SetStrings(&engineStrings);
 		std::optional<UiProbe> uiProbe;
 		if (config.UiProbe && config.DeveloperInput)
 			uiProbe.emplace();

@@ -1,7 +1,7 @@
 raven-vendor-manifest 1
 version 79.1
 fec99457b941a38283b6b2f6e128470182c73dc0 LICENSE
-4d40a08e75f056bc5d306e1d77509261d635fdbc data/icudt79l.dat
+cf74a3ee6b6820b8074a56702d42d0d6c76866c4 data/icudt79l.dat
 959e20da994bde3a940532cf7cdb35666879d655 source/common/BUILD.bazel
 2bd40a6bee6a10a149500229f5e755f4d6352d31 source/common/Makefile.in
 c59d0229882890815029a7781c9458f1d8089b47 source/common/appendable.cpp

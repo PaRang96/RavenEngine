@@ -43,6 +43,9 @@ namespace Raven
 		// settings, in place of the engine's (high, taa, 0.5). A player's saved settings and the command line
 		// replace them.
 		std::optional<GraphicsSettings> GraphicsDefaults;
+		// `source-language <tag>`: the BCP 47 tag of the language the game's text keys and its fallback string table
+		// are written in (docs/UIDesign.md, string tables).
+		std::string SourceLanguage = "en";
 
 		bool operator==(const ProjectSettings&) const = default;
 	};

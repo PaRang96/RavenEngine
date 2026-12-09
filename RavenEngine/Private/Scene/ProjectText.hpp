@@ -38,6 +38,8 @@ namespace Raven::ProjectText
 				settings.Physics.ContactConstraints);
 		if (settings.GraphicsDefaults)
 			text += FormatGraphicsDefaults(*settings.GraphicsDefaults);
+		if (settings.SourceLanguage != defaults.SourceLanguage)
+			text += std::format("source-language {}\n", settings.SourceLanguage);
 		return text;
 	}
 }

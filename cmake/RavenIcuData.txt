@@ -1,5 +1,6 @@
 # ICU data items Raven ships (scripts/UpdateIcu.cmake filters ICU's prebuilt package to these).
-# One glob per line, matched against the item names `icupkg -l` prints. Core character properties,
+# One glob per line, matched against the item names `icupkg -l` prints; a * stays within one folder,
+# and a line starting with ! removes the items it matches from the rest. Core character properties,
 # bidi classes and NFC are compiled into the common library and need no data.
 #
 # The text stack (decision U5): break iterators with their rules and dictionaries, plus the emoji
@@ -8,6 +9,30 @@ brkitr/*
 uemoji.icu
 ulayout.icu
 # String tables: the plural rules of every language (which form "1 drone" / "2 drones" takes) and
-# the plural form of a range ("1-3 drones"). Locale number symbols join if messages format numbers.
+# the plural form of a range ("1-3 drones").
 plurals.res
 pluralRanges.res
+# String-table messages format numbers in each language's style (owner decision A, 2026-12-09: every
+# language and region). ICU keeps a locale's number symbols inside its whole locale file, so every
+# locale file joins, with root, the shared key pool and the numbering systems. The number formatter
+# also opens the currency tree, whose root and pool are enough. ICU's other top-level items (time
+# zones, units, day periods, metadata) stay out.
+*.res
+!currencyNumericCodes.res
+!dayPeriods.res
+!genderList.res
+!grammaticalFeatures.res
+!icustd.res
+!icuver.res
+!keyTypeData.res
+!langInfo.res
+!metaZones.res
+!metadata.res
+!res_index.res
+!supplementalData.res
+!timezoneTypes.res
+!units.res
+!windowsZones.res
+!zoneinfo64.res
+curr/root.res
+curr/pool.res
