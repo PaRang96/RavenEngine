@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Raven/Core/Api.hpp"
+
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -12,7 +14,7 @@ namespace Raven
 	// recovers it, including Render, which recovers nothing else. Engine API misuse stays a
 	// std::logic_error and ends the process. Existing std::logic_error-family throws of data
 	// conditions are converted when their code is next touched.
-	class DataError : public std::runtime_error
+	class RAVEN_EXCEPTION DataError : public std::runtime_error
 	{
 	public:
 		using std::runtime_error::runtime_error;
@@ -22,7 +24,7 @@ namespace Raven
 	// reader knows it, the line and column, counted from 1 in characters as text editors count them.
 	// Line 0 means the position is unknown; the message then names the place another way, such as a
 	// JSON path.
-	class DataFileError : public DataError
+	class RAVEN_EXCEPTION DataFileError : public DataError
 	{
 	public:
 		DataFileError(std::string_view file, std::uint32_t line, std::uint32_t column, std::string_view message)

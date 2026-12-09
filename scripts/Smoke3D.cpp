@@ -177,7 +177,7 @@ namespace
 		scene.SetParent(child, pivot);
 		Check(registry.Destroy(root), "Could not externally destroy the root");
 		const auto replacement = other.CreateEntity("replacement");
-		Check(!scene.GetAccess().IsAlive(root) && !scene.GetAccess().IsAlive(replacement),
+		Check(!scene.GetAccess().Owns(root) && !scene.GetAccess().Owns(replacement),
 			"Stale or foreign handle was accepted");
 		// Descendants of an externally destroyed root become detached roots below it (pre-M6
 		// hardening, 2026-11-24), and the other scene's entity never receives a world from this scene.
@@ -284,6 +284,25 @@ namespace
 			UI::Interaction Button(std::string_view, std::string_view, const UI::Style&) override { return {}; }
 			UI::Interaction Toggle(std::string_view, std::string_view, bool&, const UI::Style&) override { return {}; }
 			void Image(std::string_view, AssetRef<TextureAsset>, const UI::Style&) override {}
+			UI::Interaction TextField(std::string_view, std::string&, const UI::Style&) override { return {}; }
+			UI::Interaction DragNumber(std::string_view, double&, const UI::NumberFormat&, const UI::Style&) override
+			{
+				return {};
+			}
+			UI::Interaction Slider(std::string_view, double&, const UI::NumberFormat&, const UI::Style&) override
+			{
+				return {};
+			}
+			UI::Interaction Dropdown(std::string_view, std::size_t&, std::span<const std::string_view>, const UI::Style&) override
+			{
+				return {};
+			}
+			void BeginScroll(std::string_view, const UI::Style&) override {}
+			UI::ListRange BeginList(std::string_view, std::size_t, float, const UI::Style&) override { return {}; }
+			void BeginRow(std::size_t, const UI::Style&) override {}
+			void OpenPopup(std::string_view) override {}
+			bool BeginPopup(std::string_view, const UI::Style&) override { return false; }
+			void ClosePopup() override {}
 			std::string Localize(const UI::UiText&) const override { return {}; }
 			void Focus(std::string_view) override {}
 			bool IsCapturingInput() const noexcept override { return false; }
@@ -356,7 +375,7 @@ namespace
 		Check(scene().Write(originalCamera, spawn), "Could not restore collection spawn");
 		const auto foreign = registry.Create();
 		Check(registry.Add(foreign, Samples::PickupComponent{}) && scene().Query<Samples::PickupComponent>().size() == 3 &&
-			!scene().IsAlive(foreign), "Scene query included a foreign entity");
+			!scene().Owns(foreign), "Scene query included a foreign entity");
 		collect("pickup-left");
 		const auto left = scene().Find("pickup-left");
 		const std::array badBytes{ std::byte{ 0 } };

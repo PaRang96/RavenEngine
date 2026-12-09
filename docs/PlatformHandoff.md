@@ -117,15 +117,15 @@ Mac:
 - A crash under an attached debugger (macOS's Developer Tools Access prompt), the crash message's Yes button, and
   audio heard. Unicode paths and minimize and restore passed on 2026-12-07
   ([record](MacOSBuild.md#hand-checks-2026-12-07)).
-- **macOS CI: a CPU test fails (2026-12-09).** Since the M9 push (cd19e3d..4c781ca), the macOS job builds in Debug
-  and Release but `ctest -LE gpu` exits with code 8 (run 48314734726, both jobs). Run 1 on cd19e3d passed. Which
-  test fails is in the job log, which GitHub shows only to signed-in users. Ruled out: the tests the push added or
-  changed (DataFormats, EditHistory, FixedStep, SceneFile, Registry, UserData, InputMapping) pass with MSVC and with
-  Clang 18 on Linux (libstdc++), so suspect macOS's libc++ (hash-map order, number formatting) or Mac-only code.
-  Windows is the head platform, so this waits for the macOS contributor (owner, 2026-12-09).
+- **macOS CI: `DataFormatsTests` failed (2026-12-09), fixed the same day.** RavenCore threw `DataFileError` and the
+  test's `catch` missed it: macOS's libc++ matches a catch by the address of the type's information, and with hidden
+  visibility each image had its own copy. MSVC and libstdc++ match by name, so only macOS failed. `DataError` and
+  `DataFileError` are now `RAVEN_EXCEPTION` (`Raven/Core/Api.hpp`), default visibility outside Windows. The same miss
+  would have let a game module's `DataError` past the frame stages' recovery (FD-06) on macOS.
 - **New platform areas from M9, not yet native on macOS.** The clipboard (`PlatformClipboard.hpp`) uses
   `FallbackClipboard` (in-process only), `SystemClipboard` and `ImeInput` are off in
-  `Mac/PlatformCapabilitiesOs.hpp`, so the editor's text fields take typed text without an IME. The UI language
+  `Mac/PlatformCapabilitiesOs.hpp`. The Cocoa window delivers no typed text at all yet (no `AddTypedText`), so the
+  text fields take no typing on macOS, and `SetCursorShape` keeps the default arrow. The UI language
   (`PlatformLocale.hpp`) comes from `Posix/PosixLocale.cpp`, which reads `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG`,
   not the macOS preferred-languages list.
 
