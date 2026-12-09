@@ -1,0 +1,5 @@
+raven-vendor-manifest 1
+version 0.13.0
+a09bff355348932f9a1bd8c2e7417afb1ec0c943 LICENSE
+a9bc5f87a07758d07a33f87e2c28beabd67d94d4 src/yyjson.c
+60561d535bd0be451c63a184d5452e7bb9830a09 src/yyjson.h

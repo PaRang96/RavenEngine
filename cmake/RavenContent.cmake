@@ -152,6 +152,7 @@ raven_stage_file("ThirdParty/msdfgen/LICENSE.txt" "Licenses/msdfgen-LICENSE.txt"
 raven_stage_file("ThirdParty/msdf-atlas-gen/LICENSE.txt" "Licenses/msdf-atlas-gen-LICENSE.txt")
 raven_stage_file("ThirdParty/Yoga/LICENSE" "Licenses/Yoga-LICENSE.txt")
 raven_stage_file("ThirdParty/icu4c/LICENSE" "Licenses/ICU-LICENSE.txt")
+raven_stage_file("ThirdParty/yyjson/LICENSE" "Licenses/yyjson-LICENSE.txt")
 # The text stack's engine content (docs/UIDesign.md): ICU's filtered data and the default fonts.
 raven_stage_file("ThirdParty/icu4c/data/icudt79l.dat" "Content/ICU/icudt79l.dat")
 foreach(font NotoSans NotoSansArabic NotoSansKR)

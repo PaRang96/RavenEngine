@@ -1,6 +1,6 @@
 # Data file formats: research and decisions
 
-Status: **research done 2026-12-09; DF-1 decided 2026-12-09; DF-2 to DF-5 open, brought to the owner one at a time.**
+Status: **research done 2026-12-09; DF-1 and DF-2 decided 2026-12-09, yyjson vendored; DF-3 to DF-5 open, brought to the owner one at a time.**
 
 The owner asked on 2026-12-09, with the string-table decisions ED-D (JSON) and ED-E (ICU MessageFormat) in [EditorDesign.md](EditorDesign.md): the engine provides JSON reading and writing wrapped in a proper class, plus readers for other data formats, JSON and CSV first, chosen from research on what others use. This note holds that research, the engine's current state and the decisions. Web sources were read on 2026-12-09; items marked *unverified* were not confirmed on a page read that day.
 
@@ -110,7 +110,7 @@ Sources: each project's GitHub repository and releases page (ibireme/yyjson, nlo
 
 Five decisions, brought one at a time:
 - **DF-1** (scope): which formats are supported, and when. *Decided 2026-12-09.*
-- **DF-2** (licence and download): the JSON library.
+- **DF-2** (licence and download): the JSON library. *Decided 2026-12-09.*
 - **DF-3** (designer-visible): what JSON files may contain beyond standard JSON.
 - **DF-4** (designer-visible): the CSV dialect and encoding.
 - **DF-5** (designer- and player-visible, added with DF-1): the INI dialect and which settings files use it.
@@ -153,3 +153,7 @@ Under each option these use INI: the editor's and the game's settings files (ste
 | (c) Raven's own parser | No download; full control; `from_chars`/`to_chars` already give exact numbers | A parser to write, fuzz and maintain; slower than (a) unless much work goes into speed |
 
 **Recommendation: (a).** Under any option, games and tools see only Raven's classes, so the library can be swapped later.
+
+**Decided 2026-12-09: (a)** (owner: "Approve a. Proceed with it"). yyjson 0.13.0 was downloaded the same day (three files, 756,745 bytes; hashes in `ThirdParty/yyjson/README.md`) and vendored unmodified, with its settings in `cmake/RavenYyjson.cmake` and `scripts/UpdateYyjson.cmake` to replace it. It builds as the static `RavenYyjson`, linked privately into RavenCore; its own file functions are compiled out, since Raven reads and writes files itself.
+
+**No other library is needed for DF-1's formats (delegated, 2026-12-09).** CSV and INI get Raven's own readers and writers (section 4 and DF-1's INI research): CSV is a few hundred lines with exact error positions, and no INI library both writes files keeping comments and reports where a mistake is. ICU, already vendored, covers MessageFormat and plurals in string tables. XML, when its trigger comes, would bring pugixml, asked for as its own download then.
