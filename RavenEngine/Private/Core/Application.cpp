@@ -33,6 +33,7 @@
 #include "Raven/Scene/Scene.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -183,12 +184,14 @@ namespace Raven
 		if (config.Editor)
 			editor.emplace(session, instance, physics, config.EditCheckFrames);
 		std::vector<DebugLineVertex> debugLines;
+		// The engine's records in user data and settings files, registered on the host's registry like the game's.
+		instance.GetRegistry().Register<InputBindingRecord>();
+		instance.GetRegistry().Register<GraphicsSettingsRecord>();
+		instance.GetRegistry().Register<EditorGameSettings>();
 		// Per-user data (docs/GameServicesDesign.md, FD-33), kept by the host across module reloads.
 		std::optional<UserDataService> userData;
 		if (!config.UserDataRoot.empty())
 		{
-			instance.GetRegistry().Register<InputBindingRecord>();
-			instance.GetRegistry().Register<GraphicsSettingsRecord>();
 			userData.emplace(instance.GetRegistry(), config.UserDataRoot);
 			userData->SetFormat(BindingsFile, UserDataFormat::Text);
 			// Game saves are written after the frame, never inside a fixed step (AA2-GP-05).
@@ -216,9 +219,42 @@ namespace Raven
 				}
 			}
 		} saveOnExit{ userData };
+		// The user's settings for every game and the game's editor settings (docs/EditorDesign.md, section 3.3).
+		std::optional<UserDataService> userSettings;
+		if (!config.UserSettingsRoot.empty())
+		{
+			userSettings.emplace(instance.GetRegistry(), config.UserSettingsRoot);
+			userSettings->SetFormat(UserSettingsFile, UserDataFormat::Text);
+			Log(LogLevel::Info, "User settings: " + PathToUtf8(userSettings->GetPath(UserSettingsFile)));
+		}
+		SaveOnExit saveSettingsOnExit{ userSettings };
+		std::optional<UserDataService> gameSettings;
+		if (!config.GameSettingsRoot.empty())
+		{
+			gameSettings.emplace(instance.GetRegistry(), config.GameSettingsRoot);
+			gameSettings->SetFormat(GameSettingsFile, UserDataFormat::Text);
+		}
+		const auto readGameSettings = [&]
+		{
+			return gameSettings ? gameSettings->Get<EditorGameSettings>(GameSettingsFile) : EditorGameSettings{};
+		};
+		if (editor)
+			editor->SetGameSettings(readGameSettings());
 		// Host-owned input mapping (docs/GameServicesDesign.md, FD-29); survives module reloads.
 		// Saved bindings apply once the game's contexts exist, and changes are saved after the frame.
 		InputRouter router(config.DeveloperInput);
+		// The editor's keys, active while it edits; development runs only, like the developer context (T2).
+		if (config.DeveloperInput)
+			router.AddEngineContext(EditorInput::Context, EditorCommands::GetEditorActions(), false);
+		// Two editor commands, or an editor command and a developer key, on one key: said whenever the keys change.
+		const auto reportClashes = [&]
+		{
+			if (!config.DeveloperInput)
+				return;
+			for (const auto& clash : EditorCommands::FindClashes(router))
+				Log(LogLevel::Warning, std::format("'{}' and '{}' share the key {}; give one of them another key",
+					clash.First, clash.Second, router.GetDisplayName(clash.Chord)));
+		};
 		std::uint64_t routedGeneration = 0;
 		bool bindingsLoaded = false;
 		std::uint64_t savedBindings = 0;
@@ -234,20 +270,41 @@ namespace Raven
 				if (editor)
 					editor->OnModuleActivated();
 			}
-			if (!bindingsLoaded && userData && (!game || routedGeneration != 0))
+			if (!bindingsLoaded && (userData || userSettings) && (!game || routedGeneration != 0))
 			{
 				bindingsLoaded = true;
-				LoadBindings(router, *userData);
-				savedBindings = router.GetBindingRevision();
+				// Before F5 the game's file also kept the engine's keys: they apply once more, then move to the user's
+				// file at the save below.
+				bool move = false;
+				if (userData)
+				{
+					LoadBindings(router, *userData, BindingsFile);
+					const auto keys = userData->GetKeys(BindingsFile);
+					move = userSettings && std::any_of(keys.begin(), keys.end(),
+						[](const std::string& key) { return key.starts_with("Engine."); });
+				}
+				if (userSettings)
+					LoadBindings(router, *userSettings, UserSettingsFile);
+				savedBindings = router.GetBindingRevision() - (move ? 1u : 0u);
+				reportClashes();
 			}
 		};
 		const auto saveBindings = [&]
 		{
-			if (!userData || !bindingsLoaded || router.GetBindingRevision() == savedBindings)
+			if (!bindingsLoaded || router.GetBindingRevision() == savedBindings)
 				return;
 			savedBindings = router.GetBindingRevision();
-			StoreBindings(router, *userData);
-			userData->Save(BindingsFile);
+			if (userData)
+			{
+				StoreBindings(router, *userData, BindingsFile, BindingScope::Game);
+				userData->Save(BindingsFile);
+			}
+			if (userSettings)
+			{
+				StoreBindings(router, *userSettings, UserSettingsFile, BindingScope::Engine);
+				userSettings->Save(UserSettingsFile);
+			}
+			reportClashes();
 		};
 		FrameClock clock;
 		// Render interpolation between fixed ticks (FD-34).
@@ -286,6 +343,8 @@ namespace Raven
 				editorUi.FilterInput(routed);
 				gameUi.FilterInput(routed);
 			}
+			if (config.DeveloperInput)
+				router.SetContextActive(EditorInput::Context, editor && !editor->IsPlaying());
 			router.Route(routed);
 			InputState editorInput = raw;
 			developerUi.FilterInput(editorInput);
@@ -342,7 +401,7 @@ namespace Raven
 					editorUi.BeginFrame(editorInput, static_cast<float>(framebuffer.Width), static_cast<float>(framebuffer.Height), dpi);
 					developerUi.BeginFrame(raw, static_cast<float>(framebuffer.Width), static_cast<float>(framebuffer.Height), dpi);
 				}
-				const DeveloperRequests requests{
+				DeveloperRequests requests{
 					router.WasDeveloperPressed(DeveloperInput::RestartScene) || determinism.TakeRestart(),
 					router.WasDeveloperPressed(DeveloperInput::NextScene),
 					router.WasDeveloperPressed(DeveloperInput::CycleRenderView),
@@ -357,8 +416,18 @@ namespace Raven
 					physics.SetColliderView(!physics.IsColliderViewEnabled());
 					Log(LogLevel::Info, physics.IsColliderViewEnabled() ? "Collider view on" : "Collider view off");
 				}
+				// Stop (Ctrl+F8) in a development run without the editor opens it, on the scene as its file holds it
+				// (docs/EditorDesign.md, F5): the game's changes to the running scene are never edited or saved.
+				if (!editor && config.DeveloperInput && requests.StopPlay && !determinism.IsActive())
+				{
+					editor.emplace(session, instance, physics);
+					editor->SetGameSettings(readGameSettings());
+					requests.StopPlay = false;
+					requests.RestartScene = true;
+				}
 				// F9 while paused runs one fixed step: game systems, then physics (FD-32). The edited world never runs one.
-				const bool stepOnce = router.WasDeveloperPressed(DeveloperInput::StepFixed) && !(editor && !editor->IsPlaying());
+				const bool stepOnce = (router.WasDeveloperPressed(DeveloperInput::StepFixed) ||
+					(editor && editor->GetCommands().TakeStep())) && !(editor && !editor->IsPlaying());
 				// The developer quick-save (FD-33) works between frames, on the latest tick.
 				const bool quickSave = router.WasDeveloperPressed(DeveloperInput::QuickSave);
 				// A snapshot of play never replaces the edited world: with the editor it loads only while playing.
@@ -375,7 +444,11 @@ namespace Raven
 				{
 					auto sessionRequests = requests;
 					if (editor)
+					{
+						// Editor commands from their keys, before the world changes this frame (section 3.8).
+						editor->GetCommands().Update(router, sessionRequests);
 						switched = editor->Prepare(sessionRequests);
+					}
 					replaced = session.Prepare(sessionRequests, frameTime);
 					if (!replaced && quickSave)
 						session.QuickSave(gameplay.GetTick());

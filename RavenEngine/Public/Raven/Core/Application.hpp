@@ -29,6 +29,11 @@ namespace Raven
 		bool WatchShaders = false;
 		// Per-user data for this game (docs/GameServicesDesign.md, FD-33). Empty: no user data.
 		std::filesystem::path UserDataRoot;
+		// The user's own settings for every game, the engine's keys among them (docs/EditorDesign.md, section 3.3).
+		// Development runs only; empty: none.
+		std::filesystem::path UserSettingsRoot;
+		// The game's folder under version control, for its editor settings. Empty: none (staged and player runs).
+		std::filesystem::path GameSettingsRoot;
 		// The simulation seed (docs/GameServicesDesign.md, FD-48): the random numbers and runtime entity
 		// IDs of every scene start. Empty draws one from the OS per session.
 		std::optional<std::uint64_t> SimulationSeed;

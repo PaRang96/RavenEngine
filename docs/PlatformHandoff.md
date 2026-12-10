@@ -31,7 +31,7 @@ Windows is the head platform, and platform code is only ever encapsulated (plann
 | Clipboard | `PlatformClipboard.hpp` | `GetClipboardText`, `SetClipboardText` (UTF-8) | `Win32Clipboard.cpp` | `Mac/MacClipboard.mm` (`NSPasteboard`) | `Fallback/FallbackClipboard.cpp`: the same | `SystemClipboard` |
 | Languages | `PlatformLocale.hpp` | `GetPreferredLanguages`: BCP 47 tags, most preferred first | `Win32Locale.cpp` | `Mac/MacLocale.cpp` (`CFLocaleCopyPreferredLanguages`) | `Posix/PosixLocale.cpp` (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`) | — |
 | Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Mac/MacDiagnostics.cpp`: `crash.txt` with every thread's stack instead of a minidump | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
-| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true | all false | — |
+| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above, and `CommandKeyShortcuts`, the system's convention for editing shortcuts | all true except `CommandKeyShortcuts` | all true | all false | — |
 
 What every OS's crash handler shares (report folder names, ten kept, the 60 s wait) is in `Platform/CrashReports.cpp`.
 

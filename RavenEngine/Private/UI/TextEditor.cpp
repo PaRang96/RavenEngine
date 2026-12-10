@@ -1,5 +1,6 @@
 #include "UI/TextEditor.hpp"
 
+#include "Input/Shortcuts.hpp"
 #include "Platform/PlatformClipboard.hpp"
 
 #include <algorithm>
@@ -153,8 +154,9 @@ namespace Raven::UI
 	{
 		const bool shift = Has(event.Modifiers, Modifier::Shift);
 		const bool control = Has(event.Modifiers, Modifier::Control);
-		// AltGr arrives as Ctrl+Alt and types characters, so shortcuts need Ctrl without Alt.
-		const bool shortcut = control && !Has(event.Modifiers, Modifier::Alt);
+		const bool word = Has(event.Modifiers, WordModifier);
+		// AltGr arrives as Ctrl+Alt and types characters, so shortcuts need their modifier without Alt.
+		const bool shortcut = Has(event.Modifiers, ShortcutModifier) && !Has(event.Modifiers, Modifier::Alt);
 		const auto size = static_cast<std::uint32_t>(m_Value.size());
 		const auto copy = [this]
 		{
@@ -177,7 +179,7 @@ namespace Raven::UI
 				m_Caret = m_Anchor = (direction < 0) == (caretX < anchorX) ? m_Caret : m_Anchor;
 				break;
 			}
-			if (control)
+			if (word)
 				m_Caret = m_Text.WordStop(m_Value, m_Caret, (direction > 0) != rightToLeft);
 			else
 				m_Caret = Text::MoveVisually(layout(m_Value), m_Caret, direction);
@@ -193,7 +195,7 @@ namespace Raven::UI
 			break;
 		case Key::Backspace:
 			if (!DeleteSelection())
-				Erase(control ? m_Text.WordStop(m_Value, m_Caret, false) : Stop(layout(m_Value), m_Caret, -1), m_Caret);
+				Erase(word ? m_Text.WordStop(m_Value, m_Caret, false) : Stop(layout(m_Value), m_Caret, -1), m_Caret);
 			break;
 		case Key::Delete:
 			if (shift && !control && HasSelection())
@@ -202,7 +204,7 @@ namespace Raven::UI
 				DeleteSelection();
 			}
 			else if (!DeleteSelection())
-				Erase(m_Caret, control ? m_Text.WordStop(m_Value, m_Caret, true) : Stop(layout(m_Value), m_Caret, 1));
+				Erase(m_Caret, word ? m_Text.WordStop(m_Value, m_Caret, true) : Stop(layout(m_Value), m_Caret, 1));
 			break;
 		case Key::A:
 			if (shortcut)

@@ -483,3 +483,36 @@ Built on the data-format classes ([DataFormats.md](DataFormats.md)) after ED-D (
 **Checks.** Debug and Release build with no warnings; CPU tests 10/10 in both; the GPU test passes; GCC 13 syntax checks of the shared files are clean; the platform-code and vendored checks pass. On screen (Arena, Debug, temporary tables removed afterwards): with `--language de`, "Punkte 0", "3 Drohnen", "Zeit 0:00", and a deliberately broken "Best" message reported once with "Best 9" shown in its place; fixing the file while running reloaded it ("Bestwert 9"), and a HUD code edit rebuilt and reloaded the game module in 1.46 s. Without `--language`, the system's ko-KR picked the Korean table. The widget test screen draws through the engine table unchanged. Message cost: 0.01–0.15 ms to compile on first use, 0.15–0.65 µs per format (Release probe).
 
 **Open:** the widgets have no image yet (it needs a texture asset; the next milestone's panels bring one).
+
+### F5 — commands, keys and settings (2026-12-10, built on macOS)
+
+The first step built on the Mac first (planning decision 21 as amended 2026-12-10); Windows builds it through the pull request's CI and checks it by hand at its next run.
+
+- **Command list** (`Private/Editor/EditorCommands`): each command has a stable name (`Play.Play`, `Edit.Undo`), a label shown through the string tables, the input action whose keys run it, and the states it runs in (editing, playing). `GetUnavailableReason` returns a string-table key ("Only while editing", "Nothing to undo"), and `Run` takes a command by name, as M10's menus and search will. The list holds what F1 and F2 made possible: Play, Play a fresh copy, Pause or resume, Advance one fixed step, Stop, Undo and Redo. F6 and F7 add theirs (frame, select, hide, lock, the tools) with their features. *The specification's S1–S3 lists stay on the Windows machine (`out/suggestions/`); the names follow this note, and the list is checked against S1–S3 at the joint review.*
+- **The editor input context** (`Engine.Editor`) is a second engine context, after the developer context and before the game's, active only while editing, so a game's own Ctrl+Z reaches it while playing. Undo and Redo are its actions; the play commands keep the developer keys (F8 plays while editing and pauses while playing, so its two commands never share a state). A key that two commands share in one state, or that a developer key takes from an editor command, is logged whenever the keys load or change.
+- **Keys per user, for every game.** The engine's contexts (developer and editor) are saved in the user's own Raven folder (`<user data>/RavenEngine/Settings.ravendata.txt`: `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS); the game's contexts stay in the game's user data. A game's `Bindings` file that still holds engine keys from before F5 applies them once and hands them over at the first save.
+- **The game's editor settings** (`Games/<game>/EditorSettings.ravendata.txt`, read when the editor opens): the handles' snapping steps (0.5 m, 15°, 0.1), which F7 uses. The file exists only once a value differs from its default. *The scene opened at start comes with F8's saving, where the last opened scene is known; an unknown scene in this file would otherwise stop the editor from starting.*
+- **Opening the editor from a running game:** Ctrl+F8 (the developer Stop key) in a development run without the editor opens it on the scene as its file holds it, so the game's changes to the running scene are never edited or saved. Player builds have no developer context, so nothing opens it (exit item 6).
+- **Command and Option on macOS** (`PlatformCapabilities::CommandKeyShortcuts`, `Input/Shortcuts.hpp`): Undo and Redo default to Command+Z and Command+Shift+Z there, and text fields use Command for select all, copy, cut and paste and Option for word moves, as macOS programs do; Windows keeps Control. Key names read "Cmd+" and "Option+" on a Mac. The developer keys keep Control everywhere.
+
+**Delegated choices** (business alignment and expandability):
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| K1 | The play commands keep the developer keys; only editing commands get editor keys | Section 3.3: the developer keys keep their actions, and F8 is Play from editing |
+| K2 | Engine keys in one per-user file; game keys stay per game | S8b point 3 (one key map per user for every game); a game's player bindings remain the player's data |
+| K3 | Ctrl+F8 opens the editor rather than a new key | The free function keys have system meanings (F11 and F12 on both systems); stopping a game is what returning to the editor means |
+| K4 | Command on macOS for editing shortcuts | Every macOS editor uses it; rebinding stays possible |
+
+**Checks (Debug unless marked).** Debug and Release build with no warnings; CPU tests 11/11 in both (`UserDataTests` now checks the two scopes and files); the live check passes in both. Driven through the macOS test driver with a scratch home folder:
+
+| Check | Result |
+| --- | --- |
+| A rebound key after restart in two games | Undo bound to U in the user's file: U undoes in Samples and in Arena ("Undo: Nothing to undo"); Command+Z no longer does, since U replaced its only slot |
+| Default keys | Command+Shift+Z: "Redo: Nothing to redo" |
+| The editor context while playing | F8 plays; U reaches nothing; Ctrl+F8 stops; U undoes again |
+| Opening from a running game | Ctrl+F8 in Samples without `--edit`: "Editing 'Perspective.ravenscene'", the scene reloaded from its file, U undoes |
+| A clash | Undo bound to F5: "'ReloadGame' and 'Edit.Undo' share the key F5" |
+| Engine keys moving out of a game's file | A developer key in Samples' `Bindings` file applied, then moved to the user's file; the game's file kept none |
+
+**Open:** the Windows run (MSVC builds it in the pull request's CI; Control+Z and the per-user folder under `%LOCALAPPDATA%` are checked by hand there), and the S1–S3 comparison at the joint review.

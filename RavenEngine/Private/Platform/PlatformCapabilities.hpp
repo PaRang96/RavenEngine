@@ -27,6 +27,9 @@ namespace Raven::Platform
 		bool SystemClipboard = false;
 		// Window::SetTextInput turns an IME on and places its candidates; typed text arrives either way.
 		bool ImeInput = false;
+		// The system's convention, not a backend: editing shortcuts (copy, undo) use the Command key (Super) and word
+		// moves in text use Option (Alt), where other systems use Control for both (Input/Shortcuts.hpp).
+		bool CommandKeyShortcuts = false;
 	};
 }
 
