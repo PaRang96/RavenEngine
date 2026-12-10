@@ -75,7 +75,8 @@ namespace Raven
 		struct DeveloperAction
 		{
 			std::string_view Name;
-			Key Key;
+			// Qualified, so GCC does not see the member change what `Key` means inside the struct (-Wchanges-meaning).
+			Raven::Key Key;
 			Modifier Modifiers = Modifier::None;
 		};
 		const DeveloperAction actions[]{
