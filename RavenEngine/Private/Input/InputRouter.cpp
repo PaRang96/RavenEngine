@@ -432,6 +432,17 @@ namespace Raven
 		return false;
 	}
 
+	bool InputRouter::IsEngineDown(std::string_view contextName, std::string_view name) const noexcept
+	{
+		const auto* context = FindContext(contextName);
+		if (!context || !context->Engine)
+			return false;
+		for (const auto& action : context->Actions)
+			if (action.Name == name)
+				return action.Held > 0;
+		return false;
+	}
+
 	bool InputRouter::IsEngineContext(std::string_view name) const noexcept
 	{
 		const auto* context = FindContext(name);

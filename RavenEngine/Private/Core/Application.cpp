@@ -589,6 +589,12 @@ namespace Raven
 				// latest tick is restored after drawing.
 				bool blended = false;
 				auto& activeRender = editor ? editor->GetRenderWorld(renderWorld) : renderWorld;
+				// The scene view while editing (docs/EditorDesign.md, section 3.5): the editor's camera, the selection
+				// and the marks the render world draws with.
+				const bool editing = editor && !editor->IsPlaying();
+				if (editing)
+					editor->GetViewport().Update(router, routed, static_cast<float>(frameTime.DeltaSeconds), session,
+						activeRender);
 				{
 					auto& scene = session.GetScene();
 					FrameSection gather(metrics ? &metrics->SceneGather : nullptr);
@@ -613,7 +619,28 @@ namespace Raven
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
-					session.Render(renderer, activeRender, input, debugLines);
+					// The view rectangle: the whole window, or the probe's, in window points.
+					if (config.ProbeViewRect)
+					{
+						const float scale = window->GetContentScale();
+						const auto& rect = *config.ProbeViewRect;
+						const auto pixels = [scale](std::uint32_t points)
+						{
+							return static_cast<std::uint32_t>(std::lround(static_cast<float>(points) * scale));
+						};
+						renderer.SetViewRect(ViewRect{ pixels(rect.X), pixels(rect.Y), pixels(rect.Width), pixels(rect.Height) });
+					}
+					if (editing)
+						editor->GetViewport().AddDebugLines(debugLines, session.GetScene());
+					const auto rendered = session.Render(renderer, activeRender, input, debugLines,
+						editing ? &editor->GetViewport().GetViewBuilder() : nullptr);
+					if (editing && rendered)
+					{
+						const auto framebuffer = window->GetFramebufferState();
+						const auto [drawableWidth, drawableHeight] = renderer.GetDrawableSize();
+						editor->GetViewport().AfterRender(*rendered, framebuffer.Width, framebuffer.Height, drawableWidth,
+							drawableHeight, session);
+					}
 				});
 				// The IME follows the focused text field's caret, and the pointer the element under it. A field that lost
 				// focus mid-composition kept it, so the IME's copy goes before the next field can receive it.

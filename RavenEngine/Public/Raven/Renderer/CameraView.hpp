@@ -21,6 +21,40 @@ namespace Raven
 		bool Cut = false;
 	};
 
+	// A rectangle of a drawable in pixels, from its top-left corner: the view rectangle the scene is drawn into
+	// (docs/EditorDesign.md, section 3.5).
+	struct ViewRect
+	{
+		std::uint32_t X = 0;
+		std::uint32_t Y = 0;
+		std::uint32_t Width = 0;
+		std::uint32_t Height = 0;
+
+		bool operator==(const ViewRect&) const = default;
+	};
+
+	struct ViewPoint
+	{
+		double X = 0.0;
+		double Y = 0.0;
+	};
+
+	// A point of the framebuffer input reports, in its pixels from the top left, as a pixel position in the view
+	// rectangle of the drawable, with the pixel's centre at +0.5; empty outside the rectangle. The framebuffer and the
+	// drawable differ in size only while a resize is under way.
+	inline std::optional<ViewPoint> FramebufferPointToView(double x, double y, std::uint32_t framebufferWidth,
+		std::uint32_t framebufferHeight, std::uint32_t drawableWidth, std::uint32_t drawableHeight, const ViewRect& view)
+	{
+		if (framebufferWidth == 0 || framebufferHeight == 0 || !(x >= 0.0 && x < framebufferWidth && y >= 0.0 &&
+			y < framebufferHeight))
+			return std::nullopt;
+		const double pixelX = (std::floor(x) + 0.5) * drawableWidth / framebufferWidth - view.X;
+		const double pixelY = (std::floor(y) + 0.5) * drawableHeight / framebufferHeight - view.Y;
+		if (!(pixelX >= 0.0 && pixelX < view.Width && pixelY >= 0.0 && pixelY < view.Height))
+			return std::nullopt;
+		return ViewPoint{ pixelX, pixelY };
+	}
+
 	struct Ray
 	{
 		Vec3 Origin;

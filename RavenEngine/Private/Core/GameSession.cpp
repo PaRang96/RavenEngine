@@ -20,6 +20,7 @@
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/FogComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
+#include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Renderer/LightUnits.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Files.hpp"
@@ -37,6 +38,7 @@
 #include <array>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <map>
 #include <random>
 #include <stdexcept>
@@ -800,7 +802,7 @@ namespace Raven
 		return std::find(m_Options.begin(), m_Options.end(), name) != m_Options.end();
 	}
 
-	std::optional<PickHit> GameSession::Pick(const Ray& ray, float maxDistance)
+	std::optional<PickHit> GameSession::Pick(const Ray& ray, float maxDistance, const PickSkip& skip)
 	{
 		if (!GetPicking())
 			return std::nullopt;
@@ -819,7 +821,37 @@ namespace Raven
 			const auto& data = mesh->GetData();
 			return { data, data->PickVertices, data->PickIndices };
 		};
-		return GetPicking()->Pick(scene, GetRegistry(), meshes, ray, maxDistance);
+		return GetPicking()->Pick(scene, GetRegistry(), meshes, ray, maxDistance, skip);
+	}
+
+	ECS::Entity GameSession::GetSceneCamera()
+	{
+		return SelectCamera(GetScene().GetAccess());
+	}
+
+	std::optional<std::pair<Vec3, Vec3>> GameSession::GetMeshBounds(ECS::Entity entity)
+	{
+		auto& scene = GetScene();
+		const auto* mesh = scene.FindComponent<ECS::StaticMeshComponent>(entity);
+		const auto* lease = mesh && mesh->Mesh.IsValid() ? scene.FindAsset(mesh->Mesh.Id) : nullptr;
+		const auto* drawn = lease && lease->GetKind() == AssetKind::Mesh ? m_Renderer.ResolveMesh(lease->GetMesh()) : nullptr;
+		if (!drawn || !drawn->GetData())
+			return std::nullopt;
+		const auto& local = drawn->GetData()->LocalBounds;
+		const auto world = scene.GetWorldTransform(entity);
+		// The box around the eight corners of the local box, placed in the world.
+		Vec3 minimum{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
+		Vec3 maximum = minimum * -1.0f;
+		for (int corner = 0; corner < 8; ++corner)
+		{
+			const Vec3 offset{ (corner & 1) ? local.HalfExtent.X : -local.HalfExtent.X,
+				(corner & 2) ? local.HalfExtent.Y : -local.HalfExtent.Y, (corner & 4) ? local.HalfExtent.Z : -local.HalfExtent.Z };
+			const Vec3 point = local.Center + offset;
+			const Vec4 placed = world * Vec4{ point.X, point.Y, point.Z, 1.0f };
+			minimum = { std::min(minimum.X, placed.X), std::min(minimum.Y, placed.Y), std::min(minimum.Z, placed.Z) };
+			maximum = { std::max(maximum.X, placed.X), std::max(maximum.Y, placed.Y), std::max(maximum.Z, placed.Z) };
+		}
+		return std::pair{ minimum, maximum };
 	}
 
 	void GameSession::ReportCamera(const std::string& message)
@@ -1104,8 +1136,8 @@ namespace Raven
 			metrics->Sprites = static_cast<std::uint32_t>(world.GetSpriteCount());
 	}
 
-	bool GameSession::Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
-		std::span<const DebugLineVertex> debugLines)
+	std::optional<VulkanContext::RenderedCameraView> GameSession::Render(VulkanContext& renderer, RenderWorld& world,
+		const InputState& input, std::span<const DebugLineVertex> debugLines, const VulkanContext::CameraViewBuilder* editorView)
 	{
 		auto& scene = GetScene();
 		const auto access = scene.GetAccess();
@@ -1114,6 +1146,8 @@ namespace Raven
 		const auto lighting = BuildLighting(access, camera);
 		const auto rendered = renderer.DrawFrame([&](std::uint32_t width, std::uint32_t height) -> std::optional<CameraView>
 		{
+			if (editorView)
+				return (*editorView)(width, height);
 			if (camera.IsNull())
 			{
 				ReportCamera("the scene has no camera");
@@ -1137,11 +1171,13 @@ namespace Raven
 
 		ReportPresentedReloads(rendered.has_value());
 		if (!rendered)
-			return false;
+			return std::nullopt;
 		m_CameraCut = false;
-		m_DrawnCamera = camera;
-		QueuePicks(scene, camera, input, rendered->Camera, rendered->Width, rendered->Height);
-		return true;
+		// Going back to the scene's camera from the editor's is a cut.
+		m_DrawnCamera = editorView ? ECS::Entity{} : camera;
+		if (!editorView)
+			QueuePicks(scene, camera, input, *rendered);
+		return rendered;
 	}
 
 	// The log lines that close an FBX or texture reload's timing, once its first frame is presented.
@@ -1162,20 +1198,23 @@ namespace Raven
 	}
 
 	// Left presses in the drawn frame pick through the camera that drew it, for the next frame's systems.
-	void GameSession::QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input, const CameraView& view,
-		std::uint32_t width, std::uint32_t height)
+	void GameSession::QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input,
+		const VulkanContext::RenderedCameraView& rendered)
 	{
 		const auto* lens = scene.FindComponent<ECS::CameraComponent>(camera);
+		const auto& view = rendered.Camera;
+		const auto [drawableWidth, drawableHeight] = m_Renderer.GetDrawableSize();
 		for (const InputEvent& press : input.Events)
 		{
 			if (!lens || press.Code != InputCode::FromMouse(MouseButton::Left) ||
-				press.Transition != InputTransition::Pressed || press.X < 0 || press.Y < 0 ||
-				static_cast<std::uint32_t>(press.X) >= press.FramebufferWidth ||
-				static_cast<std::uint32_t>(press.Y) >= press.FramebufferHeight)
+				press.Transition != InputTransition::Pressed)
 				continue;
-			const double pixelX = (press.X + 0.5) * width / press.FramebufferWidth;
-			const double pixelY = (press.Y + 0.5) * height / press.FramebufferHeight;
-			const auto ray = ScreenPointToRay(view, width, height, pixelX, pixelY);
+			// Presses outside the view rectangle (docs/EditorDesign.md, section 3.5) pick nothing.
+			const auto point = FramebufferPointToView(press.X, press.Y, press.FramebufferWidth, press.FramebufferHeight,
+				drawableWidth, drawableHeight, rendered.GetRect());
+			if (!point)
+				continue;
+			const auto ray = ScreenPointToRay(view, rendered.Width, rendered.Height, point->X, point->Y);
 			if (!ray)
 				continue;
 			const auto distance = RayDistanceToFarPlane(view, *ray, lens->FarPlane);

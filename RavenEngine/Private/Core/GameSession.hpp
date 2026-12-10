@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Physics/PickWorld.hpp"
+#include "Raven/Renderer/Vulkan/VulkanContext.hpp"
 #include "Audio/AudioPlayer.hpp"
 #include "Raven/Core/Application.hpp"
 #include "Raven/Core/GameSystems.hpp"
@@ -27,9 +29,7 @@ namespace Raven
 {
 	class GameInstance;
 	class JobSystem;
-	class PickWorld;
 	class RenderWorld;
-	class VulkanContext;
 	struct InputState;
 	struct FrameTime;
 	struct PlayWorld;
@@ -118,10 +118,12 @@ namespace Raven
 		// their mesh. A bad game-written texture samples white (bindless element 0), a bad material file falls back to
 		// the inline values, and a bad mesh draws nothing (FD-06).
 		void Extract(RenderWorld& world, JobSystem* workers);
-		// True when the frame was presented. Left-button presses in `input` (the game's view, after
-		// input contexts) are picked against the presented frame.
-		bool Render(VulkanContext& renderer, RenderWorld& world, const InputState& input,
-			std::span<const DebugLineVertex> debugLines = {});
+		// The camera and view rectangle of the presented frame, or empty when none was presented. Left-button presses in
+		// `input` (the game's view, after input contexts) are picked against it. With `editorView`, the editor's camera
+		// (docs/EditorDesign.md, section 3.5) is drawn in place of the scene's, and the editor picks for itself.
+		std::optional<VulkanContext::RenderedCameraView> Render(VulkanContext& renderer, RenderWorld& world,
+			const InputState& input, std::span<const DebugLineVertex> debugLines = {},
+			const VulkanContext::CameraViewBuilder* editorView = nullptr);
 		double GetTracePhase() const noexcept { return m_TracePhase; }
 		// The project's fixed-step rate when the session started.
 		double GetFixedStepRate() const noexcept;
@@ -144,8 +146,13 @@ namespace Raven
 		void SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer);
 		// The host's pick world (FD-34). Without one, nothing is picked.
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
-		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance.
-		std::optional<PickHit> Pick(const Ray& ray, float maxDistance);
+		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance, of an entity skip does
+		// not pass through.
+		std::optional<PickHit> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
+		// The camera the active scene draws with: the active one, or else the first; null without one.
+		ECS::Entity GetSceneCamera();
+		// The world box (minimum, maximum) around an entity's static mesh as drawn, or none while the mesh is not drawable.
+		std::optional<std::pair<Vec3, Vec3>> GetMeshBounds(ECS::Entity entity);
 		const PhysicsLimits& GetPhysicsLimits() const noexcept;
 
 	private:
@@ -237,9 +244,9 @@ namespace Raven
 		SceneFog GatherFog(const SceneAccess& access);
 		SceneLighting BuildLighting(const SceneAccess& access, ECS::Entity camera);
 		void ReportPresentedReloads(bool rendered);
-		// view is the camera the frame was drawn with, at width x height pixels.
-		void QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input, const CameraView& view, std::uint32_t width,
-			std::uint32_t height);
+		// rendered is the camera and view rectangle the frame was drawn with.
+		void QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input,
+			const VulkanContext::RenderedCameraView& rendered);
 		bool m_Playing = true;
 		// The editor's play world while it plays; null otherwise.
 		PlayWorld* m_Play = nullptr;

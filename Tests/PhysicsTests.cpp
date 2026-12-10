@@ -327,6 +327,10 @@ namespace RavenTests
 		RAVEN_CHECK(hit && hit->Entity == near && std::abs(hit->Distance - 0.5f) < 1e-3f);
 		RAVEN_CHECK(!picking.Pick(scene, registry, meshes, down, 4.0f));
 		RAVEN_CHECK_THROWS(picking.Pick(scene, registry, meshes, down, -1.0f));
+		// A skipped entity is passed through, as the editor does with locked ones (docs/EditorDesign.md, section 3.5).
+		hit = picking.Pick(scene, registry, meshes, down, 100.0f, [&](ECS::Entity entity) { return entity == near; });
+		RAVEN_CHECK(hit && hit->Entity == far && std::abs(hit->Distance - 8.0f) < 1e-3f);
+		RAVEN_CHECK(!picking.Pick(scene, registry, meshes, down, 100.0f, [](ECS::Entity) { return true; }));
 
 		// A moved transform is picked where it is drawn; a despawned entity is gone.
 		auto transform = *registry.TryGet<const ECS::TransformComponent>(near);

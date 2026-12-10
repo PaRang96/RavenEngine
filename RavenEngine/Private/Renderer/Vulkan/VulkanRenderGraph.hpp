@@ -47,7 +47,7 @@ namespace Raven
 		{
 			std::string Name;
 			VkFormat Format = VK_FORMAT_UNDEFINED;
-			// A fixed size, such as a shadow atlas; zero follows the output's size divided by Divisor (rounded up),
+			// A fixed size, such as a shadow atlas; zero follows the scene area's size divided by Divisor (rounded up),
 			// such as half-resolution ambient occlusion (docs/VisualQualityDesign.md, V7).
 			VkExtent2D Extent{};
 			std::uint32_t Divisor = 1;
@@ -69,8 +69,12 @@ namespace Raven
 		{
 			VkCommandBuffer Commands = VK_NULL_HANDLE;
 			std::size_t Slot = 0;
-			// The attachments' size; the output's for a pass without attachments.
+			// The attachments' size; for a pass that writes the output, and a pass without attachments, the scene
+			// area's (docs/EditorDesign.md, section 3.5).
 			VkExtent2D Extent{};
+			// Where the scene area starts in the output, for a pass that writes the output: its viewport and scissor
+			// cover only the area, and pixel positions there are offset by this. Zero for every other pass.
+			VkOffset2D Origin{};
 		};
 		using Recorder = std::function<void(const PassContext&)>;
 
@@ -91,8 +95,11 @@ namespace Raven
 			std::vector<ImageId> ComputeWrites;
 		};
 
+		// `sceneArea` is the part of the output the scene is drawn into (the view rectangle, docs/EditorDesign.md,
+		// section 3.5): images that follow the output's size take its size instead, and passes that write the output
+		// draw the scene there. It lies within `outputExtent`.
 		VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanTextureDescriptors& bindless, VkExtent2D extent, VkFormat outputFormat,
+			VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkFormat outputFormat,
 			std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews);
 		~VulkanRenderGraph();
 
@@ -113,6 +120,7 @@ namespace Raven
 		// The slot whose images a frame in slot reads as the previous frame's.
 		static constexpr std::size_t PreviousSlot(std::size_t slot) noexcept { return (slot + FrameSlots - 1) % FrameSlots; }
 		VkFormat GetFormat(ImageId image) const;
+		// The scene area's size.
 		VkExtent2D GetExtent() const noexcept { return m_Extent; }
 		VkExtent2D GetExtent(ImageId image) const;
 		std::span<const std::string> GetPassNames() const noexcept { return m_PassNames; }
@@ -166,13 +174,16 @@ namespace Raven
 		VulkanTextureDescriptors& m_Bindless;
 		VkDevice m_Device = VK_NULL_HANDLE;
 		VkExtent2D m_Extent{};
+		VkExtent2D m_OutputExtent{};
+		VkOffset2D m_Origin{};
 		std::vector<VkImage> m_OutputImages;
 		std::vector<VkImageView> m_OutputViews;
 		// Index 0 stands for the output; its slots stay empty.
 		std::vector<Image> m_Images;
 		std::vector<PassDesc> m_Passes;
-		// Per pass: the size its attachments share.
+		// Per pass: the size its attachments share, and whether it writes the output.
 		std::vector<VkExtent2D> m_PassExtents;
+		std::vector<bool> m_PassWritesOutput;
 		std::vector<std::string> m_PassNames;
 		// Per pass: whether a later pass of the frame uses its depth attachment, so the pass stores it.
 		std::vector<bool> m_StoreDepth;

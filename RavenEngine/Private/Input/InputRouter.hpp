@@ -84,6 +84,8 @@ namespace Raven
 		RAVEN_API void AddEngineContext(std::string_view name, std::span<const EngineAction> actions, bool active);
 		// Whether an action of an engine context was pressed this frame.
 		RAVEN_API bool WasEnginePressed(std::string_view context, std::string_view action) const noexcept;
+		// Whether a key of an engine context's action is held: pressed while the context was active and not yet released.
+		RAVEN_API bool IsEngineDown(std::string_view context, std::string_view action) const noexcept;
 		// Engine contexts (the developer's, the editor's) and their keys belong to the user, not to one game.
 		RAVEN_API bool IsEngineContext(std::string_view context) const noexcept;
 		// The actions of a context, in registration order; empty for an unknown context.

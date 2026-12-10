@@ -31,6 +31,9 @@ struct ToneMapConstants
 	uint Show;
 	// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
 	float Sharpening;
+	// Where the scene area starts in the target (docs/EditorDesign.md, section 3.5): pixel positions minus this address
+	// the scene's images.
+	int2 Origin;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
 
@@ -202,9 +205,10 @@ float3 Look(float3 color, float2 position)
 	return color;
 }
 
-float4 PSMain(float4 position : SV_Position) : SV_Target0
+float4 PSMain(float4 screen : SV_Position) : SV_Target0
 {
-	const float3 input = RavenTextures[Constants.Input].Load(int3(int2(position.xy), 0)).rgb;
+	const float2 position = screen.xy - float2(Constants.Origin);
+	const float3 input = RavenTextures[Constants.Input].Load(int3(int2(position), 0)).rgb;
 	float3 color;
 	if (Constants.Show == RAVEN_SHOW_OVERDRAW)
 		color = OverdrawColor(input.r);

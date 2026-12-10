@@ -217,7 +217,7 @@ namespace
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
-		"[--edit] [--edit-check [frames]] [--ui-probe] [--<game option>...]";
+		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -297,6 +297,23 @@ int main(int argc, char* argv[])
 			}
 			else if (option == "--ui-probe" && !playerBuild)
 				config.UiProbe = true;
+			else if (option == "--view-rect" && !playerBuild)
+			{
+				if (index + 4 >= argc)
+					throw std::invalid_argument("--view-rect expects <x> <y> <width> <height> in window points");
+				const auto number = [&](const char* text)
+				{
+					return static_cast<std::uint32_t>(ParseUnsigned(text, "--view-rect", 1u << 16));
+				};
+				ViewRect rect;
+				rect.X = number(argv[++index]);
+				rect.Y = number(argv[++index]);
+				rect.Width = number(argv[++index]);
+				rect.Height = number(argv[++index]);
+				if (rect.Width == 0 || rect.Height == 0)
+					throw std::invalid_argument("--view-rect expects a width and height above zero");
+				config.ProbeViewRect = rect;
+			}
 			// Anything else is the game's: `--orbit` becomes the option "orbit".
 			else if (option.starts_with("--") && option.size() > 2)
 				config.GameOptions.emplace_back(option.substr(2));

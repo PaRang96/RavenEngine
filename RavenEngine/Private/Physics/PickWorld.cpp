@@ -8,6 +8,7 @@
 #include "Raven/Scene/Scene.hpp"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
@@ -434,7 +435,7 @@ namespace Raven
 	}
 
 	std::optional<PickHit> PickWorld::Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
-		const Ray& ray, float maxDistance)
+		const Ray& ray, float maxDistance, const PickSkip& skip)
 	{
 		if (!std::isfinite(maxDistance) || maxDistance < 0.0f)
 			throw std::invalid_argument("Picking distance must be finite and nonnegative");
@@ -515,7 +516,25 @@ namespace Raven
 		// Both faces count, as for picking before Jolt.
 		settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
 		JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
-		world.System->GetNarrowPhaseQueryNoLock().CastRay(cast, settings, collector);
+		// Bodies of entities the caller passes through are left out of the query.
+		class SkipFilter final : public JPH::BodyFilter
+		{
+		public:
+			SkipFilter(Scene& scene, const PickSkip& skip) : m_Scene(scene), m_Skip(skip) {}
+			bool ShouldCollideLocked(const JPH::Body& body) const override
+			{
+				const auto entity = m_Scene.Resolve(ECS::EntityRef{ body.GetUserData() });
+				return entity.IsNull() || !m_Skip(entity);
+			}
+
+		private:
+			Scene& m_Scene;
+			const PickSkip& m_Skip;
+		};
+		const SkipFilter skipFilter(scene, skip);
+		const JPH::BodyFilter everyBody;
+		world.System->GetNarrowPhaseQueryNoLock().CastRay(cast, settings, collector, {}, {},
+			skip ? static_cast<const JPH::BodyFilter&>(skipFilter) : everyBody);
 		std::optional<PickHit> result;
 		if (collector.HadHit())
 		{

@@ -5,7 +5,7 @@
 
 float4 PSMain(float4 position : SV_Position) : SV_Target0
 {
-	const float2 texcoord = position.xy * Constants.Metrics.xy;
+	const float2 texcoord = (position.xy - float2(Constants.Origin)) * Constants.Metrics.xy;
 	float4 offset;
 	SMAANeighborhoodBlendingVS(texcoord, offset);
 	float4 color = SMAANeighborhoodBlendingPS(texcoord, offset, RavenTextures[Constants.Color],
