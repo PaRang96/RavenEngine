@@ -315,7 +315,7 @@ namespace Raven
 	}
 
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
+		const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 		VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
@@ -324,7 +324,8 @@ namespace Raven
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
-		  m_AntiAliasing(antiAliasing), m_Extent(swapchain.GetExtent()), m_Quality(quality)
+		  m_AntiAliasing(antiAliasing), m_SceneArea(sceneArea), m_Extent(sceneArea.extent),
+		  m_Quality(quality)
 	{
 		if (m_Device == VK_NULL_HANDLE || swapchain.Get() == VK_NULL_HANDLE ||
 			swapchain.GetImageViews().empty() || m_Extent.width == 0 || m_Extent.height == 0)
@@ -441,7 +442,8 @@ namespace Raven
 
 	void VulkanFrameRenderer::BuildGraph(const VulkanSwapchain& swapchain)
 	{
-		m_Graph = std::make_unique<VulkanRenderGraph>(m_DeviceOwner, m_PhysicalDevice, m_Bindless, m_Extent, m_OutputFormat,
+		m_Graph = std::make_unique<VulkanRenderGraph>(m_DeviceOwner, m_PhysicalDevice, m_Bindless, swapchain.GetExtent(),
+			m_SceneArea, m_OutputFormat,
 			swapchain.GetImages(), swapchain.GetImageViews());
 		DeclareImages();
 		AddPreparePasses();
@@ -621,8 +623,15 @@ namespace Raven
 	{
 		auto& graph = *m_Graph;
 		const auto mode = m_AntiAliasing.Mode;
-		// Full-screen passes write every pixel, so their targets' previous contents are not loaded.
-		const VulkanRenderGraph::Attachment output{ VulkanRenderGraph::Output, VK_ATTACHMENT_LOAD_OP_DONT_CARE, {} };
+		// Full-screen passes write every pixel, so their targets' previous contents are not loaded. The output is
+		// cleared to black when the scene covers only part of it (the view rectangle, docs/EditorDesign.md, section 3.5).
+		const auto outputExtent = graph.GetExtent(VulkanRenderGraph::Output);
+		const bool wholeOutput = m_SceneArea.offset.x == 0 && m_SceneArea.offset.y == 0 &&
+			m_Extent.width == outputExtent.width && m_Extent.height == outputExtent.height;
+		VkClearValue black{};
+		black.color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+		const VulkanRenderGraph::Attachment output{ VulkanRenderGraph::Output,
+			wholeOutput ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR, black };
 		// Bloom glows from the image the output pass tone-maps: under TAA the resolved one, which does not shimmer.
 		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> bloom{ m_BloomLevels[0], RenderImageRead::Fragment };
 		// The output pass draws the outlines' lines (V8, V10), after the anti-aliasing resolve.
@@ -713,6 +722,8 @@ namespace Raven
 		ToneMapConstants constants;
 		constants.Input = m_Graph->GetBindlessElement(input, context.Slot);
 		constants.EncodeSrgb = encodeSrgb ? 1u : 0u;
+		constants.Origin[0] = context.Origin.x;
+		constants.Origin[1] = context.Origin.y;
 		static_assert(static_cast<std::uint32_t>(ECS::CameraToneMapper::AgX) == RAVEN_TONE_MAPPER_AGX &&
 			static_cast<std::uint32_t>(ECS::CameraToneMapper::Neutral) == RAVEN_TONE_MAPPER_NEUTRAL &&
 			static_cast<std::uint32_t>(ECS::CameraToneMapper::Aces) == RAVEN_TONE_MAPPER_ACES);
@@ -753,6 +764,8 @@ namespace Raven
 		constants.Search = m_AntiAliasing.SmaaSearch;
 		// The display image holds encoded values; an sRGB swapchain would encode them again.
 		constants.DecodeSrgb = StoresEncodedSrgb(m_OutputFormat) ? 1u : 0u;
+		constants.Origin[0] = context.Origin.x;
+		constants.Origin[1] = context.Origin.y;
 		return constants;
 	}
 
@@ -1235,11 +1248,19 @@ namespace Raven
 		}
 		else
 			RecordToneMap(context, mode == AntiAliasing::Temporal ? m_Resolved : m_SceneColor, !StoresEncodedSrgb(m_OutputFormat));
-		// Screen-space 2D over everything (docs/UIDesign.md, section 4): one instanced draw, in display space.
+		// Screen-space 2D over everything (docs/UIDesign.md, section 4): one instanced draw, in display space, which is the
+		// whole output rather than the scene area.
 		const auto& queue = *recording.Queue;
 		if (!queue.Overlay.empty())
+		{
+			const auto output = m_Graph->GetExtent(VulkanRenderGraph::Output);
+			const VkViewport viewport{ 0.0f, 0.0f, static_cast<float>(output.width), static_cast<float>(output.height), 0.0f, 1.0f };
+			const VkRect2D scissor{ {}, output };
+			vkCmdSetViewport(commands, 0, 1, &viewport);
+			vkCmdSetScissor(commands, 0, 1, &scissor);
 			m_Pipelines.Overlay->Record(commands, recording.Bindless, recording.Slot->Ring.Get(), recording.Offsets->Overlay,
-				static_cast<std::uint32_t>(queue.Overlay.size()), m_Extent);
+				static_cast<std::uint32_t>(queue.Overlay.size()), output);
+		}
 	}
 
 	void VulkanFrameRenderer::Record(Frame& frame, std::uint32_t imageIndex, bool timed)

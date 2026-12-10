@@ -516,3 +516,41 @@ The first step built on the Mac first (planning decision 21 as amended 2026-12-1
 | Engine keys moving out of a game's file | A developer key in Samples' `Bindings` file applied, then moved to the user's file; the game's file kept none |
 
 **Open:** the Windows run (MSVC builds it in the pull request's CI; Control+Z and the per-user folder under `%LOCALAPPDATA%` are checked by hand there), and the S1–S3 comparison at the joint review.
+
+### F6 — the viewport (2026-12-11, built on macOS)
+
+Built on the Mac first, as F5 was; Windows builds it through the pull request's CI and checks it by hand at its next run.
+
+- **The view rectangle** (`VulkanContext::SetViewRect`, `ViewRect` in `CameraView.hpp`): the frame renderer is built for a scene area inside the swapchain image. Images that followed the window's size follow the area's, the camera's aspect is the area's, and the passes that write the window (the output pass) set their viewport and scissor to the area; the tone map and SMAA's last pass read the scene's images at the pixel minus the area's origin. Outside the area the window is cleared to black, and the overlay still covers the whole window. A changed rectangle builds the frame renderer again, as a resize does; one that reaches past the window is cut to it. `DrawFrame` returns the rectangle with the camera, and `FramebufferPointToView` turns a press into a pixel of it, so the game's picks and the editor's both work in the rectangle. In M9 the rectangle is the whole window; the probe option `--view-rect <x> <y> <width> <height>` (window points, times the content scale) sets another for the check.
+- **The editor camera** (`Private/Editor/EditorCamera`): not an entity. It looks at a pivot from a distance and builds its own `CameraView`; `GameSession::Render` takes it in place of the scene's camera while editing, and the game's picks are not queued then. It starts where the scene's camera stands. Navigation (7a) comes from the editor context's actions: the right button looks, and with it held W, A, S, D, E and Q fly at the fly speed (5 m/s to start), which the wheel changes from 0.1 to 1000 m/s; Alt with the left button orbits the pivot; the middle button pans the pivot's plane with the cursor; the wheel zooms. Perspective, top, front and side views (Alt+1 to Alt+4), the last three orthographic at the scale the perspective view showed at the pivot. F frames the selection. A jump (a new view, framing) is a camera cut for temporal anti-aliasing.
+- **Selection** (`Private/Editor/EditorViewport`): a click picks through the view rectangle with `PickWorld::Pick`, which now takes a skip test; an entity without a static mesh is hit when the click falls within 10 pixels of its position, where a marker of debug lines is drawn. Command+click on a Mac (Ctrl+click elsewhere) adds or removes one entity; a drag of more than 4 pixels draws a box and selects the entities whose positions lie in it (with the shortcut modifier, adds them); a click on empty space selects nothing, and so does Esc. Each change is logged ("Selected 2: cube, sphere").
+- **Highlight, hide and lock:** the render world takes the editor's marks (`RenderWorld::SetEditorMarks`): selected meshes draw M8's outline in the editor's colour in place of their own `OutlineComponent`, and hidden meshes and sprites are not drawn (their shadows go with them). The marks are the editor's alone; the scene, its file and the history never hold them. H hides the selection and Alt+H shows everything hidden; L locks it and Alt+L unlocks everything. Picks and boxes pass through hidden and locked entities. The editor keeps entities by ID, so the selection survives undo, redo, Play and Stop.
+- **Grid:** debug lines a metre apart, brighter every ten, the axes coloured, 50 m around the pivot in the ground plane (in the plane an orthographic side view faces); G turns it off and on. Edit mode only.
+- **Commands** added to the list: View.Frame, Selection.Clear, Selection.Hide, Selection.UnhideAll, Selection.Lock, Selection.UnlockAll, View.Perspective, View.Top, View.Front, View.Side and View.Grid, editing only; Frame, Hide and Lock need a selection ("Nothing is selected"). The navigation and selection actions are in the editor context too, so they can be rebound and their clashes with commands and developer keys are logged.
+
+**Delegated choices** (business alignment and expandability):
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| V1 | A click selects the nearest along the ray of the mesh under it and the markers near it, not a marker first | A marker behind a wall is not what the user sees under the cursor; section 3.5's "before the mesh pick" is kept as "both are tried" |
+| V2 | The keys above (7a's buttons; F, Esc, H, L, G; Alt for the opposite or the view) | The common conventions of scene editors; every key is an action, so the user's map overrides it. *Checked against S3 and 7a at the joint review.* |
+| V3 | Hiding takes an entity out of the selection; locking does not | What cannot be seen is not edited by mistake; a locked entity can still be framed or inspected |
+| V4 | Boxes select by the entity's position; the shortcut modifier adds | Positions are cheap and cover entities without meshes; bounds-based boxes can follow when the panels need them |
+| V5 | Hiding is an object flag in the render world that placement keeps, not leaving the object out of the sync | The slot and its upload stay, so showing again is one rewrite; the GPU's culling already skips hidden objects |
+| V6 | The orthographic views pan with the right button as well, and do not turn | Turning would leave the axis the view is named for |
+| V7 | The editor camera starts at the scene's camera | The first view in edit mode matches what the game shows |
+
+**Checks (Debug unless marked).** Debug and Release build with no warnings; tests 12/12 in both (`EditorViewTests` is new: the press-to-rectangle mapping at several sizes and a mid-resize scale, a click's ray passing through what is drawn under it in all four views at four rectangle shapes, each camera move, framing; `PhysicsTests` checks the pick's skip test); the live check passes in both. Driven in Samples through the macOS test driver, with the validation layer and synchronization checks on and screenshots from the screenshot layer:
+
+| Check | Result |
+| --- | --- |
+| The scene fills a probe rectangle | 800 × 500 at 80, 60 and 300 × 560 at 600, 100: the scene fills the rectangle at its aspect, the rest is black; resizing the window to 700 × 500 cut the first to 620 × 440 |
+| Clicks select the object under the cursor | In the whole window and in both rectangles: the cube and the sphere at their drawn positions; a click outside the rectangle selects nothing |
+| Ctrl+click, box, empty space | Command+click added the sphere ("Selected 2: cube, sphere"); a box around the sphere selected it and a sprite's marker; a click on the sky selected nothing |
+| Hide and lock | H hid the cube and its shadow, and a click there selected the floor behind it; Alt+H showed it; the locked sphere was passed through to the floor, and selected again after Alt+L |
+| Outline, frame, views, grid | The outline follows the selection; F framed the sphere; Alt+2 and Alt+1 switched to the top view (markers on the entities without meshes) and back; G hid the grid; look and orbit turn as expected |
+| Play and Stop | The game's camera draws in the rectangle without the grid; after Stop the cube is still selected and outlined |
+| The scene file unchanged | `git status` shows no change under `Games/` after every run |
+| Validation | No validation or synchronization messages in any run |
+
+**Open:** the second DPI scale. This Mac's only display is a 1080p screen at scale 1, so the probe ran at scale 1 only; the rectangle is in window points times the content scale and clicks are in framebuffer pixels, which the Windows run checks at 150 % and 200 %. The middle-button pan and the wheel (zoom and fly speed) were not driven by the test driver, which sends only left and right buttons; the unit tests cover them, and the Windows run tries them by hand. Also open: the Windows run, the comparison with S3 and 7a at the joint review, and measurement 2 (edit-mode frame rate) on Windows.

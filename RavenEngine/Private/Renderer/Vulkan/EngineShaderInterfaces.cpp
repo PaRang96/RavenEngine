@@ -180,7 +180,7 @@ namespace Raven
 				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
 				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, BloomLevels),
 				offsetof(Constants, Outline), offsetof(Constants, OutlineTiles), offsetof(Constants, Show),
-				offsetof(Constants, Sharpening) };
+				offsetof(Constants, Sharpening), offsetof(Constants, Origin) };
 			return result;
 		}
 
@@ -224,7 +224,7 @@ namespace Raven
 			result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
 			result.PushConstantOffsets = { offsetof(Constants, Metrics), offsetof(Constants, Color), offsetof(Constants, Edges),
 				offsetof(Constants, Weights), offsetof(Constants, Area), offsetof(Constants, Search),
-				offsetof(Constants, DecodeSrgb), offsetof(Constants, Padding) };
+				offsetof(Constants, DecodeSrgb), offsetof(Constants, Origin) };
 			return result;
 		}
 

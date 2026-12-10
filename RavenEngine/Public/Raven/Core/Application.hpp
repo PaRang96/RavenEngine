@@ -2,6 +2,7 @@
 
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Core/Api.hpp"
+#include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
 
 #include <filesystem>
@@ -75,6 +76,9 @@ namespace Raven
 		// The UI probe (`--ui-probe`, docs/EditorDesign.md, F3 and F4): the engine's widget test screen in the developer
 		// overlay, with text fields for typing in any language. Development runs only.
 		bool UiProbe = false;
+		// The view-rectangle probe (`--view-rect <x> <y> <width> <height>`, docs/EditorDesign.md, F6): the scene is drawn
+		// into this part of the window, in window points from its top-left corner, instead of all of it.
+		std::optional<ViewRect> ProbeViewRect;
 	};
 
 	class Application

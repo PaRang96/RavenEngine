@@ -118,6 +118,8 @@ namespace Raven
 		~Impl();
 
 		bool PrepareSwapchain();
+		// The view rectangle cut to the swapchain's extent; the whole extent without one.
+		VkRect2D GetSceneArea() const noexcept;
 		void ResetSwapchain();
 		// Drops the frame renderer, keeping the swapchain; the next PrepareSwapchain builds it again (V10).
 		void ResetRenderer();
@@ -232,6 +234,9 @@ namespace Raven
 		std::optional<VulkanFrameRenderer> m_Renderer;
 		VulkanDrawQueue m_DrawQueue;
 		std::uint64_t m_FramebufferRevision = 0;
+		// The view rectangle asked for, and the one the frame renderer was built with.
+		std::optional<VulkanContext::ViewRect> m_ViewRect;
+		VkRect2D m_SceneArea{};
 		bool m_HasPresentedFrame = false;
 
 		// Lit pipelines (every view) build on a worker; a resize may retire the pass meanwhile.
@@ -369,9 +374,15 @@ namespace Raven
 				return false;
 			}
 		}
-		// A changed quality tier or anti-aliasing drops only the frame renderer (V10).
-		else if (m_Renderer.has_value())
-			return true;
+		// A changed quality tier or anti-aliasing drops only the frame renderer (V10), and so does a changed view rectangle.
+		const auto area = GetSceneArea();
+		if (!created && m_Renderer.has_value())
+		{
+			if (area.offset.x == m_SceneArea.offset.x && area.offset.y == m_SceneArea.offset.y &&
+				area.extent.width == m_SceneArea.extent.width && area.extent.height == m_SceneArea.extent.height)
+				return true;
+			ResetRenderer();
+		}
 		try
 		{
 			const VulkanFrameRenderer::Shaders shaders{ GetLitShaders(),
@@ -382,7 +393,7 @@ namespace Raven
 				m_Shaders.Get(ShaderProgram::TemporalFragment), m_Shaders.Get(ShaderProgram::SmaaEdgesFragment),
 				m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
 				m_Shaders.Get(ShaderProgram::SkyFragment) };
-			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, m_PhysicalDevice.QueueFamilies.Graphics.value(),
+			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
 				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
 				m_Bloom, m_Outlines, shaders,
 				m_Timeline,
@@ -396,6 +407,11 @@ namespace Raven
 			throw;
 		}
 		m_FramebufferRevision = framebuffer.Revision;
+		if (m_ViewRect && (area.extent.width != m_SceneArea.extent.width || area.extent.height != m_SceneArea.extent.height ||
+			area.offset.x != m_SceneArea.offset.x || area.offset.y != m_SceneArea.offset.y))
+			Log(LogLevel::Info, std::format("View rectangle: {} x {} at {}, {}", area.extent.width, area.extent.height,
+				area.offset.x, area.offset.y));
+		m_SceneArea = area;
 
 		const auto extent = m_Swapchain->GetExtent();
 		if (created)
@@ -747,6 +763,16 @@ namespace Raven
 		m_Renderer->SetMaterialPipelines(std::move(published), std::move(shadows), std::move(depths), std::move(outlines));
 	}
 
+	VkRect2D VulkanContext::Impl::GetSceneArea() const noexcept
+	{
+		const auto extent = m_Swapchain->GetExtent();
+		if (!m_ViewRect || m_ViewRect->X >= extent.width || m_ViewRect->Y >= extent.height)
+			return { {}, extent };
+		const auto& rect = *m_ViewRect;
+		return { { static_cast<std::int32_t>(rect.X), static_cast<std::int32_t>(rect.Y) },
+			{ std::min(rect.Width, extent.width - rect.X), std::min(rect.Height, extent.height - rect.Y) } };
+	}
+
 	void VulkanContext::Impl::ResetSwapchain()
 	{
 		ResetRenderer();
@@ -877,7 +903,7 @@ namespace Raven
 		if (!PrepareSwapchain() || !buildView)
 			return std::nullopt;
 
-		const auto extent = m_Swapchain->GetExtent();
+		const auto extent = m_SceneArea.extent;
 		const auto cameraView = buildView(extent.width, extent.height);
 		if (!cameraView)
 			return std::nullopt;
@@ -942,7 +968,8 @@ namespace Raven
 			m_HasPresentedFrame = true;
 		}
 		ReportShaderReloads(frameStart);
-		return RenderedCameraView{ *cameraView, extent.width, extent.height };
+		return RenderedCameraView{ *cameraView, extent.width, extent.height,
+			static_cast<std::uint32_t>(m_SceneArea.offset.x), static_cast<std::uint32_t>(m_SceneArea.offset.y) };
 	}
 
 	VulkanContext::Impl::~Impl()
@@ -1229,6 +1256,18 @@ namespace Raven
 	{
 		const auto* resolved = ResolveTexture(texture);
 		return resolved ? resolved->GetBindlessIndex() : 0;
+	}
+
+	void VulkanContext::SetViewRect(std::optional<ViewRect> rect)
+	{
+		if (rect && (rect->Width == 0 || rect->Height == 0))
+			rect.reset();
+		m_Impl->m_ViewRect = rect;
+	}
+
+	std::optional<VulkanContext::ViewRect> VulkanContext::GetViewRect() const noexcept
+	{
+		return m_Impl->m_ViewRect;
 	}
 
 	std::pair<std::uint32_t, std::uint32_t> VulkanContext::GetDrawableSize() const noexcept

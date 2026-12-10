@@ -18,7 +18,8 @@ struct SmaaConstants
 	uint Search;
 	// Nonzero when the swapchain encodes sRGB itself, so the last pass decodes the gamma-encoded result.
 	uint DecodeSrgb;
-	uint2 Padding;
+	// Where the scene area starts in the output, for the last pass; zero for the others.
+	int2 Origin;
 };
 [[vk::push_constant]] SmaaConstants Constants;
 

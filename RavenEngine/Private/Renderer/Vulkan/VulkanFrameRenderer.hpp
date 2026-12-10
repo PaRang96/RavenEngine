@@ -75,7 +75,8 @@ namespace Raven
 			std::uint32_t Area = 0;
 			std::uint32_t Search = 0;
 			std::uint32_t DecodeSrgb = 0;
-			std::uint32_t Padding[2]{};
+			// Where the scene area starts in the output, for the pass that writes it; zero for the others.
+			std::int32_t Origin[2]{};
 		};
 
 		// The anti-aliasing the frame is built for (V-C), with SMAA's precomputed textures as bindless elements.
@@ -120,6 +121,8 @@ namespace Raven
 			std::uint32_t Show = RAVEN_SHOW_LOOK;
 			// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
 			float Sharpening = 0.0f;
+			// Where the scene area starts in the target: pixel positions minus this address the scene's images.
+			std::int32_t Origin[2]{};
 		};
 
 		struct SkyConstants
@@ -292,7 +295,7 @@ namespace Raven
 
 		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			const VulkanSwapchain& swapchain, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
+			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
@@ -481,6 +484,8 @@ namespace Raven
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
+		// The view rectangle in the swapchain image (docs/EditorDesign.md, section 3.5); the scene is rendered at its size.
+		VkRect2D m_SceneArea{};
 		VkExtent2D m_Extent{};
 		std::size_t m_ImageCount = 0;
 		std::unique_ptr<VulkanRenderGraph> m_Graph;

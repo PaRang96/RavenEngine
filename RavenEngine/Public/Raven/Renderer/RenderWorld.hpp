@@ -11,9 +11,14 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 
 namespace Raven
 {
+	namespace ECS
+	{
+		struct OutlineComponent;
+	}
 	class AssetLease;
 	class JobSystem;
 	class Scene;
@@ -48,8 +53,13 @@ namespace Raven
 		// the same either way.
 		RAVEN_API void Sync(Scene& scene, const AssetResolver& resolveAsset, const MeshResolver& resolveMesh,
 			const ShaderResolver& resolveShader = {}, MeshHandle spriteMesh = {}, JobSystem* workers = nullptr);
-		// Drops every object and forgets the scene; the next Sync rebuilds.
+		// Drops every object and forgets the scene; the next Sync rebuilds. The editor's marks stay.
 		RAVEN_API void Clear() noexcept;
+		// The editor's marks on the edited world (docs/EditorDesign.md, section 3.5), replacing the last ones from the
+		// next Sync: the meshes of selected entities draw with `outline` in place of their own OutlineComponent, and the
+		// meshes and sprites of hidden entities are not drawn. They belong to the editor alone; the scene never holds them.
+		RAVEN_API void SetEditorMarks(std::span<const ECS::Entity> selected, std::span<const ECS::Entity> hidden,
+			const ECS::OutlineComponent& outline);
 		RAVEN_API std::size_t GetObjectCount() const noexcept;
 		// Sprites in the world, drawable or not.
 		RAVEN_API std::size_t GetSpriteCount() const noexcept;

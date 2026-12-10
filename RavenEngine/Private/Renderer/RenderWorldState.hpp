@@ -89,6 +89,9 @@ namespace Raven
 	inline constexpr std::uint32_t GpuObjectNoShadow = 4;
 	inline constexpr std::uint32_t GpuObjectShadowOnly = 8;
 	inline constexpr std::uint32_t GpuObjectShadowBits = GpuObjectNoShadow | GpuObjectShadowOnly;
+	// Bit 4, which the shaders do not read: the editor hides the object (docs/EditorDesign.md, section 3.5), so it also
+	// carries bit 0; placement keeps it.
+	inline constexpr std::uint32_t GpuObjectEditorHidden = 16;
 	// The shaders read the same bits (Raven/Limits.hlsli).
 	static_assert(GpuMaterialLit == RAVEN_MATERIAL_LIT && GpuMaterialCutout == RAVEN_MATERIAL_CUTOUT &&
 		GpuObjectHidden == RAVEN_OBJECT_HIDDEN && GpuObjectNonFinite == RAVEN_OBJECT_NON_FINITE &&
@@ -252,6 +255,18 @@ namespace Raven
 		std::vector<std::uint8_t> MaterialDirtyFlags;
 		// Entities already reported for non-finite values, so each is logged once.
 		std::vector<ECS::Entity> ReportedValues;
+		// The editor's marks (docs/EditorDesign.md, section 3.5) by entity index, with the entity they were set for;
+		// Clear keeps them. Remarked holds the entities whose marks changed, which the next Sync writes again.
+		static constexpr std::uint8_t MarkSelected = 1;
+		static constexpr std::uint8_t MarkHidden = 2;
+		struct EditorMark
+		{
+			ECS::Entity Entity;
+			std::uint8_t Flags = 0;
+		};
+		std::unordered_map<std::uint32_t, EditorMark> EditorMarks;
+		std::vector<ECS::Entity> Remarked;
+		std::uint32_t SelectionOutline = 0;
 		// Every material's parameter block (B0 contract 7); any change bumps the revision, and the
 		// renderer uploads them whole. Wasted counts the float4s left behind by moved blocks.
 		std::vector<Vec4> Values;

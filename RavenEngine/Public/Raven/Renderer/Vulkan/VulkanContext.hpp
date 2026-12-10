@@ -112,14 +112,30 @@ namespace Raven
 		using CameraViewBuilder = std::function<std::optional<CameraView>(
 			std::uint32_t width, std::uint32_t height)>;
 
+		using ViewRect = Raven::ViewRect;
+
 		struct RenderedCameraView
 		{
 			CameraView Camera;
+			// The view rectangle's size, which the camera was built for.
 			std::uint32_t Width;
 			std::uint32_t Height;
+			// Where the view rectangle starts in the drawable.
+			std::uint32_t X = 0;
+			std::uint32_t Y = 0;
+
+			ViewRect GetRect() const noexcept { return { X, Y, Width, Height }; }
 		};
 
-		// Returns the camera and drawable extent used to present this frame.
+		// The view rectangle (docs/EditorDesign.md, section 3.5): the part of the drawable the scene is drawn into, at
+		// its own pixel size; the rest is cleared to black, and the overlay still covers the whole drawable. Empty, or
+		// the default, is the whole drawable. A rectangle that reaches past the drawable is cut to it, and one with
+		// nothing left inside it is the whole drawable. A change applies from the next frame, building the frame
+		// renderer again as a resize does; call it between frames.
+		RAVEN_API void SetViewRect(std::optional<ViewRect> rect);
+		RAVEN_API std::optional<ViewRect> GetViewRect() const noexcept;
+
+		// Returns the camera, and the view rectangle used to present this frame.
 		// Lit meshes and sprites come from world (docs/GpuDrivenDesign.md, G5; docs/RenderingContentDesign.md,
 		// B0 contract 4); null draws none, and its mesh handles and textures must belong to this context.
 		// Meshes and opaque and cut-out sprites are culled and drawn on the GPU; blended sprites follow,

@@ -2,6 +2,7 @@
 
 #include "Core/GameSession.hpp"
 #include "Editor/EditorSession.hpp"
+#include "Editor/EditorViewport.hpp"
 #include "Input/Shortcuts.hpp"
 #include "Raven/Core/Log.hpp"
 
@@ -15,6 +16,18 @@ namespace Raven
 	{
 		constexpr std::string_view Undo = "Undo";
 		constexpr std::string_view Redo = "Redo";
+		// The scene view's (F6, docs/EditorDesign.md, section 3.5).
+		constexpr std::string_view Frame = "Frame";
+		constexpr std::string_view SelectNone = "SelectNone";
+		constexpr std::string_view Hide = "Hide";
+		constexpr std::string_view UnhideAll = "UnhideAll";
+		constexpr std::string_view Lock = "Lock";
+		constexpr std::string_view UnlockAll = "UnlockAll";
+		constexpr std::string_view ViewPerspective = "ViewPerspective";
+		constexpr std::string_view ViewTop = "ViewTop";
+		constexpr std::string_view ViewFront = "ViewFront";
+		constexpr std::string_view ViewSide = "ViewSide";
+		constexpr std::string_view ToggleGrid = "ToggleGrid";
 
 		constexpr std::uint8_t Editing = static_cast<std::uint8_t>(EditorState::Editing);
 		constexpr std::uint8_t Playing = static_cast<std::uint8_t>(EditorState::Playing);
@@ -29,6 +42,17 @@ namespace Raven
 			{ "Play.Stop", "Stop", DeveloperInput::Context, DeveloperInput::StopPlay, Playing },
 			{ "Edit.Undo", "Undo", EditorInput::Context, Undo, Editing },
 			{ "Edit.Redo", "Redo", EditorInput::Context, Redo, Editing },
+			{ "View.Frame", "Frame the selection", EditorInput::Context, Frame, Editing },
+			{ "Selection.Clear", "Select nothing", EditorInput::Context, SelectNone, Editing },
+			{ "Selection.Hide", "Hide the selection", EditorInput::Context, Hide, Editing },
+			{ "Selection.UnhideAll", "Show everything hidden", EditorInput::Context, UnhideAll, Editing },
+			{ "Selection.Lock", "Lock the selection", EditorInput::Context, Lock, Editing },
+			{ "Selection.UnlockAll", "Unlock everything", EditorInput::Context, UnlockAll, Editing },
+			{ "View.Perspective", "Perspective view", EditorInput::Context, ViewPerspective, Editing },
+			{ "View.Top", "Top view", EditorInput::Context, ViewTop, Editing },
+			{ "View.Front", "Front view", EditorInput::Context, ViewFront, Editing },
+			{ "View.Side", "Side view", EditorInput::Context, ViewSide, Editing },
+			{ "View.Grid", "Show or hide the grid", EditorInput::Context, ToggleGrid, Editing },
 		};
 
 		constexpr InputBinding UndoKeys[]{ { InputCode::FromKey(Key::Z), ShortcutModifier } };
@@ -36,9 +60,31 @@ namespace Raven
 		constexpr InputBinding RedoKeys[]{ { InputCode::FromKey(Key::Z), ShortcutModifier | Modifier::Shift },
 			{ InputCode::FromKey(Key::Y), ShortcutModifier } };
 		constexpr std::size_t RedoKeyCount = Platform::Capabilities.CommandKeyShortcuts ? 1 : 2;
-		constexpr EngineAction EditorActions[]{
+		constexpr InputBinding FrameKeys[]{ { InputCode::FromKey(Key::F) } };
+		constexpr InputBinding SelectNoneKeys[]{ { InputCode::FromKey(Key::Escape) } };
+		constexpr InputBinding HideKeys[]{ { InputCode::FromKey(Key::H) } };
+		constexpr InputBinding UnhideAllKeys[]{ { InputCode::FromKey(Key::H), Modifier::Alt } };
+		constexpr InputBinding LockKeys[]{ { InputCode::FromKey(Key::L) } };
+		constexpr InputBinding UnlockAllKeys[]{ { InputCode::FromKey(Key::L), Modifier::Alt } };
+		constexpr InputBinding PerspectiveKeys[]{ { InputCode::FromKey(Key::Digit1), Modifier::Alt } };
+		constexpr InputBinding TopKeys[]{ { InputCode::FromKey(Key::Digit2), Modifier::Alt } };
+		constexpr InputBinding FrontKeys[]{ { InputCode::FromKey(Key::Digit3), Modifier::Alt } };
+		constexpr InputBinding SideKeys[]{ { InputCode::FromKey(Key::Digit4), Modifier::Alt } };
+		constexpr InputBinding GridKeys[]{ { InputCode::FromKey(Key::G) } };
+		constexpr EngineAction CommandActions[]{
 			{ Undo, UndoKeys },
 			{ Redo, std::span(RedoKeys, RedoKeyCount) },
+			{ Frame, FrameKeys },
+			{ SelectNone, SelectNoneKeys },
+			{ Hide, HideKeys },
+			{ UnhideAll, UnhideAllKeys },
+			{ Lock, LockKeys },
+			{ UnlockAll, UnlockAllKeys },
+			{ ViewPerspective, PerspectiveKeys },
+			{ ViewTop, TopKeys },
+			{ ViewFront, FrontKeys },
+			{ ViewSide, SideKeys },
+			{ ToggleGrid, GridKeys },
 		};
 
 		const EditorCommand* Find(std::string_view name) noexcept
@@ -61,7 +107,15 @@ namespace Raven
 
 	std::span<const EngineAction> EditorCommands::GetEditorActions() noexcept
 	{
-		return EditorActions;
+		// The commands' actions, then the scene view's navigation and selection.
+		static const std::vector<EngineAction> actions = []
+		{
+			std::vector<EngineAction> all(std::begin(CommandActions), std::end(CommandActions));
+			const auto view = EditorViewport::GetActions();
+			all.insert(all.end(), view.begin(), view.end());
+			return all;
+		}();
+		return actions;
 	}
 
 	std::string_view EditorCommands::GetUnavailableReason(const EditorCommand& command) const
@@ -75,6 +129,9 @@ namespace Raven
 			return "Nothing to undo";
 		if (command.Action == Redo && m_Editor.GetHistory().GetRedoCount() == 0)
 			return "Nothing to redo";
+		if ((command.Action == Frame || command.Action == Hide || command.Action == Lock) &&
+			m_Editor.GetViewport().GetSelection().empty())
+			return "Nothing is selected";
 		return {};
 	}
 
@@ -105,8 +162,31 @@ namespace Raven
 				history.GetRedoCount()));
 			return true;
 		}
+		auto& viewport = m_Editor.GetViewport();
+		if (command.Action == Frame)
+			viewport.FrameSelection(m_Session);
+		else if (command.Action == SelectNone)
+			viewport.ClearSelection();
+		else if (command.Action == Hide)
+			viewport.HideSelection();
+		else if (command.Action == UnhideAll)
+			viewport.UnhideAll();
+		else if (command.Action == Lock)
+			viewport.LockSelection();
+		else if (command.Action == UnlockAll)
+			viewport.UnlockAll();
+		else if (command.Action == ViewPerspective)
+			viewport.SetViewMode(EditorViewMode::Perspective);
+		else if (command.Action == ViewTop)
+			viewport.SetViewMode(EditorViewMode::Top);
+		else if (command.Action == ViewFront)
+			viewport.SetViewMode(EditorViewMode::Front);
+		else if (command.Action == ViewSide)
+			viewport.SetViewMode(EditorViewMode::Side);
+		else if (command.Action == ToggleGrid)
+			viewport.ToggleGrid();
 		// The play commands reach the editor and the game session through the next frame's requests.
-		if (command.Name == "Play.Play")
+		else if (command.Name == "Play.Play")
 			m_Play = true;
 		else if (command.Name == "Play.PlayFresh")
 			m_PlayFresh = true;
@@ -156,6 +236,21 @@ namespace Raven
 				if (command.Context == EditorInput::Context)
 					add(developer, command.Name, router.GetBindings(DeveloperInput::Context, developer),
 						router.GetBindings(command.Context, command.Action));
+			for (const auto& action : EditorViewport::GetActions())
+				add(developer, action.Name, router.GetBindings(DeveloperInput::Context, developer),
+					router.GetBindings(EditorInput::Context, action.Name));
+		}
+		// The scene view's navigation and selection work only while editing, beside the editing commands and each other.
+		const auto view = EditorViewport::GetActions();
+		for (auto first = view.begin(); first != view.end(); ++first)
+		{
+			for (const auto& command : Commands)
+				if (command.Context == EditorInput::Context && (command.States & Editing) != 0)
+					add(first->Name, command.Name, router.GetBindings(EditorInput::Context, first->Name),
+						router.GetBindings(command.Context, command.Action));
+			for (auto second = std::next(first); second != view.end(); ++second)
+				add(first->Name, second->Name, router.GetBindings(EditorInput::Context, first->Name),
+					router.GetBindings(EditorInput::Context, second->Name));
 		}
 		return clashes;
 	}

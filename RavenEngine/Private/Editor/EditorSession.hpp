@@ -4,6 +4,7 @@
 #include "Editor/EditHistory.hpp"
 #include "Editor/EditorCommands.hpp"
 #include "Editor/EditorSettings.hpp"
+#include "Editor/EditorViewport.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -54,6 +55,8 @@ namespace Raven
 		// The command list (section 3.3) and the game's editor settings.
 		EditorCommands& GetCommands() noexcept { return m_Commands; }
 		const EditorGameSettings& GetGameSettings() const noexcept { return m_GameSettings; }
+		// The scene view (section 3.5): the editor's camera, selection, hidden and locked entities, and grid.
+		EditorViewport& GetViewport() noexcept { return m_Viewport; }
 		void SetGameSettings(const EditorGameSettings& settings) noexcept { m_GameSettings = settings; }
 
 		bool IsCheckFinished() const noexcept { return m_Check.Frames != 0 && m_Check.Done; }
@@ -72,6 +75,7 @@ namespace Raven
 		EditHistory m_History;
 		EditorCommands m_Commands{ *this, m_Session };
 		EditorGameSettings m_GameSettings;
+		EditorViewport m_Viewport;
 		std::uint32_t m_HistorySceneId = 0;
 		bool m_StopRequested = false;
 		// Play to the first played frame: the frame after Play reports it (budget 3, docs/EditorDesign.md section 8).

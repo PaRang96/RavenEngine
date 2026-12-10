@@ -800,9 +800,17 @@ namespace Raven
 
 		// The world-dependent part of a mesh object's record: placement, the normal matrix for lit
 		// materials, and hiding what cannot be drawn. Reads only the object and the material table.
+		// The editor's marks on entity (RenderWorld::State::Mark*).
+		std::uint8_t MarksOf(Entity entity) const noexcept
+		{
+			const auto found = m_State.EditorMarks.find(IndexOf(entity));
+			return found != m_State.EditorMarks.end() && found->second.Entity == entity ? found->second.Flags : 0u;
+		}
+
 		void Place(GpuObjectData& object, const Mat4& world) const noexcept
 		{
-			object.Flags = (object.Flags & GpuObjectShadowBits) | (IsDrawable(world) ? 0u : GpuObjectHidden);
+			const bool hidden = (object.Flags & GpuObjectEditorHidden) != 0 || !IsDrawable(world);
+			object.Flags = (object.Flags & (GpuObjectShadowBits | GpuObjectEditorHidden)) | (hidden ? GpuObjectHidden : 0u);
 			for (std::size_t row = 0; row < 3; ++row)
 				object.WorldRows[row] = { world(row, 0), world(row, 1), world(row, 2), world(row, 3) };
 			// Only drawable lit objects pay for the normal matrix. A collapsed or out-of-range
@@ -874,11 +882,15 @@ namespace Raven
 			object.Group = group;
 			object.Material = material;
 			object.Tint = mesh.Tint;
-			object.Flags = mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
-				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u;
+			// The editor's marks (docs/EditorDesign.md, section 3.5): its selection outline, and hiding.
+			const auto marks = MarksOf(entity);
+			object.Flags = (mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
+				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u) |
+				((marks & RenderWorld::State::MarkHidden) != 0 ? GpuObjectEditorHidden : 0u);
 			// The outline (V8), which the count of outlined objects follows.
 			const auto outline = m_Outlines.Find(entity);
-			const auto outlineWord = outline == Pool::NoIndex ? 0u : PackOutline(m_Outlines.At<ECS::OutlineComponent>(outline));
+			const auto outlineWord = (marks & RenderWorld::State::MarkSelected) != 0 ? state.SelectionOutline :
+				outline == Pool::NoIndex ? 0u : PackOutline(m_Outlines.At<ECS::OutlineComponent>(outline));
 			state.OutlineCount = state.OutlineCount - (object.Outline != 0 ? 1u : 0u) + (outlineWord != 0 ? 1u : 0u);
 			object.Outline = outlineWord;
 			nonFinite = nonFinite || !IsFinite(mesh.Tint);
@@ -942,6 +954,8 @@ namespace Raven
 				ReportNonFinite(entity);
 				object.Flags |= GpuObjectHidden | GpuObjectNonFinite;
 			}
+			if ((MarksOf(entity) & RenderWorld::State::MarkHidden) != 0)
+				object.Flags |= GpuObjectHidden | GpuObjectEditorHidden;
 			auto& source = state.Sources[slot];
 			source.SortLayer = sprite.SortLayer;
 			source.SortOrder = sprite.SortOrder;
@@ -986,8 +1000,50 @@ namespace Raven
 		if (state.Registry)
 			for (const auto subscription : state.Subscriptions)
 				state.Registry->UnsubscribeLifecycle(subscription);
+		auto marks = std::move(state.EditorMarks);
+		const auto outline = state.SelectionOutline;
 		state = State{};
+		state.EditorMarks = std::move(marks);
+		state.SelectionOutline = outline;
 		state.Generation = NextGeneration();
+	}
+
+	void RenderWorld::SetEditorMarks(std::span<const ECS::Entity> selected, std::span<const ECS::Entity> hidden,
+		const ECS::OutlineComponent& outline)
+	{
+		auto& state = *m_State;
+		std::unordered_map<std::uint32_t, State::EditorMark> marks;
+		const auto mark = [&](std::span<const ECS::Entity> entities, std::uint8_t flag)
+		{
+			for (const auto entity : entities)
+			{
+				auto& entry = marks[IndexOf(entity)];
+				// A stale entity on a reused index gives way to the live one named alongside it.
+				if (!(entry.Entity == entity))
+					entry = { entity, 0 };
+				entry.Flags |= flag;
+			}
+		};
+		mark(selected, State::MarkSelected);
+		mark(hidden, State::MarkHidden);
+		const auto word = PackOutline(outline);
+		const bool restyled = word != state.SelectionOutline;
+		state.SelectionOutline = word;
+		// Every entity that gained, lost or changed a mark is written again; with a new outline, every selected one.
+		for (const auto& [index, entry] : state.EditorMarks)
+		{
+			const auto found = marks.find(index);
+			if (found == marks.end() || !(found->second.Entity == entry.Entity) || found->second.Flags != entry.Flags ||
+				(restyled && (entry.Flags & State::MarkSelected) != 0))
+				state.Remarked.push_back(entry.Entity);
+		}
+		for (const auto& [index, entry] : marks)
+		{
+			const auto found = state.EditorMarks.find(index);
+			if (found == state.EditorMarks.end() || !(found->second.Entity == entry.Entity))
+				state.Remarked.push_back(entry.Entity);
+		}
+		state.EditorMarks = std::move(marks);
 	}
 
 	std::size_t RenderWorld::GetObjectCount() const noexcept
@@ -1055,9 +1111,15 @@ namespace Raven
 		RenderWorldSync sync(state, registry, resolveAsset, resolveMesh, resolveShader);
 		if (rebuild)
 		{
+			state.Remarked.clear();
 			sync.Rebuild();
 			return;
 		}
+		// Entities whose editor marks changed; one whose components also changed is written twice, which is harmless.
+		for (const auto entity : state.Remarked)
+			if (registry.IsAlive(entity))
+				sync.Reconcile(entity);
+		state.Remarked.clear();
 		for (const auto& batch : batches)
 			for (const auto& entry : batch.Entries)
 				sync.Reconcile(entry.Target);

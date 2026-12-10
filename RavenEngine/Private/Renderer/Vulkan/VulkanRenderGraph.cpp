@@ -21,15 +21,18 @@ namespace Raven
 	}
 
 	VulkanRenderGraph::VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanTextureDescriptors& bindless, VkExtent2D extent, VkFormat outputFormat,
+		VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkFormat outputFormat,
 		std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Bindless(bindless), m_Device(device.Get()),
-		  m_Extent(extent), m_OutputImages(outputImages.begin(), outputImages.end()),
-		  m_OutputViews(outputViews.begin(), outputViews.end())
+		  m_Extent(sceneArea.extent), m_OutputExtent(outputExtent), m_Origin(sceneArea.offset),
+		  m_OutputImages(outputImages.begin(), outputImages.end()), m_OutputViews(outputViews.begin(), outputViews.end())
 	{
-		if (m_Device == VK_NULL_HANDLE || extent.width == 0 || extent.height == 0 || outputImages.empty() ||
+		if (m_Device == VK_NULL_HANDLE || m_Extent.width == 0 || m_Extent.height == 0 || outputImages.empty() ||
 			outputImages.size() != outputViews.size())
 			throw std::invalid_argument("A render graph needs a device, an extent and matching output images and views");
+		if (m_Origin.x < 0 || m_Origin.y < 0 || static_cast<std::uint64_t>(m_Origin.x) + m_Extent.width > outputExtent.width ||
+			static_cast<std::uint64_t>(m_Origin.y) + m_Extent.height > outputExtent.height)
+			throw std::invalid_argument("A render graph's scene area lies outside its output");
 		// Image 0 is the output; it is imported per frame, never created.
 		m_Images.emplace_back();
 		m_Images.back().Desc = { "Output", outputFormat };
@@ -83,14 +86,16 @@ namespace Raven
 		if (m_Compiled)
 			throw std::logic_error("Render graph passes are declared before Compile");
 		std::optional<VkExtent2D> extent;
+		bool writesOutput = false;
 		const auto check = [this, &pass](ImageId image)
 		{
 			if (image >= m_Images.size())
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' uses an undeclared image");
 		};
-		const auto attach = [this, &pass, &extent](ImageId image)
+		const auto attach = [this, &pass, &extent, &writesOutput](ImageId image)
 		{
-			const auto size = image == Output ? m_Extent : m_Images[image].Desc.Extent;
+			writesOutput = writesOutput || image == Output;
+			const auto size = image == Output ? m_OutputExtent : m_Images[image].Desc.Extent;
 			if (extent && (extent->width != size.width || extent->height != size.height))
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' has attachments of different sizes");
 			extent = size;
@@ -132,7 +137,9 @@ namespace Raven
 		if (!pass.Record)
 			throw std::invalid_argument("Render graph pass '" + pass.Name + "' records nothing");
 		m_PassNames.push_back(pass.Name);
-		m_PassExtents.push_back(extent.value_or(m_Extent));
+		// A pass that writes the output draws the scene into the scene area.
+		m_PassExtents.push_back(writesOutput || !extent ? m_Extent : *extent);
+		m_PassWritesOutput.push_back(writesOutput);
 		m_Passes.push_back(std::move(pass));
 	}
 
@@ -248,7 +255,7 @@ namespace Raven
 
 	VkExtent2D VulkanRenderGraph::GetExtent(ImageId image) const
 	{
-		return image == Output ? m_Extent : m_Images.at(image).Desc.Extent;
+		return image == Output ? m_OutputExtent : m_Images.at(image).Desc.Extent;
 	}
 
 	void VulkanRenderGraph::Transition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
@@ -382,21 +389,23 @@ namespace Raven
 			}
 
 			const auto extent = m_PassExtents[index];
-			const PassContext context{ commands, slot, extent };
+			const bool output = m_PassWritesOutput[index];
+			const PassContext context{ commands, slot, extent, output ? m_Origin : VkOffset2D{} };
 			const bool rendering = !colors.empty() || pass.Depth.has_value();
 			if (rendering)
 			{
 				VkRenderingInfoKHR info{};
 				info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR;
-				info.renderArea.extent = extent;
+				// The whole output, so its clear reaches outside the scene area.
+				info.renderArea.extent = output ? m_OutputExtent : extent;
 				info.layerCount = 1;
 				info.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
 				info.pColorAttachments = colors.data();
 				info.pDepthAttachment = pass.Depth ? &depth : nullptr;
 				vk.BeginRendering(commands, &info);
-				const VkViewport viewport{ 0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
-					0.0f, 1.0f };
-				const VkRect2D scissor{ { 0, 0 }, extent };
+				const VkViewport viewport{ static_cast<float>(context.Origin.x), static_cast<float>(context.Origin.y),
+					static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f };
+				const VkRect2D scissor{ context.Origin, extent };
 				vkCmdSetViewport(commands, 0, 1, &viewport);
 				vkCmdSetScissor(commands, 0, 1, &scissor);
 			}
