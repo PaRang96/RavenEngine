@@ -136,6 +136,7 @@ namespace RavenTests
 
 	void BindingsPersist(const fs::path& root)
 	{
+		constexpr std::string_view UserKeys = "Settings";
 		ECS::Registry registry;
 		registry.Register<InputBindingRecord>();
 		SystemTable table;
@@ -149,14 +150,20 @@ namespace RavenTests
 			RAVEN_CHECK(router.Rebind(DeveloperInput::Context, DeveloperInput::ReloadGame, 0, { InputCode::FromKey(Key::F6) }));
 			UserDataService store(registry, root);
 			store.SetFormat(BindingsFile, UserDataFormat::Text);
-			StoreBindings(router, store);
-			RAVEN_CHECK(store.Save(BindingsFile));
+			store.SetFormat(UserKeys, UserDataFormat::Text);
+			StoreBindings(router, store, BindingsFile, BindingScope::Game);
+			StoreBindings(router, store, UserKeys, BindingScope::Engine);
+			// The game's file keeps the game's keys, and the user's the engine's.
+			RAVEN_CHECK(store.GetKeys(BindingsFile).size() == 2 && store.GetKeys(UserKeys).size() == 1);
+			RAVEN_CHECK(store.Save(BindingsFile) && store.Save(UserKeys));
 		}
 		InputRouter router(true);
 		router.SetGame(table.GetInputContexts(), table.GetActions());
 		UserDataService store(registry, root);
 		store.SetFormat(BindingsFile, UserDataFormat::Text);
-		LoadBindings(router, store);
+		store.SetFormat(UserKeys, UserDataFormat::Text);
+		LoadBindings(router, store, BindingsFile);
+		LoadBindings(router, store, UserKeys);
 		const auto bindings = router.GetBindings("Gameplay", "Jump");
 		RAVEN_CHECK(bindings.size() == 2 && bindings[0].Code == InputCode::FromKey(Key::Space) &&
 			bindings[1].Code == InputCode::FromMouse(MouseButton::Right) && bindings[1].Modifiers == Modifier::Shift);
@@ -164,8 +171,8 @@ namespace RavenTests
 			InputCode::FromKey(Key::F6));
 		// A reset rewrites the file without the reset action.
 		router.ResetBindings("Gameplay");
-		StoreBindings(router, store);
-		RAVEN_CHECK(store.GetKeys(BindingsFile).size() == 1);
+		StoreBindings(router, store, BindingsFile, BindingScope::Game);
+		RAVEN_CHECK(store.GetKeys(BindingsFile).empty());
 	}
 }
 

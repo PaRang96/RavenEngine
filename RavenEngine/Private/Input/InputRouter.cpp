@@ -75,7 +75,8 @@ namespace Raven
 		struct DeveloperAction
 		{
 			std::string_view Name;
-			Key Key;
+			// Qualified, so GCC does not see the member change what `Key` means inside the struct (-Wchanges-meaning).
+			Raven::Key Key;
 			Modifier Modifiers = Modifier::None;
 		};
 		const DeveloperAction actions[]{
@@ -188,10 +189,10 @@ namespace Raven
 		SortContexts();
 		ClearRoutes();
 		// A game default that a developer key takes is never seen in development: say so at every
-		// activation, once per action (AA2-GP-12).
+		// activation, once per action (AA2-GP-12). The editor's keys work only while editing, when no game runs.
 		for (const auto& engine : m_Contexts)
 		{
-			if (!engine.Engine)
+			if (engine.Name != DeveloperInput::Context)
 				continue;
 			for (const auto& context : m_Contexts)
 			{
@@ -395,13 +396,55 @@ namespace Raven
 
 	bool InputRouter::WasDeveloperPressed(std::string_view name) const noexcept
 	{
-		const auto* context = FindContext(DeveloperInput::Context);
-		if (!context)
+		return WasEnginePressed(DeveloperInput::Context, name);
+	}
+
+	void InputRouter::AddEngineContext(std::string_view name, std::span<const EngineAction> actions, bool active)
+	{
+		if (FindContext(name))
+			throw std::invalid_argument("Input context added twice: " + std::string(name));
+		Context context;
+		context.Name = name;
+		context.Engine = true;
+		context.Active = context.Requested = active;
+		for (const auto& [actionName, bindings] : actions)
+		{
+			Action action;
+			action.Id = ActionId(actionName);
+			action.Name = actionName;
+			action.Defaults = action.Bindings = std::vector<InputBinding>(bindings.begin(), bindings.end());
+			action.Sample.Id = action.Id;
+			context.Actions.push_back(std::move(action));
+		}
+		m_Contexts.push_back(std::move(context));
+		SortContexts();
+		ClearRoutes();
+	}
+
+	bool InputRouter::WasEnginePressed(std::string_view contextName, std::string_view name) const noexcept
+	{
+		const auto* context = FindContext(contextName);
+		if (!context || !context->Engine)
 			return false;
 		for (const auto& action : context->Actions)
 			if (action.Name == name)
 				return action.Sample.Pressed;
 		return false;
+	}
+
+	bool InputRouter::IsEngineContext(std::string_view name) const noexcept
+	{
+		const auto* context = FindContext(name);
+		return context && context->Engine;
+	}
+
+	std::vector<std::string> InputRouter::GetActionNames(std::string_view name) const
+	{
+		std::vector<std::string> names;
+		if (const auto* context = FindContext(name))
+			for (const auto& action : context->Actions)
+				names.push_back(action.Name);
+		return names;
 	}
 
 	void InputRouter::SetContextActive(std::string_view name, bool active)
@@ -512,9 +555,11 @@ namespace Raven
 	std::string InputRouter::GetDisplayName(const InputChord& chord) const
 	{
 		std::string text;
+		// The keys' names on their keyboards: Option and Command on a Mac's.
+		constexpr bool mac = Platform::Capabilities.CommandKeyShortcuts;
 		const std::pair<Modifier, const char*> modifiers[]{
 			{ Modifier::Control, "Ctrl+" }, { Modifier::Shift, "Shift+" },
-			{ Modifier::Alt, "Alt+" }, { Modifier::Super, "Super+" } };
+			{ Modifier::Alt, mac ? "Option+" : "Alt+" }, { Modifier::Super, mac ? "Cmd+" : "Super+" } };
 		for (const auto& [modifier, label] : modifiers)
 			if ((chord.Modifiers & modifier) != Modifier::None)
 				text += label;

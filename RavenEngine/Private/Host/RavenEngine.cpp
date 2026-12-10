@@ -334,12 +334,29 @@ int main(int argc, char* argv[])
 		else
 			config.UserDataRoot = executableDirectory / "User" / game;
 		config.UserDataRoot = config.UserDataRoot.lexically_normal();
+		// Development keeps the engine's keys in the user's own Raven folder, shared by every game, and the game's editor
+		// settings in its folder under version control (docs/EditorDesign.md, section 3.3).
+		if (!playerBuild)
+		{
+			try
+			{
+				config.UserSettingsRoot = Paths::GetUserDataDirectory() / "RavenEngine";
+			}
+			catch (const std::exception& error)
+			{
+				Log(LogLevel::Warning, std::string("No folder for the user's settings: ") + error.what());
+			}
+			if (GameBuild::Enabled)
+				config.GameSettingsRoot = (std::filesystem::path(GameBuild::Root) / "Games" / game).lexically_normal();
+		}
 		// The determinism check runs the staged game unchanged, with a fixed seed and no user data, so
 		// nothing outside the scene and its input differs between its two runs.
 		if (config.DeterminismTicks != 0)
 		{
 			config.AutoBuildGame = config.WatchGameModule = config.WatchContent = config.WatchShaders = false;
 			config.UserDataRoot.clear();
+			config.UserSettingsRoot.clear();
+			config.GameSettingsRoot.clear();
 			if (!config.SimulationSeed)
 				config.SimulationSeed = 1;
 		}
@@ -376,8 +393,8 @@ int main(int argc, char* argv[])
 			(noWatch ? ": watching disabled, using staged content" : "")));
 		if (config.DeveloperInput)
 			Log(LogLevel::Info, "Engine keys: F3 restart scene, F4 next scene, F5 reload game module, F7 render view, "
-				"Shift+F7 quality, F8 pause, Shift+F8 restart play, F9 step while paused, F10 colliders, Ctrl+F5 quick-save, "
-				"Ctrl+F9 quick-load");
+				"Shift+F7 quality, F8 pause, Shift+F8 restart play, Ctrl+F8 edit the scene (in the editor: stop playing), "
+				"F9 step while paused, F10 colliders, Ctrl+F5 quick-save, Ctrl+F9 quick-load");
 		Application app;
 		app.Run(description, config);
 		return 0;

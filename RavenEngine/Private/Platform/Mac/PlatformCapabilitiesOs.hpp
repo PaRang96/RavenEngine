@@ -15,5 +15,6 @@ namespace Raven::Platform
 		.CrashDumps = true,
 		.SystemClipboard = true,
 		.ImeInput = true,
+		.CommandKeyShortcuts = true,
 	};
 }

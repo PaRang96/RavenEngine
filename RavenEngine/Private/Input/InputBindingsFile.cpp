@@ -12,12 +12,14 @@
 
 namespace Raven
 {
-	void LoadBindings(InputRouter& router, const UserDataStore& store)
+	void LoadBindings(InputRouter& router, const UserDataStore& store, std::string_view file)
 	{
 		// (context, action) -> slot -> binding
 		std::map<std::pair<std::string, std::string>, std::map<std::size_t, InputBinding>> saved;
-		for (const auto& key : store.GetKeys(BindingsFile))
+		for (const auto& key : store.GetKeys(file))
 		{
+			if (!store.Has<InputBindingRecord>(file, key))
+				continue;
 			const auto slash = key.find('/');
 			const auto hash = key.rfind('#');
 			std::size_t slot = 0;
@@ -27,7 +29,7 @@ namespace Raven
 				Log(LogLevel::Warning, "Saved binding key is not <context>/<action>#<slot>: " + key);
 				continue;
 			}
-			const auto record = store.Get<InputBindingRecord>(BindingsFile, key);
+			const auto record = store.Get<InputBindingRecord>(file, key);
 			saved[{ key.substr(0, slash), key.substr(slash + 1, hash - slash - 1) }][slot] =
 				InputBinding{ InputCode{ record.Device, record.Code }, record.Modifiers, record.Scale };
 		}
@@ -42,11 +44,15 @@ namespace Raven
 		}
 	}
 
-	void StoreBindings(const InputRouter& router, UserDataStore& store)
+	void StoreBindings(const InputRouter& router, UserDataStore& store, std::string_view file, BindingScope scope)
 	{
-		for (const auto& key : store.GetKeys(BindingsFile))
-			store.Remove(BindingsFile, key);
+		for (const auto& key : store.GetKeys(file))
+			if (store.Has<InputBindingRecord>(file, key))
+				store.Remove(file, key);
 		for (const auto& changed : router.GetOverrides())
+		{
+			if (router.IsEngineContext(changed.Context) != (scope == BindingScope::Engine))
+				continue;
 			for (std::size_t slot = 0; slot < changed.Bindings.size(); ++slot)
 			{
 				const auto& binding = changed.Bindings[slot];
@@ -55,7 +61,8 @@ namespace Raven
 				record.Code = binding.Code.Value;
 				record.Modifiers = binding.Modifiers;
 				record.Scale = binding.Scale;
-				store.Set(BindingsFile, changed.Context + "/" + changed.Action + "#" + std::to_string(slot), record);
+				store.Set(file, changed.Context + "/" + changed.Action + "#" + std::to_string(slot), record);
 			}
+		}
 	}
 }

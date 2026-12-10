@@ -103,6 +103,10 @@ returns the caret's rectangle, so the candidates open beside it. `CancelComposit
 IME's copy. Cursor shapes come from a cursor-update tracking area; macOS has no four-way arrow, so `Move` is the
 open hand, and an inactive application cannot change the pointer.
 
+Editing shortcuts follow macOS: Command for select all, copy, cut, paste, undo and redo, and Option for word moves in
+text (`PlatformCapabilities::CommandKeyShortcuts`, [EditorDesign.md](EditorDesign.md#f5--commands-keys-and-settings-2026-12-10-built-on-macos)).
+The developer keys keep Control. The engine's keys are saved in `~/Library/Application Support/RavenEngine/`.
+
 ## Players
 
 `scripts/BuildPlayer.py --preset macos-release --profile <profile>` packages `out/player/macos-arm64/<profile>/`

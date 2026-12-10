@@ -44,6 +44,20 @@ namespace Raven
 		inline constexpr std::string_view PreviewPseudo = "PreviewPseudo";
 	}
 
+	// The editor's input context (docs/EditorDesign.md, section 3.3): after the developer context and before the game's,
+	// active only while the editor edits. Its actions are the editor commands' keys (Editor/EditorCommands.hpp).
+	namespace EditorInput
+	{
+		inline constexpr std::string_view Context = "Engine.Editor";
+	}
+
+	// An action of an engine context: its name and default keys.
+	struct EngineAction
+	{
+		std::string_view Name;
+		std::span<const InputBinding> Bindings;
+	};
+
 	// Host-owned input mapping: routes each published input snapshot through the active contexts,
 	// and keeps active states, rebindings and key listening across game module reloads.
 	class InputRouter final
@@ -65,6 +79,15 @@ namespace Raven
 		std::span<const ActionSample> GetGameActions() const noexcept { return m_GameActions; }
 		// Whether a developer action was pressed this frame. False when there is no developer context.
 		RAVEN_API bool WasDeveloperPressed(std::string_view action) const noexcept;
+		// Adds an engine context after those already added, so it runs after the developer context and before every
+		// game context. Its keys can be rebound like the developer context's. Throws if the name is taken.
+		RAVEN_API void AddEngineContext(std::string_view name, std::span<const EngineAction> actions, bool active);
+		// Whether an action of an engine context was pressed this frame.
+		RAVEN_API bool WasEnginePressed(std::string_view context, std::string_view action) const noexcept;
+		// Engine contexts (the developer's, the editor's) and their keys belong to the user, not to one game.
+		RAVEN_API bool IsEngineContext(std::string_view context) const noexcept;
+		// The actions of a context, in registration order; empty for an unknown context.
+		RAVEN_API std::vector<std::string> GetActionNames(std::string_view context) const;
 
 		RAVEN_API void SetContextActive(std::string_view context, bool active);
 		RAVEN_API bool IsContextActive(std::string_view context) const noexcept;
