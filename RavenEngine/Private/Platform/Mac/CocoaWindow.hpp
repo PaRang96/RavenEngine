@@ -21,6 +21,9 @@ namespace Raven
 		VkSurfaceKHR CreateVulkanSurface(VkInstance instance) const override;
 		const InputState& GetInputState() const override;
 		float GetContentScale() const override;
+		void SetTextInput(const TextInputArea* area) override;
+		void CancelComposition() override;
+		void SetCursorShape(CursorShape shape) override;
 
 	private:
 		// Cocoa types stay in the Objective-C++ implementation.

@@ -6,8 +6,7 @@
 namespace Raven::Platform
 {
 	// LANGUAGE lists languages in order ("ko:en"); otherwise LC_ALL, LC_MESSAGES or LANG names one locale
-	// ("ko_KR.UTF-8"). macOS starts applications without them: its backend reads the system's preferred languages
-	// when macOS work resumes.
+	// ("ko_KR.UTF-8"). macOS starts applications without them, so it uses Mac/MacLocale.cpp instead.
 	std::vector<std::string> GetPreferredLanguages()
 	{
 		const auto read = [](const char* name) -> std::string_view

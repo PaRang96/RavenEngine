@@ -42,8 +42,7 @@ Xcode 26 and Vulkan SDK 1.4.363.0: the vendored and platform-code checks, Debug 
 ## Platform backends
 
 The port contract is in [PlatformHandoff.md](PlatformHandoff.md#port-contract-2026-11-27). On macOS every area
-has a native backend and every capability is on, except the system clipboard and IME input that M9 added
-(see [PlatformHandoff.md](PlatformHandoff.md#macos-status-2026-12-06)):
+has a native backend and every capability is on:
 
 | Area | Files |
 | --- | --- |
@@ -51,6 +50,8 @@ has a native backend and every capability is on, except the system clipboard and
 | Directory watch | `Platform/Mac/MacDirectoryWatch.cpp`: one FSEvents stream per watch, a wake-up only, as on Windows |
 | Key names | `Platform/Mac/MacKeyNames.cpp`: the active layout's character through `UCKeyTranslate`; `MacKeyCodes.cpp` holds the one key-code table input and names share |
 | Window, input | `Platform/Mac/CocoaWindow.mm`, `CocoaInput.mm`: `InputBuffer` with key repeat and focus, Retina content scale, `WindowDesc::Position` and `Borderless` |
+| Text input, cursor | `CocoaWindow.mm`'s content view: typed text after each key, the IME through `NSTextInputClient` while a text field has focus, `NSCursor` shapes (below) |
+| Clipboard, UI languages | `Platform/Mac/MacClipboard.mm` (`NSPasteboard`), `MacLocale.cpp` (`CFLocaleCopyPreferredLanguages`) |
 | Crash reports | `Platform/Mac/MacDiagnostics.cpp` (below) |
 | Random bytes, paths | `Platform/Mac/MacRandom.cpp` (`SecRandomCopyBytes`), `MacPaths.cpp` |
 
@@ -89,6 +90,18 @@ macOS means:
   (`open -R`). The process then ends with `128 + signal` and no system crash dialog. A watchdog ends it after
   60 s if the writer stalls.
 - With a debugger attached at install, faults go to the debugger. `BreakIntoDebugger` checks `P_TRACED`.
+
+## Text input and the cursor
+
+M9's text input follows Windows (docs/EditorDesign.md, F3). Every key is recorded as a key first, then what it types
+joins `InputState::Typed`, as `WM_CHAR` follows `WM_KEYDOWN`; keys without a `Key` value still type. Control
+characters and the private-use characters AppKit gives function and arrow keys are dropped, and Command or Control
+chords type nothing. While no text field has focus the view has no input context, so game keys never open a
+composition; `SetTextInput` activates it and the IME's `setMarkedText:` becomes `InputState::Composition` (its
+selected range is the target, as Japanese clauses use it; Hangul selects nothing). `firstRectForCharacterRange:`
+returns the caret's rectangle, so the candidates open beside it. `CancelComposition` and focus loss discard the
+IME's copy. Cursor shapes come from a cursor-update tracking area; macOS has no four-way arrow, so `Move` is the
+open hand, and an inactive application cannot change the pointer.
 
 ## Players
 
@@ -225,6 +238,25 @@ driver posts `WM_CLOSE`.
 - Found on the way: the loader splits `VK_INSTANCE_LAYERS` at `:` outside Windows, so the live check's
   screenshot-and-validation list now joins with the OS separator; and the frame trace's clock is not Python's
   `perf_counter` on macOS (`RavenHost.trace_clock_ns`).
+
+### M9 platform areas (2026-12-10)
+
+- Windows' M9 push (`cd19e3d..e1a89a7`) builds in Debug and Release; CPU tests 11/11 and the GPU test pass in both,
+  and the live check passes in both. `DataFormatsTests` had failed: macOS's libc++ matches a `catch` by the address
+  of the type's information, so `DataError` and `DataFileError` are now `RAVEN_EXCEPTION`
+  ([PlatformHandoff.md](PlatformHandoff.md#macos-status-2026-12-06)).
+- **Clipboard and languages:** a probe set and read Korean, Arabic, Japanese and symbols through `NSPasteboard`
+  both ways (checked against `pbcopy` and `pbpaste`); the languages were the system's (`ko-KR`) and followed
+  `-AppleLanguages`.
+- **The widget test screen** (`--ui-probe`, Debug, validation on), driven through a probe copy of
+  `MacTestDriver.m` with typing, Control chords and a simulated IME: typed text (`Helloé1`), Ctrl+A and Ctrl+C
+  to the system clipboard, Ctrl+V of Korean from it, a composition shown in place with only the open syllable
+  underlined (`한그`), and a click into another field keeping `한그` with the IME's copy dropped. With the engine
+  active, the pointer was the I-beam over a field and the arrow over the scene. No validation message.
+- **Not checked:** typing through a real IME (needs a person at the Mac with the Korean input source, as Windows
+  checked it), and the Japanese and Chinese IMEs' target ranges, which Windows did not check either.
+- **The smoke test** does not link on any platform since M9: `GameSession.cpp`, which it compiles itself, now needs
+  the private string tables and reload service.
 
 ### Hand checks (2026-12-07)
 

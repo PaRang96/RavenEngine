@@ -5,9 +5,278 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+
+namespace
+{
+	// UTF-8 bytes in the first `units` UTF-16 units of `text`, for offsets into TextComposition.
+	std::uint32_t Utf8Offset(NSString* text, NSUInteger units)
+	{
+		units = std::min(units, text.length);
+		return static_cast<std::uint32_t>([[text substringToIndex:units] lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+	}
+
+	// Typed text without control characters (Return, Tab, Backspace, Esc stay keys, as WM_CHAR's are dropped on
+	// Windows) and without the private-use characters AppKit gives function and arrow keys.
+	std::string TypedUtf8(NSString* text)
+	{
+		NSMutableString* kept = [NSMutableString stringWithCapacity:text.length];
+		for (NSUInteger index = 0; index < text.length; ++index)
+		{
+			const unichar unit = [text characterAtIndex:index];
+			if (unit >= 0x20 && unit != 0x7F && !(unit >= 0xF700 && unit <= 0xF8FF))
+				[kept appendFormat:@"%C", unit];
+		}
+		const char* utf8 = kept.UTF8String;
+		return utf8 ? std::string(utf8) : std::string();
+	}
+
+	NSCursor* CursorFor(Raven::CursorShape shape)
+	{
+		using Raven::CursorShape;
+		switch (shape)
+		{
+		case CursorShape::Text:
+			return NSCursor.IBeamCursor;
+		case CursorShape::Hand:
+			return NSCursor.pointingHandCursor;
+		// macOS has no four-way arrow; an open hand is its pointer for moving things.
+		case CursorShape::Move:
+			return NSCursor.openHandCursor;
+		case CursorShape::ResizeHorizontal:
+			return NSCursor.columnResizeCursor;
+		case CursorShape::ResizeVertical:
+			return NSCursor.rowResizeCursor;
+		case CursorShape::ResizeDiagonalDown:
+			return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTopLeft
+				inDirections:NSCursorFrameResizeDirectionsAll];
+		case CursorShape::ResizeDiagonalUp:
+			return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTopRight
+				inDirections:NSCursorFrameResizeDirectionsAll];
+		case CursorShape::NotAllowed:
+			return NSCursor.operationNotAllowedCursor;
+		case CursorShape::Hidden:
+		{
+			// A cursor that draws nothing hides the pointer over this view only, as a null cursor does on Windows.
+			static NSCursor* hidden = [[NSCursor alloc]
+				initWithImage:[NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO
+					drawingHandler:^BOOL(NSRect) { return YES; }]
+				hotSpot:NSZeroPoint];
+			return hidden;
+		}
+		case CursorShape::Arrow:
+			break;
+		}
+		return NSCursor.arrowCursor;
+	}
+}
+
+// The window's content: shows the Metal layer, applies the cursor shape, and is the IME's client while a text field
+// has focus (Window::SetTextInput). The window records every key as a key first; this view then adds what it types.
+@interface RavenContentView : NSView <NSTextInputClient>
+@property(nonatomic, assign) Raven::InputBuffer* input;
+- (void)typeKey:(NSEvent*)event;
+- (void)setTextInputArea:(const Raven::TextInputArea*)area;
+- (void)cancelComposition;
+- (void)setCursorShape:(Raven::CursorShape)shape;
+@end
+
+@implementation RavenContentView
+{
+	NSTrackingArea* _tracking;
+	Raven::CursorShape _cursor;
+	BOOL _textInput;
+	Raven::TextInputArea _area;
+	// The IME's composition; nil when it composes nothing.
+	NSString* _marked;
+	BOOL _cancelling;
+}
+
+- (BOOL)acceptsFirstResponder
+{
+	return YES;
+}
+
+// No input context while no text field has focus, so game keys never open a composition.
+- (NSTextInputContext*)inputContext
+{
+	return _textInput ? [super inputContext] : nil;
+}
+
+// Keys reach the engine through the window's sendEvent:; one AppKit cannot name would otherwise beep.
+- (void)keyDown:(NSEvent*)event
+{
+}
+
+- (void)typeKey:(NSEvent*)event
+{
+	// Command and Control shortcuts type nothing, as Ctrl+letter types nothing on Windows.
+	if (!self.input || (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)))
+		return;
+	if (_textInput)
+		[self.inputContext handleEvent:event];
+	else
+		self.input->AddTypedText(TypedUtf8(event.characters));
+}
+
+- (void)setTextInputArea:(const Raven::TextInputArea*)area
+{
+	if (!area)
+	{
+		if (!_textInput)
+			return;
+		[self cancelComposition];
+		[self.inputContext deactivate];
+		_textInput = NO;
+		return;
+	}
+	if (!_textInput)
+	{
+		_textInput = YES;
+		[self.inputContext activate];
+	}
+	else if (*area == _area)
+		return;
+	_area = *area;
+	[self.inputContext invalidateCharacterCoordinates];
+}
+
+- (void)cancelComposition
+{
+	if (!_textInput)
+		return;
+	// The IME may answer at once; what it delivers now was already kept by the UI.
+	_cancelling = YES;
+	[self.inputContext discardMarkedText];
+	_cancelling = NO;
+	_marked = nil;
+	if (self.input)
+		self.input->SetComposition({});
+}
+
+- (void)setCursorShape:(Raven::CursorShape)shape
+{
+	if (shape == _cursor)
+		return;
+	_cursor = shape;
+	// Shown at once when the pointer is over the view; otherwise when it enters.
+	const NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+	if (NSApp.active && NSPointInRect(point, self.visibleRect))
+		[CursorFor(_cursor) set];
+}
+
+- (void)updateTrackingAreas
+{
+	[super updateTrackingAreas];
+	if (!_tracking)
+	{
+		_tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+			options:NSTrackingCursorUpdate | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect owner:self userInfo:nil];
+		[self addTrackingArea:_tracking];
+	}
+}
+
+- (void)cursorUpdate:(NSEvent*)event
+{
+	[CursorFor(_cursor) set];
+}
+
+// NSTextInputClient. The text field owns its value, so the view knows only the composition.
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange
+{
+	if (_cancelling || !self.input)
+		return;
+	NSString* text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
+	// A result without a new composition ends it.
+	_marked = nil;
+	self.input->SetComposition({});
+	self.input->AddTypedText(TypedUtf8(text));
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange
+{
+	if (_cancelling || !self.input)
+		return;
+	NSString* text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
+	if (text.length == 0)
+	{
+		_marked = nil;
+		self.input->SetComposition({});
+		return;
+	}
+	_marked = [text copy];
+	Raven::TextComposition composition;
+	const char* utf8 = text.UTF8String;
+	composition.Text = utf8 ? utf8 : "";
+	composition.Caret = Utf8Offset(text, NSMaxRange(selectedRange));
+	// The IME selects the part it is converting (a Japanese clause); Hangul selects nothing.
+	if (selectedRange.length > 0)
+	{
+		composition.TargetStart = Utf8Offset(text, selectedRange.location);
+		composition.TargetEnd = Utf8Offset(text, NSMaxRange(selectedRange));
+	}
+	self.input->SetComposition(std::move(composition));
+}
+
+- (void)unmarkText
+{
+	// The IME accepts the composition as it stands.
+	if (_marked && self.input && !_cancelling)
+	{
+		self.input->SetComposition({});
+		self.input->AddTypedText(TypedUtf8(_marked));
+	}
+	_marked = nil;
+}
+
+- (BOOL)hasMarkedText
+{
+	return _marked != nil;
+}
+
+- (NSRange)markedRange
+{
+	return _marked ? NSMakeRange(0, _marked.length) : NSMakeRange(NSNotFound, 0);
+}
+
+- (NSRange)selectedRange
+{
+	return NSMakeRange(_marked ? _marked.length : 0, 0);
+}
+
+- (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText
+{
+	return @[];
+}
+
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange
+{
+	return nil;
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point
+{
+	return NSNotFound;
+}
+
+// The caret's rectangle on screen, so the IME's candidates open beside it.
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange
+{
+	const CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 1;
+	const NSRect bounds = self.bounds;
+	const NSRect caret = NSMakeRect(_area.X / scale, NSMaxY(bounds) - (_area.Y + _area.Height) / scale,
+		_area.Width / scale, _area.Height / scale);
+	return [self.window convertRectToScreen:[self convertRect:caret toView:nil]];
+}
+
+// Editing commands (deleteBackward:, moveLeft:) arrive as keys; the field handles those.
+- (void)doCommandBySelector:(SEL)selector
+{
+}
+@end
 
 // Keep native state here so the public header remains usable from C++.
 @interface RavenNativeWindow : NSWindow <NSWindowDelegate>
@@ -55,13 +324,19 @@
 
 - (void)sendEvent:(NSEvent*)event
 {
-	if (self.input && Raven::ApplyCocoaInputEvent(*self.input, event, self.contentView))
-		return;
-	[super sendEvent:event];
+	const bool handled = self.input && Raven::ApplyCocoaInputEvent(*self.input, event, self.contentView);
+	// The key comes first and then what it types, as WM_CHAR follows WM_KEYDOWN; keys without a Key value
+	// (international ones among them) still type.
+	if (self.input && event.type == NSEventTypeKeyDown)
+		[(RavenContentView*)self.contentView typeKey:event];
+	if (!handled)
+		[super sendEvent:event];
 }
 
 - (void)releaseInput
 {
+	// Focus loss ends a composition without delivering it.
+	[(RavenContentView*)self.contentView cancelComposition];
 	if (self.input)
 		Raven::ReleaseCocoaInput(*self.input);
 }
@@ -164,7 +439,10 @@ namespace Raven
 			// cover one display for measurements, like the Windows topmost popup.
 			if (desc.Borderless)
 				window.level = NSMainMenuWindowLevel + 1;
-			NSView* view = window.contentView;
+			RavenContentView* view = [[RavenContentView alloc] initWithFrame:window.contentView.frame];
+			view.input = &m_Input;
+			window.contentView = view;
+			[window makeFirstResponder:view];
 			CAMetalLayer* layer = [CAMetalLayer layer];
 			view.layer = layer;
 			view.wantsLayer = YES;
@@ -185,6 +463,7 @@ namespace Raven
 			RavenNativeWindow* window = (__bridge_transfer RavenNativeWindow*)m_WindowHandle;
 			window.delegate = nil;
 			window.input = nullptr;
+			((RavenContentView*)window.contentView).input = nullptr;
 			[window close];
 			m_WindowHandle = nullptr;
 		}
@@ -261,6 +540,30 @@ namespace Raven
 	const InputState& CocoaWindow::GetInputState() const
 	{
 		return m_Input.GetState();
+	}
+
+	void CocoaWindow::SetTextInput(const TextInputArea* area)
+	{
+		@autoreleasepool
+		{
+			[(RavenContentView*)((__bridge RavenNativeWindow*)m_WindowHandle).contentView setTextInputArea:area];
+		}
+	}
+
+	void CocoaWindow::CancelComposition()
+	{
+		@autoreleasepool
+		{
+			[(RavenContentView*)((__bridge RavenNativeWindow*)m_WindowHandle).contentView cancelComposition];
+		}
+	}
+
+	void CocoaWindow::SetCursorShape(CursorShape shape)
+	{
+		@autoreleasepool
+		{
+			[(RavenContentView*)((__bridge RavenNativeWindow*)m_WindowHandle).contentView setCursorShape:shape];
+		}
 	}
 
 	std::unique_ptr<Window> Window::Create(const WindowDesc& desc)

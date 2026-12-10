@@ -26,7 +26,10 @@ elseif(APPLE)
     # Text Input Sources and UCKeyTranslate for Platform::GetNativeKeyName (Mac/MacKeyNames.cpp).
     find_library(CARBON_LIBRARY Carbon REQUIRED)
     target_compile_definitions(RavenCore PRIVATE _UNICODE)
-    set(raven_platform_fallbacks FallbackClipboard)
+    set(raven_platform_fallbacks)
+    # Shared POSIX files a Mac backend replaces: the UI languages come from the system's list, not the locale
+    # variables macOS does not set for applications.
+    set(raven_posix_replaced PosixLocale)
     target_link_libraries(RavenCore PRIVATE ${COCOA_LIBRARY} ${QUARTZCORE_LIBRARY} ${SECURITY_LIBRARY}
         ${CORESERVICES_LIBRARY} ${CARBON_LIBRARY})
 
@@ -55,7 +58,7 @@ else()
 endif()
 
 # The platform folders this OS builds (docs/PlatformLayerDesign.md): its own, and shared POSIX
-# code off Windows. Then one fallback per area the OS has no backend for yet, listed in its branch
+# code off Windows, less the POSIX files its own backend replaces. Then one fallback per area the OS has no backend for yet, listed in its branch
 # above; a backend that lands removes its entry and sets its capability.
 set(raven_platform_folders "${raven_native_directory}")
 if(NOT WIN32)
@@ -64,6 +67,11 @@ endif()
 foreach(folder IN LISTS raven_platform_folders)
     set(raven_folder_sources "${raven_private_files}")
     list(FILTER raven_folder_sources INCLUDE REGEX "/Private/Platform/${folder}/.*\\.(cpp|hpp|mm)$")
+    if(folder STREQUAL "Posix")
+        foreach(replaced IN LISTS raven_posix_replaced)
+            list(FILTER raven_folder_sources EXCLUDE REGEX "/Posix/${replaced}\\.cpp$")
+        endforeach()
+    endif()
     target_sources(RavenCore PRIVATE ${raven_folder_sources})
 endforeach()
 # Windows.h's settings for the Windows backend, the only code that includes it: no min/max macros and no

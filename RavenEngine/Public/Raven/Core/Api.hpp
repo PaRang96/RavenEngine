@@ -10,6 +10,15 @@
 #define RAVEN_API __attribute__((visibility("default")))
 #endif
 
+// For an exception type thrown in one image (RavenCore, a game module, the host, a test) and caught in another.
+// macOS's C++ runtime matches a catch by the address of the type's information, and hidden visibility gives each
+// image its own copy, so the catch would miss; default visibility makes it one. MSVC and libstdc++ match by name.
+#if defined(_WIN32)
+#define RAVEN_EXCEPTION
+#else
+#define RAVEN_EXCEPTION __attribute__((visibility("default")))
+#endif
+
 #if defined(_WIN32)
 #if defined(RAVEN_GAME_EXPORTS)
 #define RAVEN_GAME_API __declspec(dllexport)

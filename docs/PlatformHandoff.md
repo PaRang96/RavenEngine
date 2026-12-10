@@ -27,10 +27,11 @@ Windows is the head platform, and platform code is only ever encapsulated (plann
 | Paths | `PlatformPaths.hpp` | `GetExecutablePath`, `GetUserDataDirectory` | `Win32Paths.cpp` | `Mac/MacPaths.cpp` | `Linux/LinuxPaths.cpp` | — |
 | Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | `Mac/MacRandom.cpp` | missing: connect it first (M4) | — |
 | Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Mac/MacKeyNames.cpp`; `CocoaInput.mm` feeds `InputBuffer` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
-| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below; since M9 F3 also typed text and the IME composition into `InputBuffer` (`AddTypedText`, `SetComposition`), `SetTextInput`, `CancelComposition` and `SetCursorShape` (empty defaults until a port fills them) | `Win32Window.cpp` | `Mac/CocoaWindow.mm`: typed text, IME and cursor shapes missing | `Linux/XcbWindow.cpp`: the same missing | `ImeInput` |
-| Clipboard | `PlatformClipboard.hpp` | `GetClipboardText`, `SetClipboardText` (UTF-8) | `Win32Clipboard.cpp` | `Fallback/FallbackClipboard.cpp`: inside the process only | `Fallback/FallbackClipboard.cpp`: the same | `SystemClipboard` |
+| Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below; since M9 F3 also typed text and the IME composition into `InputBuffer` (`AddTypedText`, `SetComposition`), `SetTextInput`, `CancelComposition` and `SetCursorShape` (empty defaults until a port fills them) | `Win32Window.cpp` | `Mac/CocoaWindow.mm`: its content view is the IME's `NSTextInputClient` and sets `NSCursor` shapes | `Linux/XcbWindow.cpp`: the same missing | `ImeInput` |
+| Clipboard | `PlatformClipboard.hpp` | `GetClipboardText`, `SetClipboardText` (UTF-8) | `Win32Clipboard.cpp` | `Mac/MacClipboard.mm` (`NSPasteboard`) | `Fallback/FallbackClipboard.cpp`: the same | `SystemClipboard` |
+| Languages | `PlatformLocale.hpp` | `GetPreferredLanguages`: BCP 47 tags, most preferred first | `Win32Locale.cpp` | `Mac/MacLocale.cpp` (`CFLocaleCopyPreferredLanguages`) | `Posix/PosixLocale.cpp` (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`) | — |
 | Diagnostics | `PlatformDiagnostics.hpp` | `InstallCrashHandler`, `RemoveCrashHandler`, `BreakIntoDebugger`: on a crash, a dump and the log in `<user data>/Crashes/<UTC time>/` (docs/ReleaseDesign.md, R2) | `Win32Diagnostics.cpp` | `Mac/MacDiagnostics.cpp`: `crash.txt` with every thread's stack instead of a minidump | `Fallback/FallbackDiagnostics.cpp`: no handler, the log written so far | `CrashDumps` |
-| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true except `SystemClipboard` and `ImeInput` | all false | — |
+| Capabilities | `PlatformCapabilities.hpp` | `Platform/<OS>/PlatformCapabilitiesOs.hpp`: the values above | all true | all true | all false | — |
 
 What every OS's crash handler shares (report folder names, ten kept, the 60 s wait) is in `Platform/CrashReports.cpp`.
 
@@ -117,17 +118,13 @@ Mac:
 - A crash under an attached debugger (macOS's Developer Tools Access prompt), the crash message's Yes button, and
   audio heard. Unicode paths and minimize and restore passed on 2026-12-07
   ([record](MacOSBuild.md#hand-checks-2026-12-07)).
-- **macOS CI: a CPU test fails (2026-12-09).** Since the M9 push (cd19e3d..4c781ca), the macOS job builds in Debug
-  and Release but `ctest -LE gpu` exits with code 8 (run 48314734726, both jobs). Run 1 on cd19e3d passed. Which
-  test fails is in the job log, which GitHub shows only to signed-in users. Ruled out: the tests the push added or
-  changed (DataFormats, EditHistory, FixedStep, SceneFile, Registry, UserData, InputMapping) pass with MSVC and with
-  Clang 18 on Linux (libstdc++), so suspect macOS's libc++ (hash-map order, number formatting) or Mac-only code.
-  Windows is the head platform, so this waits for the macOS contributor (owner, 2026-12-09).
-- **New platform areas from M9, not yet native on macOS.** The clipboard (`PlatformClipboard.hpp`) uses
-  `FallbackClipboard` (in-process only), `SystemClipboard` and `ImeInput` are off in
-  `Mac/PlatformCapabilitiesOs.hpp`, so the editor's text fields take typed text without an IME. The UI language
-  (`PlatformLocale.hpp`) comes from `Posix/PosixLocale.cpp`, which reads `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG`,
-  not the macOS preferred-languages list.
+- **macOS CI: `DataFormatsTests` failed (2026-12-09), fixed the same day.** RavenCore threw `DataFileError` and the
+  test's `catch` missed it: macOS's libc++ matches a catch by the address of the type's information, and with hidden
+  visibility each image had its own copy. MSVC and libstdc++ match by name, so only macOS failed. `DataError` and
+  `DataFileError` are now `RAVEN_EXCEPTION` (`Raven/Core/Api.hpp`), default visibility outside Windows. The same miss
+  would have let a game module's `DataError` past the frame stages' recovery (FD-06) on macOS.
+- **M9's platform areas, native on macOS since 2026-12-10** ([record](MacOSBuild.md#m9-platform-areas-2026-12-10)):
+  typed text and the IME, cursor shapes, the system clipboard and the UI languages.
 
 ## Linux contributor: work order
 
