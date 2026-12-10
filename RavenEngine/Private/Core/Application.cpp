@@ -639,7 +639,7 @@ namespace Raven
 						const auto framebuffer = window->GetFramebufferState();
 						const auto [drawableWidth, drawableHeight] = renderer.GetDrawableSize();
 						editor->GetViewport().AfterRender(*rendered, framebuffer.Width, framebuffer.Height, drawableWidth,
-							drawableHeight, session);
+							drawableHeight, window->GetContentScale(), session);
 					}
 				});
 				// The IME follows the focused text field's caret, and the pointer the element under it. A field that lost

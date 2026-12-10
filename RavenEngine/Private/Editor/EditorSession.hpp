@@ -75,7 +75,7 @@ namespace Raven
 		EditHistory m_History;
 		EditorCommands m_Commands{ *this, m_Session };
 		EditorGameSettings m_GameSettings;
-		EditorViewport m_Viewport;
+		EditorViewport m_Viewport{ *this };
 		std::uint32_t m_HistorySceneId = 0;
 		bool m_StopRequested = false;
 		// Play to the first played frame: the frame after Play reports it (budget 3, docs/EditorDesign.md section 8).

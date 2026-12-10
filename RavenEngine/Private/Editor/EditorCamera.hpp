@@ -62,7 +62,9 @@ namespace Raven
 		Vec3 GetPivot() const noexcept { return m_Pivot; }
 		RAVEN_API Vec3 GetEye() const noexcept;
 		RAVEN_API Vec3 GetForward() const noexcept;
-		// The view for a view rectangle of this aspect; a cut after a jump (a new view mode, framing, placing), so
+		// The view for a view rectangle of this aspect, as it is now.
+		RAVEN_API CameraView GetView(float aspect) const;
+		// The same, taken for drawing: a cut after a jump (a new view mode, framing, placing), so
 		// temporal anti-aliasing does not blend the old view in.
 		RAVEN_API CameraView TakeView(float aspect);
 

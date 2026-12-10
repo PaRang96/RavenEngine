@@ -28,6 +28,12 @@ namespace Raven
 		constexpr std::string_view ViewFront = "ViewFront";
 		constexpr std::string_view ViewSide = "ViewSide";
 		constexpr std::string_view ToggleGrid = "ToggleGrid";
+		// The tools (F7).
+		constexpr std::string_view ToolSelect = "ToolSelect";
+		constexpr std::string_view ToolMove = "ToolMove";
+		constexpr std::string_view ToolRotate = "ToolRotate";
+		constexpr std::string_view ToolScale = "ToolScale";
+		constexpr std::string_view ToolAxes = "ToolAxes";
 
 		constexpr std::uint8_t Editing = static_cast<std::uint8_t>(EditorState::Editing);
 		constexpr std::uint8_t Playing = static_cast<std::uint8_t>(EditorState::Playing);
@@ -53,6 +59,11 @@ namespace Raven
 			{ "View.Front", "Front view", EditorInput::Context, ViewFront, Editing },
 			{ "View.Side", "Side view", EditorInput::Context, ViewSide, Editing },
 			{ "View.Grid", "Show or hide the grid", EditorInput::Context, ToggleGrid, Editing },
+			{ "Tool.Select", "Select tool", EditorInput::Context, ToolSelect, Editing },
+			{ "Tool.Move", "Move tool", EditorInput::Context, ToolMove, Editing },
+			{ "Tool.Rotate", "Rotate tool", EditorInput::Context, ToolRotate, Editing },
+			{ "Tool.Scale", "Scale tool", EditorInput::Context, ToolScale, Editing },
+			{ "Tool.Axes", "Switch between world and local axes", EditorInput::Context, ToolAxes, Editing },
 		};
 
 		constexpr InputBinding UndoKeys[]{ { InputCode::FromKey(Key::Z), ShortcutModifier } };
@@ -71,6 +82,11 @@ namespace Raven
 		constexpr InputBinding FrontKeys[]{ { InputCode::FromKey(Key::Digit3), Modifier::Alt } };
 		constexpr InputBinding SideKeys[]{ { InputCode::FromKey(Key::Digit4), Modifier::Alt } };
 		constexpr InputBinding GridKeys[]{ { InputCode::FromKey(Key::G) } };
+		constexpr InputBinding ToolSelectKeys[]{ { InputCode::FromKey(Key::Q) } };
+		constexpr InputBinding ToolMoveKeys[]{ { InputCode::FromKey(Key::W) } };
+		constexpr InputBinding ToolRotateKeys[]{ { InputCode::FromKey(Key::E) } };
+		constexpr InputBinding ToolScaleKeys[]{ { InputCode::FromKey(Key::R) } };
+		constexpr InputBinding ToolAxesKeys[]{ { InputCode::FromKey(Key::X) } };
 		constexpr EngineAction CommandActions[]{
 			{ Undo, UndoKeys },
 			{ Redo, std::span(RedoKeys, RedoKeyCount) },
@@ -85,6 +101,11 @@ namespace Raven
 			{ ViewFront, FrontKeys },
 			{ ViewSide, SideKeys },
 			{ ToggleGrid, GridKeys },
+			{ ToolSelect, ToolSelectKeys },
+			{ ToolMove, ToolMoveKeys },
+			{ ToolRotate, ToolRotateKeys },
+			{ ToolScale, ToolScaleKeys },
+			{ ToolAxes, ToolAxesKeys },
 		};
 
 		const EditorCommand* Find(std::string_view name) noexcept
@@ -185,6 +206,16 @@ namespace Raven
 			viewport.SetViewMode(EditorViewMode::Side);
 		else if (command.Action == ToggleGrid)
 			viewport.ToggleGrid();
+		else if (command.Action == ToolSelect)
+			viewport.SetTool(EditorTool::Select);
+		else if (command.Action == ToolMove)
+			viewport.SetTool(EditorTool::Move);
+		else if (command.Action == ToolRotate)
+			viewport.SetTool(EditorTool::Rotate);
+		else if (command.Action == ToolScale)
+			viewport.SetTool(EditorTool::Scale);
+		else if (command.Action == ToolAxes)
+			viewport.ToggleHandleSpace();
 		// The play commands reach the editor and the game session through the next frame's requests.
 		else if (command.Name == "Play.Play")
 			m_Play = true;
@@ -201,8 +232,11 @@ namespace Raven
 
 	void EditorCommands::Update(const InputRouter& router, DeveloperRequests& requests)
 	{
+		// While the look button is held the keys fly the camera, so the editor's keys run no command.
+		const bool flying = router.IsEngineDown(EditorInput::Context, EditorViewInput::Look);
 		for (const auto& command : Commands)
-			if (command.Context == EditorInput::Context && router.WasEnginePressed(command.Context, command.Action))
+			if (command.Context == EditorInput::Context && !flying &&
+				router.WasEnginePressed(command.Context, command.Action))
 				Run(command.Name);
 		requests.TogglePlay = requests.TogglePlay || std::exchange(m_Play, false) || std::exchange(m_Pause, false);
 		requests.RestartPlay = requests.RestartPlay || std::exchange(m_PlayFresh, false);
@@ -245,7 +279,8 @@ namespace Raven
 		for (auto first = view.begin(); first != view.end(); ++first)
 		{
 			for (const auto& command : Commands)
-				if (command.Context == EditorInput::Context && (command.States & Editing) != 0)
+				if (command.Context == EditorInput::Context && (command.States & Editing) != 0 &&
+					!EditorViewInput::IsFly(first->Name))
 					add(first->Name, command.Name, router.GetBindings(EditorInput::Context, first->Name),
 						router.GetBindings(command.Context, command.Action));
 			for (auto second = std::next(first); second != view.end(); ++second)

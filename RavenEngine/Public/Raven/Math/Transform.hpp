@@ -259,6 +259,66 @@ namespace Raven
 		return distance(a) <= distance(b) ? a : b;
 	}
 
+	// The rotation `right` followed by `left` (the Hamilton product), so QuatFromEuler is Z * Y * X.
+	constexpr Quat operator*(Quat left, Quat right) noexcept
+	{
+		return { left.W * right.X + left.X * right.W + left.Y * right.Z - left.Z * right.Y,
+			left.W * right.Y - left.X * right.Z + left.Y * right.W + left.Z * right.X,
+			left.W * right.Z + left.X * right.Y - left.Y * right.X + left.Z * right.W,
+			left.W * right.W - left.X * right.X - left.Y * right.Y - left.Z * right.Z };
+	}
+
+	// The inverse of a unit quaternion.
+	constexpr Quat Conjugate(Quat rotation) noexcept
+	{
+		return { -rotation.X, -rotation.Y, -rotation.Z, rotation.W };
+	}
+
+	// A turn of `radians` about a unit axis, counterclockwise looking down the axis.
+	inline Quat QuatFromAxisAngle(Vec3 axis, float radians) noexcept
+	{
+		const float sine = std::sin(radians * 0.5f);
+		return { axis.X * sine, axis.Y * sine, axis.Z * sine, std::cos(radians * 0.5f) };
+	}
+
+	inline Vec3 Rotate(Quat rotation, Vec3 value) noexcept
+	{
+		const Vec3 axis{ rotation.X, rotation.Y, rotation.Z };
+		const Vec3 twice = Cross(axis, value) * 2.0f;
+		return value + twice * rotation.W + Cross(axis, twice);
+	}
+
+	// The rotation whose matrix has these columns; they are an orthonormal, right-handed basis.
+	inline Quat QuatFromBasis(Vec3 x, Vec3 y, Vec3 z) noexcept
+	{
+		Quat result;
+		const float trace = x.X + y.Y + z.Z;
+		if (trace > 0.0f)
+		{
+			const float s = std::sqrt(trace + 1.0f) * 2.0f;
+			result = { (y.Z - z.Y) / s, (z.X - x.Z) / s, (x.Y - y.X) / s, 0.25f * s };
+		}
+		else if (x.X > y.Y && x.X > z.Z)
+		{
+			const float s = std::sqrt(1.0f + x.X - y.Y - z.Z) * 2.0f;
+			result = { 0.25f * s, (y.X + x.Y) / s, (z.X + x.Z) / s, (y.Z - z.Y) / s };
+		}
+		else if (y.Y > z.Z)
+		{
+			const float s = std::sqrt(1.0f + y.Y - x.X - z.Z) * 2.0f;
+			result = { (y.X + x.Y) / s, 0.25f * s, (z.Y + y.Z) / s, (z.X - x.Z) / s };
+		}
+		else
+		{
+			const float s = std::sqrt(1.0f + z.Z - x.X - y.Y) * 2.0f;
+			result = { (z.X + x.Z) / s, (z.Y + y.Z) / s, 0.25f * s, (x.Y - y.X) / s };
+		}
+		const float length = std::sqrt(result.X * result.X + result.Y * result.Y + result.Z * result.Z + result.W * result.W);
+		if (!(length > 0.0f) || !std::isfinite(length))
+			return {};
+		return { result.X / length, result.Y / length, result.Z / length, result.W / length };
+	}
+
 	// Normalized linear blend along the shorter arc; accurate for the small steps between two fixed
 	// ticks.
 	inline Quat Nlerp(Quat from, Quat to, float t) noexcept

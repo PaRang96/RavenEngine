@@ -148,7 +148,7 @@ namespace Raven
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
 		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance, of an entity skip does
 		// not pass through.
-		std::optional<PickHit> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
+		std::optional<PickSurface> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
 		// The camera the active scene draws with: the active one, or else the first; null without one.
 		ECS::Entity GetSceneCamera();
 		// The world box (minimum, maximum) around an entity's static mesh as drawn, or none while the mesh is not drawable.
