@@ -264,6 +264,24 @@ namespace Raven
 		return true;
 	}
 
+	bool GameSession::RestoreEditScene(std::span<const std::byte> bytes)
+	{
+		if (m_Play)
+			throw std::logic_error("The edited world is restored only while editing");
+		try
+		{
+			m_Session->RestoreSnapshot(bytes);
+		}
+		catch (const std::exception& error)
+		{
+			Log(LogLevel::Error, std::string("Cannot build the scene from its recovery copy; the world stays as it was: ") +
+				error.what());
+			return false;
+		}
+		OnWorldReplaced();
+		return true;
+	}
+
 	void GameSession::OnWorldReplaced()
 	{
 		m_Commands.Reset(GetScene());

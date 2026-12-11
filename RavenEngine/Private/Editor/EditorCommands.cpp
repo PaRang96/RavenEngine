@@ -34,6 +34,12 @@ namespace Raven
 		constexpr std::string_view ToolRotate = "ToolRotate";
 		constexpr std::string_view ToolScale = "ToolScale";
 		constexpr std::string_view ToolAxes = "ToolAxes";
+		// Saving (F8): the recovery offer's and the outside change's two choices each, for the notices of S7.
+		constexpr std::string_view Save = "Save";
+		constexpr std::string_view Recover = "Recover";
+		constexpr std::string_view DiscardRecovery = "DiscardRecovery";
+		constexpr std::string_view KeepMine = "KeepMine";
+		constexpr std::string_view LoadFile = "LoadFile";
 
 		constexpr std::uint8_t Editing = static_cast<std::uint8_t>(EditorState::Editing);
 		constexpr std::uint8_t Playing = static_cast<std::uint8_t>(EditorState::Playing);
@@ -64,6 +70,11 @@ namespace Raven
 			{ "Tool.Rotate", "Rotate tool", EditorInput::Context, ToolRotate, Editing },
 			{ "Tool.Scale", "Scale tool", EditorInput::Context, ToolScale, Editing },
 			{ "Tool.Axes", "Switch between world and local axes", EditorInput::Context, ToolAxes, Editing },
+			{ "File.Save", "Save the scene", EditorInput::Context, Save, Editing },
+			{ "File.Recover", "Recover the unsaved edits", EditorInput::Context, Recover, Editing },
+			{ "File.DiscardRecovery", "Discard the recovery copy", EditorInput::Context, DiscardRecovery, Editing },
+			{ "File.KeepMine", "Keep my edits over the changed file", EditorInput::Context, KeepMine, Editing },
+			{ "File.LoadFile", "Load the changed file, dropping my edits", EditorInput::Context, LoadFile, Editing },
 		};
 
 		constexpr InputBinding UndoKeys[]{ { InputCode::FromKey(Key::Z), ShortcutModifier } };
@@ -87,6 +98,11 @@ namespace Raven
 		constexpr InputBinding ToolRotateKeys[]{ { InputCode::FromKey(Key::E) } };
 		constexpr InputBinding ToolScaleKeys[]{ { InputCode::FromKey(Key::R) } };
 		constexpr InputBinding ToolAxesKeys[]{ { InputCode::FromKey(Key::X) } };
+		constexpr InputBinding SaveKeys[]{ { InputCode::FromKey(Key::S), ShortcutModifier } };
+		constexpr InputBinding RecoverKeys[]{ { InputCode::FromKey(Key::R), ShortcutModifier | Modifier::Shift } };
+		constexpr InputBinding DiscardRecoveryKeys[]{ { InputCode::FromKey(Key::D), ShortcutModifier | Modifier::Shift } };
+		constexpr InputBinding KeepMineKeys[]{ { InputCode::FromKey(Key::K), ShortcutModifier | Modifier::Shift } };
+		constexpr InputBinding LoadFileKeys[]{ { InputCode::FromKey(Key::L), ShortcutModifier | Modifier::Shift } };
 		constexpr EngineAction CommandActions[]{
 			{ Undo, UndoKeys },
 			{ Redo, std::span(RedoKeys, RedoKeyCount) },
@@ -106,6 +122,11 @@ namespace Raven
 			{ ToolRotate, ToolRotateKeys },
 			{ ToolScale, ToolScaleKeys },
 			{ ToolAxes, ToolAxesKeys },
+			{ Save, SaveKeys },
+			{ Recover, RecoverKeys },
+			{ DiscardRecovery, DiscardRecoveryKeys },
+			{ KeepMine, KeepMineKeys },
+			{ LoadFile, LoadFileKeys },
 		};
 
 		const EditorCommand* Find(std::string_view name) noexcept
@@ -153,6 +174,10 @@ namespace Raven
 		if ((command.Action == Frame || command.Action == Hide || command.Action == Lock) &&
 			m_Editor.GetViewport().GetSelection().empty())
 			return "Nothing is selected";
+		if ((command.Action == Recover || command.Action == DiscardRecovery) && !m_Editor.HasRecoveryOffer())
+			return "No recovery copy is offered";
+		if ((command.Action == KeepMine || command.Action == LoadFile) && !m_Editor.HasOutsideChange())
+			return "The file has not changed on disk";
 		return {};
 	}
 
@@ -183,6 +208,22 @@ namespace Raven
 				history.GetRedoCount()));
 			return true;
 		}
+		if (command.Action == Save)
+		{
+			m_Editor.Save();
+			return true;
+		}
+		if (command.Action == Recover)
+			m_Editor.RequestRecover();
+		else if (command.Action == DiscardRecovery)
+			m_Editor.DiscardRecovery();
+		else if (command.Action == KeepMine)
+			m_Editor.KeepMine();
+		else if (command.Action == LoadFile)
+			m_Editor.LoadFile();
+		if (command.Action == Recover || command.Action == DiscardRecovery || command.Action == KeepMine ||
+			command.Action == LoadFile)
+			return true;
 		auto& viewport = m_Editor.GetViewport();
 		if (command.Action == Frame)
 			viewport.FrameSelection(m_Session);
@@ -232,6 +273,7 @@ namespace Raven
 
 	void EditorCommands::Update(const InputRouter& router, DeveloperRequests& requests)
 	{
+		m_Router = &router;
 		// While the look button is held the keys fly the camera, so the editor's keys run no command.
 		const bool flying = router.IsEngineDown(EditorInput::Context, EditorViewInput::Look);
 		for (const auto& command : Commands)
@@ -241,6 +283,17 @@ namespace Raven
 		requests.TogglePlay = requests.TogglePlay || std::exchange(m_Play, false) || std::exchange(m_Pause, false);
 		requests.RestartPlay = requests.RestartPlay || std::exchange(m_PlayFresh, false);
 		requests.StopPlay = requests.StopPlay || std::exchange(m_Stop, false);
+	}
+
+	std::string EditorCommands::DescribeKeys(std::string_view name) const
+	{
+		const auto* command = Find(name);
+		if (!command)
+			return std::string(name);
+		if (m_Router)
+			if (const auto keys = m_Router->GetBindings(command->Context, command->Action); !keys.empty())
+				return m_Router->GetDisplayName({ keys.front().Code, keys.front().Modifiers });
+		return std::string(command->Label);
 	}
 
 	std::vector<EditorKeyClash> EditorCommands::FindClashes(const InputRouter& router)

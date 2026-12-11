@@ -97,6 +97,9 @@ namespace Raven
 		// sounds and the screen mask are dropped and the simulation streams are seeded again. Game phases run while a
 		// play world is set and stop without one. The world must outlive its use here.
 		void SetPlayWorld(PlayWorld* world);
+		// Replaces the edited world with one built from scene bytes (the editor's recovery copy), while editing. False,
+		// logged, when the bytes do not build; the world stays.
+		bool RestoreEditScene(std::span<const std::byte> bytes);
 		// The active world's pick world, or null without one.
 		PickWorld* GetPicking() const noexcept;
 		const AssetCatalog& GetCatalog() const noexcept;

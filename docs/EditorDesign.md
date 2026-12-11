@@ -166,10 +166,10 @@ Items: label, unit, range and step, slider, colour, angle (degrees shown, radian
 ### 3.7 Saving
 
 - **Save** captures the edit world on the main thread; encoding and the atomic write run as a background job; the frame waits only for the capture.
-- **No self-reload:** after writing, the editor sets the scene watch's baseline to the bytes it wrote (through `ReloadSubscription::SetInputs`, exposed by `SceneSession`), so its own save never reloads the scene or clears the history.
+- **No self-reload:** the save job tells the scene session the bytes before it writes them (`SceneSession::ExpectWrite`), and the session drops a change of the file to exactly those bytes, so the editor's own save never reloads the scene or clears the history. *(Changed in F8 from moving the watch's baseline after the write, which races the watch: it can see the write before the job reports back.)*
 - **Unknown sections kept:** the scene keeps the sections of its file that belong to components not registered now (FD-11), and capture writes them back unchanged. This fixes the gap in section 1 for every writer, not only the editor.
 - **Unsaved mark** comes from the history position (`IsDirty`).
-- **Recovery copies** (S7): written about once a minute while there are unsaved changes, and before each Play, into the user's data folder, never into game content. At most five per scene (the oldest replaced), removed by a successful save, older than 14 days removed at start. All three numbers are per-user settings. After a crash the next start offers the newest.
+- **Recovery copies** (S7): written about once a minute while there are unsaved changes, and before each Play, into the user's own Raven folder (`Recovery/<scene ID>/`), never into game content. At most five per scene (the oldest replaced), removed by a successful save, older than 14 days removed at start. All three numbers are per-user settings. After a crash the next start offers the newest.
 - **An outside change to the open file** (S7): with no unsaved changes the scene reloads and the history is cleared; with unsaved changes nothing reloads and the editor keeps both choices (keep mine, load the file) for the notice the next milestone draws. The play world is never reloaded under a running game.
 
 ### 3.8 Frame order in edit mode
@@ -283,7 +283,7 @@ Made by business alignment and expandability (owner, 2026-11-25).
 | T3 | One render, physics and pick world per game world | Switching between edit and play never re-syncs the scene |
 | T4 | History values as scene-file records matched by field name; 64 MB limit | Undo survives a game reload that changed a layout |
 | T5 | Selection, hide and lock are editor-side sets in the render world, not components | They never reach the scene file, the history or the game (S4) |
-| T6 | Save writes on a background job and moves the watch baseline to the written bytes | The frame holds only for the capture; the editor's own save never reloads |
+| T6 | Save writes on a background job, and the scene session ignores the change to the bytes it is told the job writes | The frame holds only for the capture; the editor's own save never reloads |
 | T7 | Unknown sections are kept by the scene and written back by every capture | FD-11 promised it; today only a decode and encode keeps them |
 | T8 | Per-user settings and the key map in one per-user folder outside every game; per-game settings in a text file in the game folder | S8 and S8b as settled; the existing user-data format gives migration and error handling |
 | T9 | Typed text and IME composition as a separate per-snapshot list; IME off unless a text field has focus | `InputProcessing.md`'s plan; game keys never open a composition |
@@ -595,3 +595,43 @@ Built on the Mac first, as F5 and F6 were; Windows builds it through the pull re
 | Validation | No validation or synchronization messages in any run |
 
 **Open:** the Windows run (Ctrl for inverted snapping, 150 %), the comparison with S3 at the joint review, terrain as a surface when terrain exists, and the agency's look for the handles.
+
+### F8 — saving (2026-12-11, built on macOS)
+
+Built on the Mac first, as F5 to F7 were; Windows builds it through the pull request's CI and checks it by hand at its next run.
+
+- **Save** (File.Save, Command+S on a Mac, Ctrl+S elsewhere): `EditorSession::Save` ends a drag held open as a step of its own, captures the edited world on the main thread, and hands it to `SceneWriter` (`Private/Editor/EditorSaving`), which encodes and writes it atomically as a background job of the engine's workers, one write at a time. When the write succeeds the unsaved mark moves to the history point the capture reflected (`EditHistory::GetSavePoint` and `MarkSaved(point)`), so an edit made while it wrote stays unsaved; a failed write is logged and nothing is marked. Each save logs the time the frame held and the job's time ("the frame held 0.1 ms for the capture, and the background encoded and wrote it in 0.6 ms"). Save writes even with nothing unsaved; a file written by an older build then takes the current component layouts, with every value kept.
+- **No self-reload:** the job calls `SceneSession::ExpectWrite` with the bytes before it writes them, and the scene session drops a watched change that brings exactly those bytes. Sections of components the build does not have were already kept by F1.
+- **Outside changes:** while the history has unsaved edits, the editor holds the scene session's reload (`SetReloadHeld`): the changed file waits unread, and the editor says so once with the two choices, File.KeepMine (Shift+Command+K) and File.LoadFile (Shift+Command+L). Keeping drops the waiting change, and the next save overwrites the file; loading applies it and starts a new history, as chosen, without the warning a lost edit gets. With nothing unsaved the scene reloads as before. A later change replaces the waiting one; a change back to the bytes last saved drops it. The play world never reloads under a running game, as before.
+- **Recovery copies** (`RecoveryStore`): in the user's own Raven folder under `Recovery/<scene ID>/`, named by their UTC time in milliseconds, so names sort by age and copying a copy keeps its time. A copy is written an interval after unsaved edits begin and then about every interval while they last, from a capture on the main thread and an encode and write on the job, and before each Play from the capture Play takes anyway. A copy is not written twice for one history point. A scene keeps its newest copies up to the limit; a successful save removes its copies; at start, copies older than the age limit are removed for every scene. The limits are the user's (`EditorUserSettings` in `Settings.ravendata.txt`: 60 s, 5 copies, 14 days by default; at least 5 s, 1 to 100 copies, 1 to 3,650 days).
+- **The recovery offer:** when the editor opens a scene with copies, the newest is compared with the file. One the file already holds is removed; otherwise the editor offers it once, with its age and the two choices, File.Recover (Shift+Command+R) and File.DiscardRecovery (Shift+Command+D). Recovering builds the edited world from the copy (`GameSession::RestoreEditScene`), starts a new history and marks it unsaved (`EditHistory::MarkUnsaved`) until a save; the copies stay until then. Discarding removes the scene's copies.
+- **Commands** added: File.Save, File.Recover, File.DiscardRecovery, File.KeepMine and File.LoadFile, editing only; the last four are available only while their question waits. Messages name the keys as the router shows them (`EditorCommands::DescribeKeys`), so a rebound key is named right.
+- **Public headers,** additions only (no layout changes): `SceneSession` gains `GetActivePath`, `ExpectWrite` and the held reload's four calls. Like F7's additions they change the game-contract hash, so games rebuild once; shipping F7 and F8 together keeps it to one rebuild.
+
+**Delegated choices** (business alignment and expandability):
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| R1 | The two questions are answered by commands with keys until M10 draws them as notices | S7's notices need M10's panels; the commands are what their buttons will run, so nothing changes underneath. *The keys are checked against S1 and S7 at the joint review.* |
+| R2 | Recovery copies in the user's own Raven folder, not the game's user-data folder | The game owns its user-data folder and ships it to players; the editor exists only in development runs |
+| R3 | A copy's time is its name | A copy moved or backed up keeps its age, and the age limit needs no file dates |
+| R4 | Save writes with nothing unsaved | An explicit save means "the file holds this now", also for a file written by an older build |
+| R5 | A drag held when Save is pressed ends as its own step | As for Play: the file and the history agree |
+| R6 | "Load the file" and recovering replace the history without the lost-edits warning | The user chose it; the warning stays for a scene replaced otherwise |
+| R7 | The limits are clamped when read | A value typed by hand cannot make the editor write every frame or keep nothing |
+
+**Checks (Debug unless marked).** Debug and Release build with no warnings; tests 14/14 in both (`EditorSavingTests` is new: a capture written by the background job, and by a writer without workers, reopens to the identical capture; a second write while one runs is refused; a failed write is reported and the next one runs; seven copies at one-minute steps keep the newest five; a copy at the same millisecond sorts after the newest; other files in a scene's folder are left alone; the age limit removes old copies of every scene and keeps new ones; a save removes a scene's copies and folder. `EditHistoryTests` adds the save point: an edit made while a save wrote stays unsaved, and a recovered world stays unsaved at every position until a save). Driven through the macOS test driver at scale 2 with the content watched, validation and synchronization checks on, the user folder in a scratch home:
+
+| Check | Result |
+| --- | --- |
+| Save, close, reopen | The cube moved 0.85 m and saved (4,934 bytes; the frame held 0.1 ms, the job took 0.6 ms); reopened and saved again, the file is byte-identical, so the reopened capture is the saved one |
+| No self-reload | No reload after any save, with the scene file watched |
+| A killed process | The cube moved, Play wrote a recovery copy, `kill -9`; the next start offered the copy "from less than a minute ago", Shift+Command+R recovered the moved cube with nothing to undo |
+| Discard | The copy, offered again on the next start, discarded: none left |
+| The timed copy | 66 s after an edit a copy was written; the save removed it |
+| An outside change, nothing unsaved | The file replaced with the sphere raised: the scene reloaded |
+| An outside change, unsaved edits | After moving the cube, the file replaced again: not reloaded, the question asked once; Shift+Command+K kept the edits; the next change waited again, Shift+Command+L loaded it with no warning and nothing to undo |
+| The scene file | Restored from version control after the runs (the runs saved it on purpose) |
+| Validation | No validation or synchronization messages in any run |
+
+**Open:** the Windows run, M10's notices for the two questions, saving while playing (the editor's keys are off while playing; the edited world does not change then), and measurement 5 (saving the 100k-entity scene) at F9.

@@ -209,6 +209,24 @@ namespace
 		RAVEN_CHECK(world.History.IsDirty());
 		world.History.Undo();
 		RAVEN_CHECK(world.History.IsDirty());
+
+		// A save that finishes later marks the point its capture reflected (docs/EditorDesign.md, F8): an edit made
+		// while it wrote stays unsaved, and undoing that edit returns to the saved state.
+		World later;
+		const auto captured = later.History.GetSavePoint();
+		later.History.Apply(EditCommand::Set(later.Root, Moved(2.0f)));
+		later.History.MarkSaved(captured);
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.Undo();
+		RAVEN_CHECK(!later.History.IsDirty());
+		// A recovered copy differs from the file at every position until a save.
+		later.History.MarkUnsaved();
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.Redo();
+		later.History.Undo();
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.MarkSaved();
+		RAVEN_CHECK(!later.History.IsDirty());
 	}
 
 	void MemoryLimit()

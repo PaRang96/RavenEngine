@@ -284,7 +284,7 @@ The first editor milestone (the owner's order after M8: editor, global illuminat
 - [x] F1–F2: edit and play worlds with Play and Stop; one recorded path for every change (undo, redo, the unsaved mark).
 - [ ] F3–F4: typed text and IME, clipboard, caret; the general widgets, display hints and string tables in one UI contract change.
 - [x] F5–F7: commands and rebindable keys with user and game settings; the viewport (view rectangle, editor camera, selection, hide and lock); the move, rotate and scale handles. *F5 done 2026-12-10 on macOS; F6 and F7 done 2026-12-11 on macOS; the Windows checks are open.*
-- [ ] F8–F9: saving without self-reload, recovery copies; the exit check.
+- [ ] F8–F9: saving without self-reload, recovery copies; the exit check. *F8 done 2026-12-11 on macOS; F9 and the Windows checks are open.*
 
 **Exit:** Play and Stop leave the edited scene byte-identical; a hundred mixed steps undo and redo exactly; a killed process offers its recovery copy; Korean typed through the IME; edit mode at 60 FPS or more on both showcase scenes at high quality; no player build can open the editor.
 
