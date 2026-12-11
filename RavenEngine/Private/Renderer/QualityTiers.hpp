@@ -23,6 +23,9 @@ namespace Raven
 		std::uint32_t ShadowedLights = 8;
 		// Local lights' shadow edges: the 3 x 3 filter the sun uses, or one bilinear lookup, harder and cheaper.
 		bool SoftLocalShadows = true;
+		// Whether the voxel copy GI traces through is kept (docs/GlobalIlluminationDesign.md, T7, G1): low quality is
+		// today's look. The voxel view keeps it at any tier while it is shown.
+		bool Voxels = true;
 	};
 
 	constexpr QualityTier GetQualityTier(GraphicsQuality quality) noexcept
@@ -40,6 +43,7 @@ namespace Raven
 			tier.BloomLevels = 4;
 			tier.ShadowedLights = 2;
 			tier.SoftLocalShadows = false;
+			tier.Voxels = false;
 			break;
 		case GraphicsQuality::Medium:
 			tier.Sun.Distance = 100.0f;

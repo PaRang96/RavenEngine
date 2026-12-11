@@ -127,6 +127,24 @@ namespace Raven
 		// Whether the planned world has any outlined object (V8).
 		bool HasOutlines() const noexcept { return m_OutlineCount != 0; }
 
+		// A world-space box an object filled before or after this frame's changes.
+		struct ChangedBounds
+		{
+			Vec3 Min;
+			Vec3 Max;
+		};
+		// What the planned frame changed, for copies of the world kept on the GPU, such as the voxel copy
+		// (docs/GlobalIlluminationDesign.md, G1): every place an object left or entered, or All when the change is
+		// not one of places (a new world, mesh or material) or too many objects moved to list.
+		struct Changes
+		{
+			bool All = false;
+			std::span<const ChangedBounds> Bounds;
+		};
+		Changes GetChanges() const noexcept { return { m_ChangedAll, m_ChangedBounds }; }
+		// Beyond this many changed objects in a frame, Changes says All instead of listing them.
+		static constexpr std::size_t MaxListedChanges = 4096;
+
 		VulkanGpuScene(const VulkanGpuScene&) = delete;
 		VulkanGpuScene& operator=(const VulkanGpuScene&) = delete;
 
@@ -207,6 +225,11 @@ namespace Raven
 		// Whether this frame records uploads and culling; a world without objects needs none.
 		bool Prepares() const noexcept { return m_World && (m_ObjectCount != 0 || m_CommandCount != 0); }
 		bool Reserve(Storage& storage, VkDeviceSize bytes, VkBufferUsageFlags usage);
+		// Fills Changes for the planned world, after the mesh table follows it.
+		void PlanChanges(const RenderWorld::State& world);
+		// The world-space box of an object as its record and its group's mesh place it; empty (Min above Max) for a
+		// group without a mesh.
+		ChangedBounds BoundsOf(const GpuObjectData& object) const noexcept;
 		void Destroy() noexcept;
 
 		const VulkanDevice& m_DeviceOwner;
@@ -262,6 +285,11 @@ namespace Raven
 		bool m_Full = false;
 		// The object records upload whole: on a full upload, or when most of them changed.
 		bool m_AllObjects = false;
+		// Each object's box as of the last plan, by slot, while m_BoundsKnown; this frame's Changes.
+		std::vector<ChangedBounds> m_ObjectBounds;
+		bool m_BoundsKnown = false;
+		std::vector<ChangedBounds> m_ChangedBounds;
+		bool m_ChangedAll = true;
 		VkDeviceSize m_PlannedBytes = 0;
 
 		// What the GPU holds after the last committed frame.

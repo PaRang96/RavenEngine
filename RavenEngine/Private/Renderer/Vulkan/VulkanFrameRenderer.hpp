@@ -24,6 +24,7 @@
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
+#include "Renderer/Vulkan/VulkanVoxels.hpp"
 
 #include <array>
 #include <cstdint>
@@ -59,6 +60,8 @@ namespace Raven
 		static constexpr VkFormat OutlineFormat = VK_FORMAT_R8G8B8A8_UNORM;
 		// The outline view's culling list, after every shadow view's (V8).
 		static constexpr std::uint32_t OutlineCullView = FirstLocalShadowView + MaxShadowedLights;
+		// The culling list of the voxel copy's level being filled (docs/GlobalIlluminationDesign.md, G1), after it.
+		static constexpr std::uint32_t VoxelCullView = OutlineCullView + 1;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
 
@@ -298,7 +301,7 @@ namespace Raven
 			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
-			VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
+			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -366,6 +369,9 @@ namespace Raven
 			std::vector<VkDeviceSize> Uploads;
 			// The camera's and each shadow cascade's culling planes.
 			std::array<VkDeviceSize, FirstLocalShadowView + MaxShadowedLights> CullPlanes{};
+			// The voxel copy's level this frame fills, if any, and its box's culling planes (G1).
+			std::optional<VulkanVoxels::Selection> Voxelized;
+			VkDeviceSize VoxelPlanes = 0;
 		};
 
 		// What the passes record for the frame being recorded; valid only during Record.
@@ -432,8 +438,16 @@ namespace Raven
 		// the views of material and occlusion values (T14).
 		static bool ShowsValues(RenderView view) noexcept
 		{
-			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic;
+			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic ||
+				view == RenderView::Voxels;
 		}
+		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or the voxel view shows it.
+		bool KeepsVoxels(RenderView view) const noexcept
+		{
+			return m_Voxels.IsAvailable() && (m_Quality.Voxels || view == RenderView::Voxels);
+		}
+		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
+		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
 		// The key's material-shader entry of table, or fallback where that material has none.
@@ -477,6 +491,7 @@ namespace Raven
 		VulkanAmbientOcclusion& m_Ambient;
 		VulkanBloom& m_Bloom;
 		VulkanOutlines& m_Outlines;
+		VulkanVoxels& m_Voxels;
 		// The local lights and decals each slot's frame lists (V6, V8); none skips the cluster pass.
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;

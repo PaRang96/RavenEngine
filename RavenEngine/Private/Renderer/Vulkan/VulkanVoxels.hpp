@@ -1,0 +1,182 @@
+#pragma once
+
+#include "Raven/Math/Transform.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
+#include "Renderer/Vulkan/ShaderInterface.hpp"
+#include "Renderer/Vulkan/VulkanColorPipeline.hpp"
+#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
+#include "Renderer/Vulkan/VulkanGpuScene.hpp"
+#include "Renderer/Vulkan/VulkanMemory.hpp"
+
+#include <array>
+#include <initializer_list>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace Raven
+{
+	// The voxel copy of the scene (docs/GlobalIlluminationDesign.md, T4, G1): RAVEN_VOXEL_LEVELS levels of
+	// RAVEN_VOXEL_RESOLUTION³ voxels around the camera, 0.25 m to 2 m, each voxel holding the surface's colour with
+	// coverage, and the light it emits. GI's rays (G2 on) walk it; the voxel view (F7) shows it.
+	//
+	// Each level is centred a quarter of its width ahead of the camera, so a camera high above the ground (an RTS view)
+	// spends less of the copy on the sky behind and above it, and an RPG camera keeps a quarter behind it for the light
+	// that reaches the view from there. A level is filled again only when something in it changed (the GPU scene's
+	// Changes) or its centre moved a step (RAVEN_VOXEL_STEP voxels), and at most one level a frame, the one waiting longest: a still
+	// scene costs nothing per frame, and a busy one one level's draw. A level is filled by drawing the meshes its box
+	// culls three times, along x, y and z, into a pass without attachments whose fragment program writes the voxels
+	// (VulkanColorPipeline::Mode::Voxelize); the M1 has no geometry shader to pick one axis per triangle.
+	//
+	// The context owns it, so the copy survives the frame renderer's rebuilds. It needs fragmentStoresAndAtomics;
+	// without it IsAvailable is false and nothing is created.
+	class VulkanVoxels
+	{
+	public:
+		static constexpr std::uint32_t Levels = RAVEN_VOXEL_LEVELS;
+		static constexpr std::uint32_t Resolution = RAVEN_VOXEL_RESOLUTION;
+		static constexpr float FinestSize = static_cast<float>(RAVEN_VOXEL_SIZE);
+		static constexpr std::uint32_t Step = RAVEN_VOXEL_STEP;
+		// Packed for atomics (Raven/Voxels.hlsli): colour in 8 bits a channel with the count of surfaces averaged in
+		// the top byte, which is coverage; and emitted light as RGB9E5.
+		static constexpr VkFormat AlbedoFormat = VK_FORMAT_R32_UINT;
+		static constexpr VkFormat EmissionFormat = VK_FORMAT_R32_UINT;
+
+		// Voxelize.vert.hlsl's push constants.
+		struct VoxelizeConstants
+		{
+			// 0 looks along x, 1 along y, 2 along z; RecordDraw pushes it again as the view index.
+			std::uint32_t Axis = 0;
+			std::uint32_t Level = 0;
+			std::uint32_t Padding[2]{};
+			// The level's lowest corner, and its voxel size in W.
+			Vec4 Origin;
+		};
+		static_assert(sizeof(VoxelizeConstants) == 32);
+
+		// VoxelView.frag.hlsl's push constants: 128 bytes, the most every device takes.
+		struct ViewConstants
+		{
+			// From clip space to world space: the inverse of the frame's view-projection, jitter included.
+			Mat4 ClipToWorld;
+			// Each level's lowest corner and voxel size in W; W is 0 for a level not filled yet.
+			std::array<Vec4, RAVEN_VOXEL_LEVELS> Placements{};
+		};
+		static_assert(sizeof(ViewConstants) == 128);
+
+		struct Programs
+		{
+			std::span<const std::uint32_t> VoxelizeVertex;
+			std::span<const std::uint32_t> VoxelizeFragment;
+			// The full-screen triangle (ToneMap.vert.hlsl) and the voxel view's ray march.
+			std::span<const std::uint32_t> ViewVertex;
+			std::span<const std::uint32_t> ViewFragment;
+		};
+
+		// The level a frame fills, and where its lowest corner goes.
+		struct Selection
+		{
+			std::uint32_t Level = 0;
+			Vec3 Origin;
+		};
+
+		VulkanVoxels(const VulkanDevice& device, VulkanFrameTimeline& timeline, bool fragmentStores,
+			VkDescriptorSetLayout bindlessLayout, VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout sceneLayout,
+			const Programs& programs);
+		~VulkanVoxels();
+
+		bool IsAvailable() const noexcept { return m_Available; }
+		// What reloaded programs must match (docs/HotReloadDesign.md, H2).
+		static ShaderInterface GetVoxelizeVertexInterface();
+		static ShaderInterface GetVoxelizeFragmentInterface();
+		static ShaderInterface GetViewFragmentInterface();
+		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
+		void ReplacePipelines(const Programs& programs);
+		// The scene pass's colour, motion and depth formats, which the voxel view writes. Builds the view's pipeline
+		// when they are new.
+		void UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth);
+
+		// Marks the levels this frame's changes reach; called after every GPU scene plan, drawn or not.
+		void MarkChanges(const VulkanGpuScene::Changes& changes);
+		// The level to fill this frame for a camera at camera looking along forward (unit length), if any needs it.
+		std::optional<Selection> Select(const Vec3& camera, const Vec3& forward) const;
+		// The frame that fills selection was submitted: the level holds what it drew.
+		void Submitted(const Selection& selection) noexcept;
+		// The selected level's box as culling planes (x, y, z, w), inside where dot + w >= 0.
+		std::array<Vec4, 6> GetCullPlanes(const Selection& selection) const noexcept;
+		// Each level's corner and voxel size as the frame sees it, with this frame's selection in place.
+		std::array<Vec4, Levels> GetLevels(const std::optional<Selection>& selection) const noexcept;
+
+		// The voxelize pipelines, for RecordDraw's ranges: cut-out materials discard by their alpha.
+		const VulkanColorPipeline* GetVoxelizePipeline(bool cutout) const noexcept;
+		// Clears the level, then calls drawAxis for x, y and z inside a pass without attachments, with the voxel set
+		// bound and the axis's constants pushed, then makes the writes visible to later fragment and compute reads.
+		using DrawAxis = std::function<void(std::uint32_t axis)>;
+		void RecordVoxelize(VkCommandBuffer commands, const Selection& selection, const DrawAxis& drawAxis) const;
+		// The voxel view over the whole scene pass: colour, the camera's motion and depth.
+		void RecordView(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame,
+			const ViewConstants& constants) const;
+
+		VulkanVoxels(const VulkanVoxels&) = delete;
+		VulkanVoxels& operator=(const VulkanVoxels&) = delete;
+
+	private:
+		struct Image
+		{
+			VkImage Handle = VK_NULL_HANDLE;
+			VulkanMemory::Allocation Allocation;
+			VkImageView View = VK_NULL_HANDLE;
+		};
+		struct Level
+		{
+			Image Albedo;
+			Image Emission;
+			// Where the level's lowest corner was when it was last filled.
+			Vec3 Origin;
+			bool Filled = false;
+			// The change count when the level first went stale since it was last filled; 0 while it is current.
+			std::uint64_t StaleSince = 1;
+		};
+		struct Pipelines
+		{
+			std::shared_ptr<const VulkanColorPipeline> Voxelize;
+			std::shared_ptr<const VulkanColorPipeline> VoxelizeCutout;
+		};
+		struct ViewPipeline;
+
+		static float VoxelSize(std::uint32_t level) noexcept;
+		// Where level's corner should be for a camera at camera looking along forward: where it is while the point a
+		// quarter of the level ahead stays within a step of its centre, otherwise around that point on the step grid.
+		Vec3 PlaceLevel(std::uint32_t level, const Vec3& camera, const Vec3& forward) const noexcept;
+		void CreateImage(Image& image, VkFormat format, const char* name);
+		void BuildViewPipeline();
+		// Moves every image to the general layout, cleared, the first time a frame uses them.
+		void RecordFirstUse(VkCommandBuffer commands) const;
+		void Destroy() noexcept;
+
+		const VulkanDevice& m_DeviceOwner;
+		VulkanFrameTimeline& m_Timeline;
+		VkDevice m_Device = VK_NULL_HANDLE;
+		bool m_Available = false;
+		VkDescriptorSetLayout m_BindlessLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout m_SceneLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout m_Layout = VK_NULL_HANDLE;
+		VkDescriptorPool m_Pool = VK_NULL_HANDLE;
+		VkDescriptorSet m_Set = VK_NULL_HANDLE;
+		std::array<Level, Levels> m_Levels;
+		std::shared_ptr<const Pipelines> m_Pipelines;
+		std::shared_ptr<const ViewPipeline> m_View;
+		// The view's programs, kept to rebuild it for a new depth format.
+		std::vector<std::uint32_t> m_ViewVertex;
+		std::vector<std::uint32_t> m_ViewFragment;
+		std::array<VkFormat, 3> m_SceneFormats{};
+		// Counts MarkChanges calls: the age of a level's staleness.
+		std::uint64_t m_Changes = 1;
+		mutable bool m_FirstUse = true;
+	};
+}

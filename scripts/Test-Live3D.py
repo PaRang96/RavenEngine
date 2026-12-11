@@ -377,10 +377,14 @@ def render_views(run, warm_image):
     """F7 cycles every debug view once and returns to the shaded view."""
     app = run.app
     previous = warm_image
-    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw"]
-    # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view; F7 skips it.
+    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw",
+             "voxels"]
+    # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view, and one without
+    # fragmentStoresAndAtomics no voxel view; F7 skips them.
     if app.count(b"Wireframe view unavailable") > 0:
         views.remove("wireframe")
+    if app.count(b"Voxel copy and voxel view unavailable") > 0:
+        views.remove("voxels")
     for view in views:
         count = app.count(b"Render view: ") + 1
         app.tap("F7")

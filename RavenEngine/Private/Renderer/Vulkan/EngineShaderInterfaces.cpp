@@ -9,6 +9,7 @@
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
+#include "Renderer/Vulkan/VulkanVoxels.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 
@@ -356,6 +357,15 @@ namespace Raven
 			break;
 		case ShaderProgram::OutlineEdges:
 			CheckShaderInterface(words, VulkanOutlines::GetInterface());
+			break;
+		case ShaderProgram::VoxelizeVertex:
+			CheckShaderInterface(words, VulkanVoxels::GetVoxelizeVertexInterface());
+			break;
+		case ShaderProgram::VoxelizeFragment:
+			CheckShaderInterface(words, VulkanVoxels::GetVoxelizeFragmentInterface());
+			break;
+		case ShaderProgram::VoxelViewFragment:
+			CheckShaderInterface(words, VulkanVoxels::GetViewFragmentInterface());
 			break;
 		default:
 			// A new program needs its own check and group here and in ApplyShaderReloads. This runs on

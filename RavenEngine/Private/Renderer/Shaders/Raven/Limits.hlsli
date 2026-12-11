@@ -84,6 +84,18 @@
 #define RAVEN_SHOW_VALUES 1
 #define RAVEN_SHOW_OVERDRAW 2
 
+// The voxel copy (docs/GlobalIlluminationDesign.md, T4, G1): a clipmap of levels around the camera, each this many
+// voxels along every side, the finest this many metres across and each level twice the one before. A level's corner
+// moves in steps of RAVEN_VOXEL_STEP voxels, so it stays put while the camera moves within one step. The set
+// (RAVEN_VOXEL_SET) binds each level's colour with coverage in alpha, then each level's emitted light, as storage images.
+#define RAVEN_VOXEL_LEVELS 4
+#define RAVEN_VOXEL_RESOLUTION 64
+#define RAVEN_VOXEL_SIZE 0.25
+#define RAVEN_VOXEL_STEP 8
+#define RAVEN_VOXEL_SET 3
+#define RAVEN_VOXEL_ALBEDO 0
+#define RAVEN_VOXEL_EMISSION 4
+
 // Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2

@@ -253,21 +253,28 @@ namespace Raven
 				Reject(where + " must be a sampled float Texture2D");
 		}
 
-		// A float, 2D, non-arrayed image written without a sampler, with the format the render graph creates:
-		// [[vk::image_format("rgba16f")]] RWTexture2D<float4>, or rgba8 where the binding says so (the outline images).
+		// A non-arrayed image written without a sampler, with the format its owner creates:
+		// [[vk::image_format("rgba16f")]] RWTexture2D<float4>, or rgba8 where the binding says so (the outline images),
+		// or a RWTexture3D for a volume, r32ui with uint elements for atomics (the voxel copy).
 		void CheckStorageImage(const Module& module, std::uint32_t id, const std::string& where,
-			ShaderImageBinding::Format format)
+			ShaderImageBinding::Format format, bool volume)
 		{
-			// SPIR-V's ImageFormat values.
-			const bool rgba8 = format == ShaderImageBinding::Format::Rgba8;
-			const std::uint32_t wanted = rgba8 ? 4u : 2u;
+			using Format = ShaderImageBinding::Format;
+			// SPIR-V's ImageFormat values, and its Dim values for 2D and 3D.
+			const std::uint32_t wanted = format == Format::Rgba8 ? 4u : format == Format::R32ui ? 33u : 2u;
+			const char* name = format == Format::Rgba8 ? "rgba8" : format == Format::R32ui ? "r32ui" : "rgba16f";
+			const bool integer = format == Format::R32ui;
+			const std::uint32_t dimension = volume ? 2u : 1u;
+			const std::string type = std::string(volume ? "RWTexture3D" : "RWTexture2D") + (integer ? "<uint>" : "<float4>");
 			const auto image = module.Type(id);
 			if ((image[0] & 0xffff) != OpTypeImage || image.size() < 9)
-				Reject(where + " must be a RWTexture2D");
+				Reject(where + " must be a " + type);
 			const auto sample = module.Type(image[2]);
-			if ((sample[0] & 0xffff) != OpTypeFloat || sample[2] != 32 || image[3] != 1 || image[5] != 0 || image[6] != 0 ||
-				image[7] != 2 || image[8] != wanted)
-				Reject(where + " must be a [[vk::image_format(\"" + (rgba8 ? "rgba8" : "rgba16f") + "\")]] RWTexture2D<float4>");
+			const bool element = integer ? (sample[0] & 0xffff) == OpTypeInt && sample[3] == 0 :
+				(sample[0] & 0xffff) == OpTypeFloat;
+			if (!element || sample[2] != 32 || image[3] != dimension || image[5] != 0 || image[6] != 0 || image[7] != 2 ||
+				image[8] != wanted)
+				Reject(where + " must be a [[vk::image_format(\"" + name + "\")]] " + type);
 		}
 
 		void CheckImage(const Module& module, const Module::Variable& variable, const ShaderInterface& expected)
@@ -299,7 +306,8 @@ namespace Raven
 					Reject(where + " must be a SamplerState");
 				break;
 			case Kind::StorageImage:
-				CheckStorageImage(module, type[1], where, found->StorageFormat);
+			case Kind::StorageVolume:
+				CheckStorageImage(module, type[1], where, found->StorageFormat, found->Type == Kind::StorageVolume);
 				break;
 			case Kind::SamplerArray:
 			{

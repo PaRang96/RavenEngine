@@ -25,29 +25,32 @@ namespace Raven
 			VkPolygonMode Polygon;
 			float BiasConstant;
 			float BiasSlope;
+			bool DepthTest;
 			bool DepthWrite;
 			VkCompareOp DepthCompare;
 		};
 
 		// Reverse-Z (docs/VisualQualityDesign.md, T5): nearer fragments have greater depth, and a positive bias moves
 		// toward the camera.
-		constexpr std::array<ModeState, 7> ModeStates
+		constexpr std::array<ModeState, 8> ModeStates
 		{ {
 			// Opaque surfaces, which own their pixel and its motion.
-			{ Mode::Fill, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+			{ Mode::Fill, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, true, VK_COMPARE_OP_GREATER },
 			// Triangle edges pulled in front of the filled surface they came from, so they pass the depth test
 			// without z-fighting.
-			{ Mode::Lines, true, false, false, VK_POLYGON_MODE_LINE, 1.0f, 1.0f, false, VK_COMPARE_OP_GREATER_OR_EQUAL },
+			{ Mode::Lines, true, false, false, VK_POLYGON_MODE_LINE, 1.0f, 1.0f, true, false, VK_COMPARE_OP_GREATER_OR_EQUAL },
 			// Straight alpha over the scene, tested without writing depth; the surface below keeps the motion.
-			{ Mode::Blend, true, false, true, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, false, VK_COMPARE_OP_GREATER },
+			{ Mode::Blend, true, false, true, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, false, VK_COMPARE_OP_GREATER },
 			// Casters moved away from the light (toward depth 0) by a slope-scaled amount, so lit surfaces at a
 			// grazing angle do not shadow themselves; the receiver's normal offset does the rest.
-			{ Mode::Shadow, false, false, false, VK_POLYGON_MODE_FILL, -1.0f, -1.5f, true, VK_COMPARE_OP_GREATER },
-			{ Mode::Depth, false, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+			{ Mode::Shadow, false, false, false, VK_POLYGON_MODE_FILL, -1.0f, -1.5f, true, true, VK_COMPARE_OP_GREATER },
+			{ Mode::Depth, false, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, true, VK_COMPARE_OP_GREATER },
 			// Shades only the surface whose depth its own vertex program wrote in the prepass.
-			{ Mode::Prepassed, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, false, VK_COMPARE_OP_EQUAL },
+			{ Mode::Prepassed, true, true, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, false, VK_COMPARE_OP_EQUAL },
 			// The nearest outlined surface owns its pixel of the outline image (V8).
-			{ Mode::Outline, true, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, VK_COMPARE_OP_GREATER },
+			{ Mode::Outline, true, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, true, true, VK_COMPARE_OP_GREATER },
+			// Every fragment of every view along the three axes writes its voxel; nothing is attached to test.
+			{ Mode::Voxelize, false, false, false, VK_POLYGON_MODE_FILL, 0.0f, 0.0f, false, false, VK_COMPARE_OP_ALWAYS },
 		} };
 
 		consteval bool ModeStatesInOrder()
@@ -79,11 +82,19 @@ namespace Raven
 			(desc.FragmentWords.empty() && state.Color))
 			throw std::invalid_argument("A color pipeline needs the set layouts, and a color format and fragment program "
 				"exactly when its mode draws color");
+		const bool voxelize = desc.PipelineMode == Mode::Voxelize;
+		if (voxelize != (desc.VoxelLayout != VK_NULL_HANDLE) || (voxelize && (desc.FragmentWords.empty() ||
+			desc.DepthFormat != VK_FORMAT_UNDEFINED)) || desc.VertexConstantBytes < sizeof(std::uint32_t) ||
+			(!voxelize && desc.VertexConstantBytes != sizeof(std::uint32_t)))
+			throw std::invalid_argument("A voxelize pipeline, and only one, needs the voxel set and a fragment program, has "
+				"no depth, and may push more than the view index");
 
 		// Every lit layout is the same, so sets and the view index stay bound across pipelines.
-		const std::array<VkDescriptorSetLayout, 3> sets{ desc.TextureLayout, desc.FrameLayout, desc.SceneLayout };
-		const VkPushConstantRange view{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(std::uint32_t) };
-		m_Handles.Layout = CreatePipelineLayout(device, sets, std::span(&view, 1), "color");
+		const std::array<VkDescriptorSetLayout, 4> sets{ desc.TextureLayout, desc.FrameLayout, desc.SceneLayout,
+			desc.VoxelLayout };
+		const VkPushConstantRange view{ VK_SHADER_STAGE_VERTEX_BIT, 0, desc.VertexConstantBytes };
+		m_Handles.Layout = CreatePipelineLayout(device, std::span(sets).first(voxelize ? 4 : 3), std::span(&view, 1),
+			"color");
 
 		// Fragment specialization constant 0 turns on the cut-out discard, in sprites (Sprite.frag.hlsl) and lit
 		// materials (Raven/Material.hlsli) alike; constant 1 turns on the overdraw count, in the engine's sprite and
@@ -126,7 +137,7 @@ namespace Raven
 		pipeline.ColorFormats = std::span(formats).first(colors);
 		pipeline.ColorWrites = std::span(writes).first(colors);
 		pipeline.DepthFormat = desc.DepthFormat;
-		pipeline.DepthTest = true;
+		pipeline.DepthTest = state.DepthTest;
 		pipeline.DepthWrite = state.DepthWrite;
 		pipeline.DepthCompare = state.DepthCompare;
 		m_Handles.Pipeline = CreateGraphicsPipeline(device, pipeline);
@@ -155,5 +166,17 @@ namespace Raven
 	void VulkanColorPipeline::PushView(VkCommandBuffer commands, std::uint32_t view) const
 	{
 		vkCmdPushConstants(commands, m_Handles.Layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(view), &view);
+	}
+
+	void VulkanColorPipeline::BindVoxels(VkCommandBuffer commands, VkDescriptorSet voxels) const
+	{
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Handles.Layout,
+			3, 1, &voxels, 0, nullptr);
+	}
+
+	void VulkanColorPipeline::PushVertexConstants(VkCommandBuffer commands, std::span<const std::byte> constants) const
+	{
+		vkCmdPushConstants(commands, m_Handles.Layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+			static_cast<std::uint32_t>(constants.size()), constants.data());
 	}
 }

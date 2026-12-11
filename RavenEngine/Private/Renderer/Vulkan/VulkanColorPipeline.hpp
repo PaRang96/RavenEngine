@@ -3,6 +3,7 @@
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanGraphicsPipeline.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -19,8 +20,9 @@ namespace Raven
 		// Depth writes the camera's depth only, before the scene pass, with the same vertex program as the lit
 		// pipelines; Prepassed then shades only the surfaces whose depth equals it, so each pixel is lit once
 		// (docs/VisualQualityDesign.md, V6 light cost). Outline writes outlined meshes' outline color into its own
-		// image with its own depth, nearest first, without motion (V8).
-		enum class Mode { Fill, Lines, Blend, Shadow, Depth, Prepassed, Outline };
+		// image with its own depth, nearest first, without motion (V8). Voxelize draws with no attachment at all and no
+		// depth test; its fragment program writes the voxel copy's images (docs/GlobalIlluminationDesign.md, G1).
+		enum class Mode { Fill, Lines, Blend, Shadow, Depth, Prepassed, Outline, Voxelize };
 
 		// Set 0 is the bindless texture array (G4), set 1 the frame uniform (R4) and set 2 the GPU scene (G5).
 		// Vertices come from the shared pool; objects come from the scene set. Every layout has the vertex stage's
@@ -49,6 +51,10 @@ namespace Raven
 			bool Overdraw = false;
 			// Shadow mode only, where the device has depth clamping.
 			bool DepthClamp = false;
+			// Voxelize mode only: set 3, the voxel copy's images, and the size of the vertex stage's push constants, which
+			// start with the view index.
+			VkDescriptorSetLayout VoxelLayout = VK_NULL_HANDLE;
+			std::uint32_t VertexConstantBytes = sizeof(std::uint32_t);
 		};
 
 		VulkanColorPipeline(const VulkanDevice& device, const Desc& desc);
@@ -59,6 +65,10 @@ namespace Raven
 		void BindScene(VkCommandBuffer commands, VkDescriptorSet scene) const;
 		// The view the vertex stage draws: 0 is the camera, then the shadow cascades (T3).
 		void PushView(VkCommandBuffer commands, std::uint32_t view) const;
+		// Voxelize mode: the voxel copy's set, and the vertex stage's whole push constants, view index included. Both
+		// stay in place across the pipelines RecordDraw binds, since every voxelize pipeline shares the layout.
+		void BindVoxels(VkCommandBuffer commands, VkDescriptorSet voxels) const;
+		void PushVertexConstants(VkCommandBuffer commands, std::span<const std::byte> constants) const;
 
 	private:
 		VulkanPipelineHandles m_Handles;

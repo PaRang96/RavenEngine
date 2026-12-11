@@ -9,6 +9,7 @@
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -359,6 +360,10 @@ namespace Raven
 		{
 			m_CommandCount = 0;
 			m_SpriteCommands = 0;
+			// The next world is new to every copy.
+			m_ChangedBounds.clear();
+			m_ChangedAll = true;
+			m_BoundsKnown = false;
 			return 0;
 		}
 		m_Full = m_PendingFull || world != m_UploadedWorld || world->Generation != m_UploadedGeneration ||
@@ -457,6 +462,7 @@ namespace Raven
 					m_DirtyRecords.push_back(world->Objects[slot]);
 				}
 		}
+		PlanChanges(*world);
 		const auto align = VulkanUploadRing::Align;
 		VkDeviceSize bytes = align((m_AllMaterials ? VkDeviceSize{ m_MaterialCount } : m_MaterialRecords.size()) *
 			sizeof(GpuMaterialData));
@@ -473,6 +479,70 @@ namespace Raven
 		bytes += align(m_BlendSlots.size() * sizeof(std::uint32_t));
 		m_PlannedBytes = bytes;
 		return bytes;
+	}
+
+	VulkanGpuScene::ChangedBounds VulkanGpuScene::BoundsOf(const GpuObjectData& object) const noexcept
+	{
+		ChangedBounds bounds{ { 1.0f, 1.0f, 1.0f }, { -1.0f, -1.0f, -1.0f } };
+		if (object.Group >= m_MeshTable.size() || m_MeshTable[object.Group].IndexCount == 0)
+			return bounds;
+		// As Cull.comp.hlsl places it, with the material's vertex offset bound in Center.w (B0 contract 2).
+		const auto& mesh = m_MeshTable[object.Group];
+		const auto& rows = object.WorldRows;
+		const auto place = [&](const Vec4& row)
+		{
+			return row.X * mesh.Center.X + row.Y * mesh.Center.Y + row.Z * mesh.Center.Z + row.W;
+		};
+		const auto reach = [&](const Vec4& row)
+		{
+			return std::abs(row.X) * mesh.HalfExtent.X + std::abs(row.Y) * mesh.HalfExtent.Y +
+				std::abs(row.Z) * mesh.HalfExtent.Z + mesh.Center.W;
+		};
+		const Vec3 center{ place(rows[0]), place(rows[1]), place(rows[2]) };
+		const Vec3 extent{ reach(rows[0]), reach(rows[1]), reach(rows[2]) };
+		bounds.Min = { center.X - extent.X, center.Y - extent.Y, center.Z - extent.Z };
+		bounds.Max = { center.X + extent.X, center.Y + extent.Y, center.Z + extent.Z };
+		return bounds;
+	}
+
+	void VulkanGpuScene::PlanChanges(const RenderWorld::State& world)
+	{
+		m_ChangedBounds.clear();
+		// Too many to list: forget the boxes rather than spend the frame on them; the next listable frame
+		// measures them again.
+		if (world.Dirty.size() > MaxListedChanges)
+		{
+			m_ChangedAll = true;
+			m_BoundsKnown = false;
+			return;
+		}
+		// A new world or mesh table, or a changed material (a texture arriving among them), changes what every
+		// place holds.
+		m_ChangedAll = m_Full || m_UploadMeshes || m_AllMaterials || !m_MaterialSlots.empty() || !m_BoundsKnown;
+		if (m_ChangedAll)
+		{
+			m_ObjectBounds.resize(m_ObjectCount);
+			for (std::uint32_t slot = 0; slot < m_ObjectCount; ++slot)
+				m_ObjectBounds[slot] = BoundsOf(world.Objects[slot]);
+			m_BoundsKnown = true;
+			return;
+		}
+		const auto add = [this](const ChangedBounds& bounds)
+		{
+			if (bounds.Min.X <= bounds.Max.X)
+				m_ChangedBounds.push_back(bounds);
+		};
+		// Removed objects: the slots past the count are gone, and whatever moved into a freed slot is dirty.
+		for (std::size_t slot = m_ObjectCount; slot < m_ObjectBounds.size(); ++slot)
+			add(m_ObjectBounds[slot]);
+		m_ObjectBounds.resize(m_ObjectCount, ChangedBounds{ { 1.0f, 1.0f, 1.0f }, { -1.0f, -1.0f, -1.0f } });
+		for (const auto slot : world.Dirty)
+			if (slot < m_ObjectCount)
+			{
+				add(m_ObjectBounds[slot]);
+				m_ObjectBounds[slot] = BoundsOf(world.Objects[slot]);
+				add(m_ObjectBounds[slot]);
+			}
 	}
 
 	void VulkanGpuScene::Upload(std::size_t slotIndex, VulkanUploadRing& ring)

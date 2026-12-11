@@ -40,6 +40,9 @@ namespace Raven
 		// Optional: shadow casters nearer the sun than a cascade clamp to its near plane
 		// (docs/VisualQualityDesign.md, T8); without it the cascade reaches further toward the sun.
 		bool DepthClamp = false;
+		// Optional: fragment programs that write storage images, which fill the voxel copy
+		// (docs/GlobalIlluminationDesign.md, G1); without it there is no voxel copy or voxel view.
+		bool FragmentStoresAndAtomics = false;
 	};
 
 	VulkanPhysicalDevice SelectVulkanPhysicalDevice(

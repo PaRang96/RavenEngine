@@ -31,6 +31,7 @@ namespace Raven
 			bool SamplerAnisotropy = false;
 			bool DepthClamp = false;
 			bool IndependentBlend = false;
+			bool FragmentStoresAndAtomics = false;
 		};
 
 		// Extension feature structures are chained only when the extension is present.
@@ -76,6 +77,7 @@ namespace Raven
 				features.features.samplerAnisotropy == VK_TRUE,
 				features.features.depthClamp == VK_TRUE,
 				features.features.independentBlend == VK_TRUE,
+				features.features.fragmentStoresAndAtomics == VK_TRUE,
 			};
 		}
 
@@ -282,6 +284,7 @@ namespace Raven
 			}
 			selected.FillModeNonSolid = support.FillModeNonSolid;
 			selected.DepthClamp = support.DepthClamp;
+			selected.FragmentStoresAndAtomics = support.FragmentStoresAndAtomics;
 			selected.MaxAnisotropy = support.SamplerAnisotropy ?
 				std::min(16.0f, selected.Properties.limits.maxSamplerAnisotropy) : 0.0f;
 

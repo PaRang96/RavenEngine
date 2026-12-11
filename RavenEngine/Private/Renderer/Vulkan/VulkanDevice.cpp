@@ -79,6 +79,7 @@ namespace Raven
 		core.features.fillModeNonSolid = physicalDevice.FillModeNonSolid ? VK_TRUE : VK_FALSE;
 		core.features.samplerAnisotropy = physicalDevice.MaxAnisotropy > 0.0f ? VK_TRUE : VK_FALSE;
 		core.features.depthClamp = physicalDevice.DepthClamp ? VK_TRUE : VK_FALSE;
+		core.features.fragmentStoresAndAtomics = physicalDevice.FragmentStoresAndAtomics ? VK_TRUE : VK_FALSE;
 
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

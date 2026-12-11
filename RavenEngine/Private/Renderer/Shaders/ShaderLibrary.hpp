@@ -42,14 +42,15 @@ namespace Raven
 		SpriteVertex, SpriteFragment, Scatter, Cull, DebugLineVertex, DebugLineFragment, OverlayVertex,
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,
-		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineEdges, Count
+		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineEdges,
+		VoxelizeVertex, VoxelizeFragment, VoxelViewFragment, Count
 	};
 
 	// The pipelines a reloaded program replaces together (docs/HotReloadDesign.md, H2). Full-screen programs
 	// share ToneMapVertex, so they publish as one group.
 	enum class ShaderReloadGroup : std::uint8_t
 	{
-		Lit, Sprite, Scene, DebugLine, Overlay, FullScreen, Measurement, AmbientOcclusion, Bloom, Outline
+		Lit, Sprite, Scene, DebugLine, Overlay, FullScreen, Measurement, AmbientOcclusion, Bloom, Outline, Voxels
 	};
 	RAVEN_API ShaderReloadGroup GetReloadGroup(ShaderProgram program);
 

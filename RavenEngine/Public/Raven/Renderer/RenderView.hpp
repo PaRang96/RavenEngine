@@ -26,5 +26,8 @@ namespace Raven
 		Metallic,
 		// How many surfaces cover each pixel, hidden ones included, as a color scale (V10, T14).
 		Overdraw,
+		// The voxel copy GI traces through, each voxel's colour shaded by its face (docs/GlobalIlluminationDesign.md,
+		// T8, G1). Needs the fragmentStoresAndAtomics device feature.
+		Voxels,
 	};
 }
