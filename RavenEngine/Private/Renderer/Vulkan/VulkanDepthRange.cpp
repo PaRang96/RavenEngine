@@ -6,10 +6,10 @@
 namespace Raven
 {
 	// The reduction's tile per group (DepthRange.comp.hlsl): 16 x 16 threads, each reading 2 x 2 texels. The words
-	// start as the smallest depth seen (all bits set) and the largest (zero).
+	// start as the smallest depth seen (all bits set), the largest (zero) and the centre's (zero, the sky).
 	VulkanDepthRange::VulkanDepthRange(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words)
 		: m_Pass(device, timeline, bindlessLayout, words,
-			{ "depth range", { 0xFFFFFFFFu, 0u }, static_cast<std::uint32_t>(sizeof(Constants)), 32 })
+			{ "depth range", { 0xFFFFFFFFu, 0u, 0u }, static_cast<std::uint32_t>(sizeof(Constants)), 32 })
 	{
 	}
 
@@ -28,9 +28,9 @@ namespace Raven
 	std::optional<VulkanDepthRange::Range> VulkanDepthRange::Read(std::size_t slot) const
 	{
 		const auto words = m_Pass.Take(slot);
-		// Word 0 is the smallest drawn depth (the farthest), word 1 the largest (the nearest).
-		if (words.size() != 2 || words[0] == 0xFFFFFFFFu || words[1] == 0u)
+		// Word 0 is the smallest drawn depth (the farthest), word 1 the largest (the nearest), word 2 the centre's.
+		if (words.size() != 3 || words[0] == 0xFFFFFFFFu || words[1] == 0u)
 			return std::nullopt;
-		return Range{ std::bit_cast<float>(words[1]), std::bit_cast<float>(words[0]) };
+		return Range{ std::bit_cast<float>(words[1]), std::bit_cast<float>(words[0]), std::bit_cast<float>(words[2]) };
 	}
 }

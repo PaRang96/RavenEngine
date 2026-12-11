@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Raven/Math/Transform.hpp"
+#include "Renderer/GlobalIlluminationView.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
@@ -141,9 +142,9 @@ namespace Raven
 		// The scene pass's colour, motion and depth formats, which the probe view draws into.
 		void UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth);
 
-		// The frame's grids and updates for a camera at camera looking along forward (unit length): cascades grids,
-		// updates probes in all (at most MaxUpdates).
-		Plan PlanFrame(const Vec3& camera, const Vec3& forward, std::uint32_t cascades, std::uint32_t updates) const;
+		// The frame's grids and updates for view (each grid around its anchor): cascades grids, updates probes in all
+		// (at most MaxUpdates).
+		Plan PlanFrame(const GlobalIlluminationView& view, std::uint32_t cascades, std::uint32_t updates) const;
 		// The frame that carries plan was submitted: its grids and turns are where the next frame continues.
 		void Submitted(const Plan& plan) noexcept;
 		// The atlases' bindless elements: the frame uniform's Probes.

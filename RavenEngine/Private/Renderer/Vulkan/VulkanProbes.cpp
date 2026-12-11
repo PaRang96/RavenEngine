@@ -437,7 +437,7 @@ namespace Raven
 		m_View = std::move(next);
 	}
 
-	VulkanProbes::Plan VulkanProbes::PlanFrame(const Vec3& camera, const Vec3& forward, std::uint32_t cascades,
+	VulkanProbes::Plan VulkanProbes::PlanFrame(const GlobalIlluminationView& view, std::uint32_t cascades,
 		std::uint32_t updates) const
 	{
 		Plan plan;
@@ -448,10 +448,9 @@ namespace Raven
 		float spacing = Spacing;
 		for (std::uint32_t cascade = 0; cascade < cascades; ++cascade, spacing *= static_cast<float>(CascadeScale))
 		{
-			// Centred a quarter of the grid's width ahead of the camera, as the voxel copy's levels are.
-			const float ahead = 0.25f * static_cast<float>(Grid[0]) * spacing;
-			const std::array<float, 3> focus{ camera.X + forward.X * ahead, camera.Y + forward.Y * ahead,
-				camera.Z + forward.Z * ahead };
+			// Placed as the voxel copy's levels are, by the grid's half width.
+			const Vec3 anchor = view.Anchor(0.5f * static_cast<float>(Grid[0]) * spacing);
+			const std::array<float, 3> focus{ anchor.X, anchor.Y, anchor.Z };
 			auto& origin = plan.Origins[cascade];
 			for (std::size_t axis = 0; axis < 3; ++axis)
 			{

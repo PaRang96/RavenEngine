@@ -11,7 +11,8 @@ struct RavenVoxelizeConstants
 	// 0 looks along x, 1 along y, 2 along z.
 	uint Axis;
 	uint Level;
-	uint2 Padding;
+	// The level's cells this fill writes, from x to y, packed 8 bits an axis (RavenUnpackVoxelCells).
+	uint2 Region;
 	// The level's lowest corner in world space, and its voxel size in metres in W.
 	float4 Origin;
 };
@@ -45,5 +46,7 @@ RavenVoxelizeVarying VSMain(VertexInput input, uint instance : SV_InstanceID, ou
 	output.Texture = material.Textures.x;
 	output.Material = object.Material;
 	output.Level = RavenVoxelize.Level;
+	output.Region = RavenVoxelize.Region;
+	output.Base = RavenVoxelBase(RavenVoxelize.Origin);
 	return output;
 }

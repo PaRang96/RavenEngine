@@ -848,8 +848,8 @@ namespace Raven
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
 		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
-		// GI (docs/GlobalIlluminationDesign.md): the voxel copy's level this frame fills, if any (G1), and the probe grids
-		// and the probes this frame updates (G2), placed around the camera; the view's centre ray gives its forward
+		// GI (docs/GlobalIlluminationDesign.md): the voxel copy's fill this frame, if any (G1), and the probe grids and
+		// the probes this frame updates (G2), placed around the view (G5b); the view's centre ray gives its forward
 		// direction for any projection.
 		std::optional<VulkanVoxels::Selection> voxelized;
 		VulkanProbes::Plan probed;
@@ -866,11 +866,12 @@ namespace Raven
 			const Vec3 beyond = unproject(0.5f);
 			const Vec3 forward = TryNormalize(Vec3{ beyond.X - front.X, beyond.Y - front.Y, beyond.Z - front.Z })
 				.value_or(Vec3{ 0.0f, 0.0f, -1.0f });
-			voxelized = m_Voxels.Select(viewer, forward);
+			const auto giView = PlaceGlobalIllumination(viewer, forward, unproject);
+			voxelized = m_Voxels.Select(giView);
 			const auto levels = m_Voxels.GetLevels(voxelized);
 			std::copy(levels.begin(), levels.end(), std::begin(frameData.VoxelLevels));
 			const auto [cascades, updates] = GetProbeBudget(view);
-			probed = m_Probes.PlanFrame(viewer, forward, cascades, updates);
+			probed = m_Probes.PlanFrame(giView, cascades, updates);
 			if (cascades != 0)
 			{
 				std::copy(probed.Placements.begin(), probed.Placements.end(), std::begin(frameData.ProbeCascades));
@@ -1281,6 +1282,39 @@ namespace Raven
 		if (!queue.DebugLines.empty() && view != RenderView::Overdraw)
 			m_Pipelines.DebugLines->Record(commands, frameSet, recording.Slot->Ring.Get(), recording.Offsets->DebugLines,
 				static_cast<std::uint32_t>(queue.DebugLines.size()));
+	}
+
+	GlobalIlluminationView VulkanFrameRenderer::PlaceGlobalIllumination(const Vec3& camera, const Vec3& forward,
+		const std::function<Vec3(float)>& unproject)
+	{
+		// The depths a recent frame drew, as metres along the view's centre ray. They change in steps as objects pass the
+		// centre, so each frame moves a tenth of the way toward them: the boxes they place then move a step at a time.
+		constexpr float Follow = 0.1f;
+		const auto along = [&](float depth)
+		{
+			const Vec3 point = unproject(depth);
+			return (point.X - camera.X) * forward.X + (point.Y - camera.Y) * forward.Y + (point.Z - camera.Z) * forward.Z;
+		};
+		if (m_DrawnDepth)
+		{
+			const float nearest = along(m_DrawnDepth->Nearest);
+			m_GiNearest = m_GiNearest <= 0.0f ? nearest : m_GiNearest + (nearest - m_GiNearest) * Follow;
+			if (m_DrawnDepth->Centre > 0.0f)
+			{
+				const float centre = along(m_DrawnDepth->Centre);
+				m_GiCentre = m_GiCentreWeight <= 0.0f ? centre : m_GiCentre + (centre - m_GiCentre) * Follow;
+				m_GiCentreWeight = std::min(m_GiCentreWeight + Follow, 1.0f);
+			}
+			else
+				m_GiCentreWeight = std::max(m_GiCentreWeight - Follow, 0.0f);
+		}
+		GlobalIlluminationView view;
+		view.Camera = camera;
+		view.Forward = forward;
+		view.CentreDistance = m_GiCentre;
+		view.CentreWeight = m_GiCentreWeight;
+		view.NearestDepth = m_GiNearest;
+		return view;
 	}
 
 	void VulkanFrameRenderer::RecordVoxelize(const VulkanRenderGraph::PassContext& context) const

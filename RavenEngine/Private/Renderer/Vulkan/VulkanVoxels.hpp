@@ -1,7 +1,9 @@
 #pragma once
 
 #include "Raven/Math/Transform.hpp"
+#include "Renderer/GlobalIlluminationView.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
+#include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanColorPipeline.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
@@ -24,13 +26,14 @@ namespace Raven
 	// RAVEN_VOXEL_RESOLUTION³ voxels around the camera, 0.25 m to 2 m, each voxel holding the surface's colour with
 	// coverage, and the light it emits. GI's rays (G2 on) walk it; the voxel view (F7) shows it.
 	//
-	// Each level is centred a quarter of its width ahead of the camera, so a camera high above the ground (an RTS view)
-	// spends less of the copy on the sky behind and above it, and an RPG camera keeps a quarter behind it for the light
-	// that reaches the view from there. A level is filled again only when something in it changed (the GPU scene's
-	// Changes) or its centre moved a step (RAVEN_VOXEL_STEP voxels), and at most one level a frame, the one waiting longest: a still
-	// scene costs nothing per frame, and a busy one one level's draw. A level is filled by drawing the meshes its box
-	// culls three times, along x, y and z, into a pass without attachments whose fragment program writes the voxels
-	// (VulkanColorPipeline::Mode::Voxelize); the M1 has no geometry shader to pick one axis per triangle.
+	// Each level is placed by GlobalIlluminationView: around the camera's view, on the ground an RTS camera looks at
+	// (G5b). It moves when its focus is a step (RAVEN_VOXEL_STEP voxels) from its centre. Each level wraps in place
+	// (Raven/Voxels.hlsli), so a move fills only the slab of cells it newly covers, one axis a frame, and a change (the
+	// GPU scene's Changes) only the box of cells it reached. At most one fill a frame, the one waiting longest: a still
+	// scene costs nothing per frame, a pan a slab, and a busy one at most one level's draw. A fill clears its cells, then
+	// draws the meshes its box culls three times, along x, y and z, into a pass without attachments whose fragment
+	// program writes the voxels inside the box (VulkanColorPipeline::Mode::Voxelize); the M1 has no geometry shader to
+	// pick one axis per triangle.
 	//
 	// The context owns it, so the copy survives the frame renderer's rebuilds. It needs fragmentStoresAndAtomics;
 	// without it IsAvailable is false and nothing is created.
@@ -52,7 +55,8 @@ namespace Raven
 			// 0 looks along x, 1 along y, 2 along z; RecordDraw pushes it again as the view index.
 			std::uint32_t Axis = 0;
 			std::uint32_t Level = 0;
-			std::uint32_t Padding[2]{};
+			// The cells the fill writes, from the first corner to before the second, packed 8 bits an axis.
+			std::uint32_t Region[2]{};
 			// The level's lowest corner, and its voxel size in W.
 			Vec4 Origin;
 		};
@@ -74,11 +78,24 @@ namespace Raven
 			std::span<const std::uint32_t> ViewFragment;
 		};
 
-		// The level a frame fills, and where its lowest corner goes.
+		// A frame's fill: the level, where its lowest corner goes, and the cells it writes there, from Low to before
+		// High.
 		struct Selection
 		{
+			enum class Kind : std::uint8_t
+			{
+				// Every cell: the first fill, a jump, or every object changed.
+				Whole,
+				// The slab a move along one axis newly covers.
+				Move,
+				// The box the frame's changes reached.
+				Change,
+			};
 			std::uint32_t Level = 0;
 			Vec3 Origin;
+			std::array<std::uint32_t, 3> Low{};
+			std::array<std::uint32_t, 3> High{};
+			Kind Fill = Kind::Whole;
 		};
 
 		VulkanVoxels(const VulkanDevice& device, VulkanFrameTimeline& timeline, bool fragmentStores,
@@ -102,11 +119,11 @@ namespace Raven
 
 		// Marks the levels this frame's changes reach; called after every GPU scene plan, drawn or not.
 		void MarkChanges(const VulkanGpuScene::Changes& changes);
-		// The level to fill this frame for a camera at camera looking along forward (unit length), if any needs it.
-		std::optional<Selection> Select(const Vec3& camera, const Vec3& forward) const;
+		// The fill this frame for view, if any level needs one.
+		std::optional<Selection> Select(const GlobalIlluminationView& view);
 		// The frame that fills selection was submitted: the level holds what it drew.
 		void Submitted(const Selection& selection) noexcept;
-		// The selected level's box as culling planes (x, y, z, w), inside where dot + w >= 0.
+		// The selected cells' box as culling planes (x, y, z, w), inside where dot + w >= 0.
 		std::array<Vec4, 6> GetCullPlanes(const Selection& selection) const noexcept;
 		// Each level's corner and voxel size as the frame sees it, with this frame's selection in place: the frame
 		// uniform's VoxelLevels.
@@ -114,7 +131,7 @@ namespace Raven
 
 		// The voxelize pipelines, for RecordDraw's ranges: cut-out materials discard by their alpha.
 		const VulkanColorPipeline* GetVoxelizePipeline(bool cutout) const noexcept;
-		// Clears the level, then calls drawAxis for x, y and z inside a pass without attachments, with the voxel set
+		// Clears the selected cells, then calls drawAxis for x, y and z inside a pass without attachments, with the voxel set
 		// bound and the axis's constants pushed, then makes the writes visible to later fragment and compute reads.
 		using DrawAxis = std::function<void(std::uint32_t axis)>;
 		void RecordVoxelize(VkCommandBuffer commands, const Selection& selection, const DrawAxis& drawAxis) const;
@@ -136,11 +153,17 @@ namespace Raven
 		{
 			Image Albedo;
 			Image Emission;
-			// Where the level's lowest corner was when it was last filled.
+			// Where the level's lowest corner is: the place its cells hold.
 			Vec3 Origin;
 			bool Filled = false;
-			// The change count when the level first went stale since it was last filled; 0 while it is current.
-			std::uint64_t StaleSince = 1;
+			// The change count when the level's place first went stale, and when a change first reached it since its last
+			// fill of changes; 0 while current.
+			std::uint64_t MoveSince = 0;
+			std::uint64_t ChangedSince = 0;
+			// The changes' box in world space, or every cell.
+			bool ChangedAll = false;
+			Vec3 ChangedMin;
+			Vec3 ChangedMax;
 		};
 		struct Pipelines
 		{
@@ -150,9 +173,12 @@ namespace Raven
 		struct ViewPipeline;
 
 		static float VoxelSize(std::uint32_t level) noexcept;
-		// Where level's corner should be for a camera at camera looking along forward: where it is while the point a
-		// quarter of the level ahead stays within a step of its centre, otherwise around that point on the step grid.
-		Vec3 PlaceLevel(std::uint32_t level, const Vec3& camera, const Vec3& forward) const noexcept;
+		// Where level's corner should be for view: where it is while the view's anchor for it stays within a step of its
+		// centre, otherwise around that point on the step grid.
+		Vec3 PlaceLevel(std::uint32_t level, const GlobalIlluminationView& view) const noexcept;
+		// The fills that move level toward target, or fill its changes.
+		Selection MoveFill(std::uint32_t level, const Vec3& target) const noexcept;
+		std::optional<Selection> ChangeFill(std::uint32_t level) const noexcept;
 		void CreateImage(Image& image, VkFormat format, const char* name);
 		void BuildViewPipeline();
 		// Moves every image to the general layout, cleared, the first time a frame uses them.
@@ -170,6 +196,8 @@ namespace Raven
 		VkDescriptorPool m_Pool = VK_NULL_HANDLE;
 		VkDescriptorSet m_Set = VK_NULL_HANDLE;
 		std::array<Level, Levels> m_Levels;
+		// Zeros the fills clear their cells from: one level's worth.
+		std::unique_ptr<VulkanBuffer> m_Zeros;
 		std::shared_ptr<const Pipelines> m_Pipelines;
 		std::shared_ptr<const ViewPipeline> m_View;
 		// The view's programs, kept to rebuild it for a new depth format.

@@ -5,6 +5,10 @@
 // channel with their count (at most 255) in the top byte, which is the voxel's coverage; the emitted light is the
 // brightest surface's, as RGB9E5. The levels are separate images in separate bindings, so no shader indexes an array
 // of images.
+//
+// Each level wraps in place (G5b): a voxel's texel is its cell counted from the world's origin, modulo the resolution,
+// so a level that moves keeps every voxel it still covers where it is and fills only the cells it newly covers. The
+// functions below take such world cells.
 #ifndef RAVEN_VOXELS_HLSLI
 #define RAVEN_VOXELS_HLSLI
 
@@ -58,8 +62,21 @@ float3 RavenUnpackRgb9e5(uint packed)
 	return float3(packed & 0x1ff, (packed >> 9) & 0x1ff, (packed >> 18) & 0x1ff) * scale;
 }
 
-uint RavenLoadVoxelWord(uint level, int3 cell)
+// The texel of a world cell: its cell modulo the resolution, a power of two, for negative cells too.
+int3 RavenVoxelTexel(int3 cell)
 {
+	return cell & (RAVEN_VOXEL_RESOLUTION - 1);
+}
+
+// The world cell of a level's lowest corner, which is a whole number of voxels from the origin.
+int3 RavenVoxelBase(float4 level)
+{
+	return int3(round(level.xyz / level.w));
+}
+
+uint RavenLoadVoxelWord(uint level, int3 worldCell)
+{
+	const int3 cell = RavenVoxelTexel(worldCell);
 	switch (level)
 	{
 	case 0: return RavenVoxelAlbedo0[cell];
@@ -76,8 +93,9 @@ float4 RavenLoadVoxel(uint level, int3 cell)
 }
 
 // A voxel's emitted light.
-float3 RavenLoadVoxelEmission(uint level, int3 cell)
+float3 RavenLoadVoxelEmission(uint level, int3 worldCell)
 {
+	const int3 cell = RavenVoxelTexel(worldCell);
 	switch (level)
 	{
 	case 0: return RavenUnpackRgb9e5(RavenVoxelEmission0[cell]);
@@ -102,8 +120,9 @@ void RavenSwapVoxel(uint level, int3 cell, uint expected, uint value, out uint o
 // Adds a surface to a voxel: its colour into the running mean, its emitted light if brighter. Each try swaps in the
 // mean with what the voxel held; a try loses only to another surface's write, and a bounded number keep a crowded
 // voxel from stalling the draw.
-void RavenStoreVoxel(uint level, int3 cell, float3 color, float3 emission)
+void RavenStoreVoxel(uint level, int3 worldCell, float3 color, float3 emission)
 {
+	const int3 cell = RavenVoxelTexel(worldCell);
 	uint expected = 0;
 	uint value = RavenPackVoxel(color, 1);
 	for (uint attempt = 0; attempt < 16; ++attempt)
@@ -138,6 +157,7 @@ struct RavenVoxelHit
 	// Metres along the ray; the trace's limit where it hit nothing.
 	float Distance;
 	uint Level;
+	// The world cell (RavenLoadVoxel).
 	int3 Cell;
 	// The face the ray entered through, or against the ray where it started inside a covered voxel or a voxel just past
 	// a finer level, which no face is known for.
@@ -149,7 +169,12 @@ struct RavenVoxelHit
 // (the frame's VoxelLevels), W 0 for a level not filled. A coarser voxel whose centre lies inside the next finer level
 // counts as empty, since that level walks what it holds: otherwise the coarse voxels
 // around a finer level's edge would stop rays its empty voxels let through.
-RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS])
+//
+// With spread above 0 the ray is a cone of that many metres across per metre along it (G5b): from where a level's
+// voxels are smaller than the cone, the ray walks the next coarser level instead, which also walks what the finer one
+// holds there. A glossy reflection needs no finer detail, and a long ray takes a few coarse steps instead of many fine.
+RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS],
+	float spread)
 {
 	RavenVoxelHit result;
 	result.Hit = false;
@@ -164,14 +189,18 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 	const int3 step = int3(direction.x < 0.0 ? -1 : 1, direction.y < 0.0 ? -1 : 1, direction.z < 0.0 ? -1 : 1);
 	const float extent = float(RAVEN_VOXEL_RESOLUTION);
 	float t = 0.0;
-	for (uint segment = 0; segment < 2 * RAVEN_VOXEL_LEVELS + 1 && t < limit; ++segment)
+	for (uint segment = 0; segment < 3 * RAVEN_VOXEL_LEVELS + 1 && t < limit; ++segment)
 	{
-		// The finest level holding the point at t; and where the ray next enters a finer one, which ends the walk.
+		// The finest level holding the point at t whose voxels the cone fits; and where the ray next enters a finer one,
+		// which ends the walk.
 		int chosen = -1;
 		float2 span = float2(0.0, 0.0);
 		uint entryAxis = 3u;
 		float end = limit;
-		for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
+		uint first = 0;
+		while (first + 1 < RAVEN_VOXEL_LEVELS && spread > 0.0 && levels[first].w <= t * spread)
+			++first;
+		for (uint level = first; level < RAVEN_VOXEL_LEVELS; ++level)
 		{
 			const float size = levels[level].w;
 			if (size <= 0.0)
@@ -200,9 +229,13 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 		end = min(end, span.y);
 		const uint level = uint(chosen);
 		const float size = levels[level].w;
+		// Where the cone outgrows the level's voxels, the next level takes over.
+		if (spread > 0.0 && level + 1 < RAVEN_VOXEL_LEVELS)
+			end = min(end, max(size / spread, t));
 		const float3 corner = levels[level].xyz;
-		// The next finer level, whose voxels this level's do not repeat.
-		const bool skipFiner = level > 0 && levels[level - 1].w > 0.0;
+		const int3 base = RavenVoxelBase(levels[level]);
+		// The next finer level, whose voxels this level's do not repeat, where the ray walks it.
+		const bool skipFiner = level > first && levels[level - 1].w > 0.0;
 		const float3 finerLow = skipFiner ? levels[level - 1].xyz : float3(0.0, 0.0, 0.0);
 		const float3 finerHigh = skipFiner ? finerLow + levels[level - 1].w * extent : float3(0.0, 0.0, 0.0);
 		const float3 start = (origin + direction * t - corner) / size;
@@ -214,12 +247,12 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 		{
 			const float3 centre = corner + (float3(cell) + 0.5) * size;
 			const bool repeated = skipFiner && all(centre > finerLow) && all(centre < finerHigh);
-			if (!repeated && RavenLoadVoxelWord(level, cell) != 0)
+			if (!repeated && RavenLoadVoxelWord(level, base + cell) != 0)
 			{
 				result.Hit = true;
 				result.Distance = t;
 				result.Level = level;
-				result.Cell = cell;
+				result.Cell = base + cell;
 				if (axis < 3u)
 				{
 					result.Normal = float3(0.0, 0.0, 0.0);
@@ -242,6 +275,12 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 	return result;
 }
 
+// A ray of no width (RavenTraceVoxelCone).
+RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS])
+{
+	return RavenTraceVoxelCone(origin, direction, limit, levels, 0.0);
+}
+
 // The voxel size of the finest filled level holding a point, 0 outside every level.
 float RavenVoxelSizeAt(float3 position, float4 levels[RAVEN_VOXEL_LEVELS])
 {
@@ -258,7 +297,8 @@ float RavenVoxelSizeAt(float3 position, float4 levels[RAVEN_VOXEL_LEVELS])
 }
 
 // What Voxelize.vert.hlsl writes and Voxelize.frag.hlsl reads: the lit stage's colour, UV, texture and material
-// locations, then the position in the level's voxels and the level.
+// locations, then the position in the level's voxels, the level, and the box of the level's cells this fill writes
+// (low and high corners, 8 bits an axis) with the level's lowest corner's world cell.
 struct RavenVoxelizeVarying
 {
 	[[vk::location(0)]] float3 Color : COLOR0;
@@ -267,6 +307,14 @@ struct RavenVoxelizeVarying
 	[[vk::location(7)]] nointerpolation uint Material : TEXCOORD4;
 	[[vk::location(10)]] float3 Voxel : TEXCOORD7;
 	[[vk::location(11)]] nointerpolation uint Level : TEXCOORD8;
+	[[vk::location(12)]] nointerpolation uint2 Region : TEXCOORD9;
+	[[vk::location(13)]] nointerpolation int3 Base : TEXCOORD10;
 };
+
+// A cell box packed 8 bits an axis (VulkanVoxels::VoxelizeConstants::Region).
+int3 RavenUnpackVoxelCells(uint packed)
+{
+	return int3(packed & 0xff, (packed >> 8) & 0xff, (packed >> 16) & 0xff);
+}
 
 #endif

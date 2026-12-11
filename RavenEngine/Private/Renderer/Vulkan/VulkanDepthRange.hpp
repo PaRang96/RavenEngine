@@ -25,11 +25,13 @@ namespace Raven
 		};
 
 		// Raw reverse-Z depths: Nearest is the largest drawn value, Farthest the smallest above zero, the
-		// cleared far plane.
+		// cleared far plane; Centre the nearest in the 32 x 32 texels at the image's centre, zero where they show only
+		// sky (GI's placement, docs/GlobalIlluminationDesign.md, G5b).
 		struct Range
 		{
 			float Nearest = 0.0f;
 			float Farthest = 0.0f;
+			float Centre = 0.0f;
 		};
 
 		VulkanDepthRange(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words);

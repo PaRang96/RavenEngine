@@ -137,7 +137,7 @@ These follow from the recommendations above and are the engineer's to decide; th
 | G3 | Shading with GI; sky reflections dimmed indoors | Hall's interior darker where the sky cannot reach, with colour from its walls |
 | G4 | Local lights and glowing surfaces in the rays; time of day | A torch's bounce; a moving sun's bounce following it |
 | G5 | Glossy reflections traced through the voxel copy, with the probes and the sky as fallbacks (GI-C (b)) | Hall's polished floor reflecting its lit pillars instead of the night sky |
-| G5b | Scrolling cascades for wide maps; moving objects | An RTS-height camera panning across the 50k field with no crawling light |
+| G5b | Scrolling cascades for wide maps; moving objects (built 2026-12-11) | An RTS-height camera panning across the 50k field with no crawling light |
 | G6 | Quality tiers, reload behaviour, the remaining debug views | Each tier switched at run time; an edit showing within a second |
 | G7 | Measurements: the Mac against its guard, then Windows against GI-D | Section 9's table repeated |
 | G8 | The exit check | Section 8 |
@@ -306,3 +306,30 @@ GI-F's 1.0 ms on the laptop is about 4 ms on this Mac (section 9's factor), so O
 Seen: Hall's floor reflects its lit pillars and lamps instead of the night sky; the image is 5% brighter, its pixels moving by 4.7 of 255 on average. Overlook's ground and roofs are rough, so it moves by 0.4.
 
 What G5 leaves for later: medium runs at ambient occlusion's half resolution, not GI-F's quarter (the scene pass's upsampling is shared with ambient occlusion's size); normal maps; moving objects reflect their voxels' lag (G5b); the scene pass's read where a surface turns out rough; the Windows build and its timings.
+
+### G5b — Wide maps and moving objects (2026-12-11, built on macOS)
+
+- **Placement for high cameras.** Until G5b each voxel level and probe grid was centred a quarter of its width ahead of the camera. Overlook's camera stands 58 m up, so its three finer voxel levels and its two finer probe grids held only air, and its ground was lit through 2 m voxels and probes 16 m apart. `GlobalIlluminationView` now places both: a box half H metres wide still sits H/2 ahead of the camera, but moves toward the surface at the view's centre once the nearest surface drawn is more than H away along the view, fully at 2H. An RPG camera, whose nearest surface is a few metres off, keeps the old placement; an RTS camera's finer boxes sit on the ground it looks at, and its coarsest stay around the camera, from where they reach the ground. The depth range pass (T8) now also reads back the depth at the image's centre (its centre 32 × 32 texels); both depths are followed a tenth of the way each frame, so a unit crossing the centre does not throw the grids about.
+- **Scrolling.** Each voxel level wraps in place: a voxel's texel is its world cell modulo 64 (`RavenVoxelTexel`), so a move keeps every voxel the level still covers. A move fills only the slab it newly covers, one axis a frame (a diagonal move takes two frames, each leaving a complete level); a jump of a whole level fills it all. Probe grids already scrolled this way (G2).
+- **Moving objects.** A change now fills only the box of cells it reached (the union of the changed objects' old and new boxes, one cell wider), not the whole level. A fill clears its cells by copying from a buffer of zeros (up to eight wrapped boxes), culls the meshes by its box, and the voxelize program writes only inside it, so the voxels around keep their surfaces counted once. More than 4,096 changed objects still fill whole levels, one a frame.
+- **Reflections as a cone.** Reflection rays are cones 0.08 rad wide (their jitter): where a level's voxels are smaller than the cone, the ray walks the next coarser level (`RavenTraceVoxelCone`). The cone grows no faster than half the ray's rise from its surface: a first version let a grazing ray off Hall's floor widen into voxels that still held the floor, which it then hit, and the floor reflected itself.
+- **Fast pan.** The Samples free-flight camera moves eight times as fast with Shift (32 m/s), an RTS camera's pan.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, G5 and G5b alternating, two trials each, the same session):
+
+| Scene | G5 | G5b | Change |
+| --- | --- | --- | --- |
+| Overlook | 43.1–43.2 FPS | 40.7–40.8 FPS | +1.4 ms |
+| Hall | 35.5–35.6 FPS | 35.8–35.9 FPS | −0.2 ms |
+| 50k field, every object animated (full screen, 4K, vsync) | 19.1 FPS | 19.8 FPS | none measurable |
+
+Overlook's cost is its reflections: with reflections off, G5b runs it at 52.6 FPS against G5's 53.2, so the probes cost as before. Its reflection rays now walk 0.25 m voxels near the ground where they walked 2 m ones; the cone took 0.3 ms of the 1.7 ms back. Hall's placement is unchanged.
+
+**Seen.**
+- **Overlook:** the units at the screen's centre are now lit through fine probes, so shadow falls between them and a little more light bounces; the image moves by 0.8 of 255 on average. Its voxel view shows 0.25 m voxels on the ground at the centre.
+- **Panning:** after a 2.5 s pan at 32 m/s, frames differ from the settled image by 0.2 to 0.5 of 255 and settle within about 3 s, as before G5b (0.4 to 0.6); with GI off, 0.0 to 0.1. The difference is soft patches the size of a probe cell, newly entered probes converging, 1 to 3 of 255 where it shows.
+- **The 50k field:** its far ground is lit evenly where G5 showed irregular dark blotches. Both builds still darken the far field against GI off, most likely because 2 m voxels see the dense rows of small objects as nearly solid.
+- **Hall:** unchanged (1.6 of 255 against G5, TAA noise at the pillars' edges).
+- **Validation:** no errors through the pans (validation on) or the live check.
+
+What G5b leaves for later: probes near a change are not updated first (T3, with G6's reloads); the far field's darkening under dense small objects (thin geometry against coarse voxels, section 10); a moving camera seen as a video rather than as still frames; the Windows build and its timings.

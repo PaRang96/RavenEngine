@@ -158,7 +158,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float2 turn = DiscPoint(id.xy, Constants.Frame) * Spread;
 	const float3 direction = normalize(mirror + side * turn.x + cross(mirror, side) * turn.y);
 	const float3 origin = surface.Position + surface.Normal * voxel;
-	const RavenVoxelHit hit = RavenTraceVoxels(origin, direction, Reach, RavenFrameData.VoxelLevels);
+	// The cone grows no faster than the ray rises from its surface, or a coarser voxel around a grazing ray would hold
+	// the surface it left (G5b).
+	const float rise = dot(direction, surface.Normal);
+	const RavenVoxelHit hit = RavenTraceVoxelCone(origin, direction, Reach, RavenFrameData.VoxelLevels,
+		min(Spread, 0.5 * rise));
 	if (!hit.Hit)
 	{
 		// Out of the copy, the sky; still inside it, the probes' light ahead.

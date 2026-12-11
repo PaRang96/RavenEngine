@@ -466,6 +466,10 @@ namespace Raven
 				return { RAVEN_PROBE_CASCADES, RAVEN_PROBE_MAX_UPDATES };
 			return { m_Quality.ProbeCascades, m_Quality.ProbeUpdates };
 		}
+		// GI's placement for the frame (G5b): the camera, its centre ray's direction, and the depths a recent frame drew,
+		// turned into points on the centre ray by unproject.
+		GlobalIlluminationView PlaceGlobalIllumination(const Vec3& camera, const Vec3& forward,
+			const std::function<Vec3(float)>& unproject);
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
@@ -532,6 +536,11 @@ namespace Raven
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;
 		std::optional<VulkanDepthRange::Range> m_DrawnDepth;
+		// GI's placement (G5b): the nearest depth drawn and the centre's, followed over frames, in metres along the
+		// view's centre ray, and how much the centre counts (PlaceGlobalIllumination).
+		float m_GiNearest = 0.0f;
+		float m_GiCentre = 0.0f;
+		float m_GiCentreWeight = 0.0f;
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
