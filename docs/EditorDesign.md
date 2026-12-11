@@ -635,3 +635,34 @@ Built on the Mac first, as F5 to F7 were; Windows builds it through the pull req
 | Validation | No validation or synchronization messages in any run |
 
 **Open:** the Windows run, M10's notices for the two questions, saving while playing (the editor's keys are off while playing; the edited world does not change then), and measurement 5 (saving the 100k-entity scene) at F9.
+
+### F9 — the exit check, the Mac part (2026-12-11)
+
+The exit checklist and the measurements of section 8, as far as the Mac can take them. The budgets are measured on Windows (planning decision 19), so the numbers below are the Mac's reference, not the record; the Windows run takes measurements 1 to 6 on the minimum-spec laptop and closes the milestone.
+
+- **Added:** `EditHistoryTests` gains the hundred mixed steps (exit item 2); the undo and redo messages give their time (budget 4).
+- **Fixed:** the Windows builds had failed since F6 on a warning treated as an error (`VulkanRenderGraph.cpp`, a local `output` hiding another); renamed `writesOutput`. To find the like before Windows does, every engine and test file changed in F6 to F8 was also compiled with clang's `-Wshadow` and `-Wshorten-64-to-32`: nothing else.
+
+**Exit checklist:**
+
+| # | Item | Result |
+| --- | --- | --- |
+| 1 | Play and Stop leave the edit world byte-identical; a selection survives both | `--edit-check` in Release: byte-identical after 300 played frames in Samples' Perspective (the game changed 3 sections of its copy) and Arena (11), and after 120 in the 100k scene (3). The selected cube stays selected, outline and handle, after Play and Stop |
+| 2 | One hundred mixed steps undo and redo to byte-identical captures | `EditHistoryTests`: one hundred steps of all six kinds from a fixed seed (values set, components added and removed, entities created, reparented, renamed and destroyed), each capture matched on the way back and forward again |
+| 3 | A throwing game system, a failed game reload and a failed asset reload lose no unsaved work | With the cube moved and unsaved: the game rebuilt with a system that throws during play ("Game system 'Rotators' failed … Suspended"), a game build that does not compile ("Game build failed; keeping active code"), the module rebuilt again, and a texture replaced by a file that is not a PNG ("Cannot reload image"); Save then wrote the same bytes as the earlier save of the moved cube |
+| 4 | A killed process offers its recovery copy, within the limits | F8: offered and recovered after `kill -9`; the count and age limits in `EditorSavingTests` |
+| 5 | Korean through the IME, Arabic and Latin text | F3 on Windows with the Microsoft Korean IME. The Mac's IME was checked only with a simulated one (macOS backends, 2026-12-10) |
+| 6 | A player build cannot open the editor | The macOS Arena player (`BuildPlayer.py --profile arena`) started with `--edit --edit-check --ui-probe` ran the game; Control+F8, F8 and Command+S opened nothing |
+| 7 | Every measurement recorded and inside its target | Windows (below) |
+| 8 | Every test passes; CI passes on Windows, macOS and Linux | 14/14 in Debug and Release on the Mac. CI: Windows fixed as above, to be confirmed by its run; Linux still stops at the missing `Platform::FillRandomBytes` |
+
+**Measurements, Mac reference (M1 Pro, Release, display at scale 2):**
+
+| # | Measurement | Target (Windows) | Mac |
+| --- | --- | --- | --- |
+| 3 | Play to first played frame, 100k scene (200,257 entities) | ≤ 1.0 s | Copy 336 ms, first played frame 354 ms after Play; Stop 208 ms with the check's captures (Windows F1: 581 ms) |
+| 4 | Undo or redo of a single-entity step | Within one frame | 0.01 ms, in the 100k scene |
+| 5 | Save of the 100k scene: time the frame is held | ≤ the capture time alone | Held 68.7 ms, which is the capture; the job encoded and wrote 27,697,507 bytes in 108 ms. A save of the unchanged scene is its file, byte for byte |
+| 1, 2, 6 | Editor UI time, edit-mode frame rate, 50k steady state | Section 8 | Windows only |
+
+**Open, for the Windows run:** measurements 1 to 6 on the minimum-spec laptop; the hand checks of F5 to F8; CI on Windows with the fix; then the joint review (S1 to S7 against the delegated choices) and the milestone's close. Linux's `FillRandomBytes` is the one known CI failure left.

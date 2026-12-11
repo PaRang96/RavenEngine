@@ -7,6 +7,7 @@
 #include "Raven/Core/Log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <iterator>
 
@@ -202,10 +203,13 @@ namespace Raven
 		if (command.Action == Undo || command.Action == Redo)
 		{
 			auto& history = m_Editor.GetHistory();
+			// Its time is budget 4 (docs/EditorDesign.md, section 8): within one frame.
+			const auto start = std::chrono::steady_clock::now();
 			if (!(command.Action == Undo ? history.Undo() : history.Redo()))
 				return false;
-			Log(LogLevel::Info, std::format("{}: {} to undo, {} to redo", command.Label, history.GetUndoCount(),
-				history.GetRedoCount()));
+			const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
+			Log(LogLevel::Info, std::format("{}: {} to undo, {} to redo ({:.2f} ms)", command.Label, history.GetUndoCount(),
+				history.GetRedoCount(), time.count()));
 			return true;
 		}
 		if (command.Action == Save)
