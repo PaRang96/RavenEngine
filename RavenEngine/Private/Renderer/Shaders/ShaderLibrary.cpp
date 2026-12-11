@@ -82,6 +82,9 @@ namespace Raven
 			{ ShaderProgram::VoxelizeVertex, "Voxelize.vert.hlsl", "vs_6_0", "VSMain", Group::Voxels },
 			{ ShaderProgram::VoxelizeFragment, "Voxelize.frag.hlsl", "ps_6_0", "PSMain", Group::Voxels },
 			{ ShaderProgram::VoxelViewFragment, "VoxelView.frag.hlsl", "ps_6_0", "PSMain", Group::Voxels },
+			{ ShaderProgram::ProbeTrace, "ProbeTrace.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ProbeBlend, "ProbeBlend.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ProbeViewFragment, "ProbeView.frag.hlsl", "ps_6_0", "PSMain", Group::Probes },
 		} };
 
 		consteval bool ProgramsInOrder()

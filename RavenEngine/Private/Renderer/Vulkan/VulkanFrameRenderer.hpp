@@ -23,6 +23,7 @@
 #include "Renderer/Vulkan/VulkanBloom.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
+#include "Renderer/Vulkan/VulkanProbes.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
 #include "Renderer/Vulkan/VulkanVoxels.hpp"
 
@@ -301,7 +302,7 @@ namespace Raven
 			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
-			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, const Shaders& shaders,
+			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -372,6 +373,8 @@ namespace Raven
 			// The voxel copy's level this frame fills, if any, and its box's culling planes (G1).
 			std::optional<VulkanVoxels::Selection> Voxelized;
 			VkDeviceSize VoxelPlanes = 0;
+			// The probe grids this frame keeps and updates (G2).
+			VulkanProbes::Plan Probed;
 		};
 
 		// What the passes record for the frame being recorded; valid only during Record.
@@ -412,7 +415,8 @@ namespace Raven
 		// readaptation.
 		static bool MeasuresExposure(RenderView view) noexcept
 		{
-			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe;
+			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
+				view == RenderView::Probes;
 		}
 		// What the frame uniform's debug word asks the shaded program for: the views that draw with the shaded
 		// pipelines and change only what RavenShade returns (T14).
@@ -432,7 +436,7 @@ namespace Raven
 		static bool UsesDepthPrepass(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::Wireframe || view == RenderView::Overdraw ||
-				GetDebugView(view) != VulkanFrameDebugView::None;
+				view == RenderView::Probes || GetDebugView(view) != VulkanFrameDebugView::None;
 		}
 		// Whether the output pass shows the scene image's values as they are rather than through the camera's look:
 		// the views of material and occlusion values (T14).
@@ -441,13 +445,24 @@ namespace Raven
 			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic ||
 				view == RenderView::Voxels;
 		}
-		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or the voxel view shows it.
+		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or the voxel or probe view shows it.
 		bool KeepsVoxels(RenderView view) const noexcept
 		{
-			return m_Voxels.IsAvailable() && (m_Quality.Voxels || view == RenderView::Voxels);
+			return m_Voxels.IsAvailable() && (m_Quality.Voxels || view == RenderView::Voxels || view == RenderView::Probes);
+		}
+		// The probe grids the frame keeps and how many probes it updates: the tier's (T7), or high's while the probe view
+		// shows them; none without the voxel copy.
+		std::array<std::uint32_t, 2> GetProbeBudget(RenderView view) const noexcept
+		{
+			if (!m_Probes.IsAvailable() || !KeepsVoxels(view))
+				return { 0, 0 };
+			if (view == RenderView::Probes && m_Quality.ProbeCascades == 0)
+				return { RAVEN_PROBE_CASCADES, RAVEN_PROBE_MAX_UPDATES };
+			return { m_Quality.ProbeCascades, m_Quality.ProbeUpdates };
 		}
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
+		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
 		// The key's material-shader entry of table, or fallback where that material has none.
@@ -492,6 +507,7 @@ namespace Raven
 		VulkanBloom& m_Bloom;
 		VulkanOutlines& m_Outlines;
 		VulkanVoxels& m_Voxels;
+		VulkanProbes& m_Probes;
 		// The local lights and decals each slot's frame lists (V6, V8); none skips the cluster pass.
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;

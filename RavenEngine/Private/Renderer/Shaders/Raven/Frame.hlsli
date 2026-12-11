@@ -72,6 +72,14 @@ struct RavenFrameRecord
 	float4 Mask;
 	// The mask's rectangle: X, Y its lowest corner in world metres; Z, W one over its size.
 	float4 MaskArea;
+	// The voxel copy (docs/GlobalIlluminationDesign.md, T4, G1): each level's lowest corner in world metres and its voxel
+	// size in W, 0 for a level not filled yet or a frame without the copy.
+	float4 VoxelLevels[RAVEN_VOXEL_LEVELS];
+	// The probe grids (T1, G2): each cascade's lowest probe's world position and the spacing in W, 0 for a cascade the
+	// frame does not keep.
+	float4 ProbeCascades[RAVEN_PROBE_CASCADES];
+	// X, Y: the light and distance atlases' bindless elements (asuint), 0 without probes.
+	float4 Probes;
 };
 
 // World to one shadow tile's clip space (V6b), as four columns.

@@ -226,6 +226,8 @@ namespace Raven
 		VulkanOutlines m_Outlines;
 		// The voxel copy of the scene (docs/GlobalIlluminationDesign.md, G1), kept across renderer rebuilds.
 		VulkanVoxels m_Voxels;
+		// The probe grids GI lights from (G2), traced through the voxel copy.
+		VulkanProbes m_Probes;
 		VulkanEnvironment::Programs GetEnvironmentPrograms(const std::vector<ShaderLibrary::Candidate>* candidates = nullptr);
 		// Bumped when managed mesh contents are swapped or released; the GPU scene's resident mesh
 		// table re-resolves on a change (B0 contract 3).
@@ -321,7 +323,10 @@ namespace Raven
 		  m_Voxels(m_Device, m_Timeline, m_PhysicalDevice.FragmentStoresAndAtomics, m_TextureDescriptors.GetBindlessLayout(),
 			  m_FrameLayout.Get(), m_GpuScene.GetLayout(), { m_Shaders.Get(ShaderProgram::VoxelizeVertex),
 			  m_Shaders.Get(ShaderProgram::VoxelizeFragment), m_Shaders.Get(ShaderProgram::ToneMapVertex),
-			  m_Shaders.Get(ShaderProgram::VoxelViewFragment) })
+			  m_Shaders.Get(ShaderProgram::VoxelViewFragment) }),
+		  m_Probes(m_Device, m_Timeline, m_TextureDescriptors, m_Voxels.IsAvailable(), m_FrameLayout.Get(), m_Voxels.GetLayout(),
+			  { m_Shaders.Get(ShaderProgram::ProbeTrace), m_Shaders.Get(ShaderProgram::ProbeBlend),
+			  m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ProbeViewFragment) })
 	{
 		Log(LogLevel::Info, std::string("Selected GPU: ") + m_PhysicalDevice.Properties.deviceName +
 			(m_PhysicalDevice.Driver.empty() ? "" : " (" + m_PhysicalDevice.Driver + ")"));
@@ -343,7 +348,7 @@ namespace Raven
 		if (!m_PhysicalDevice.FillModeNonSolid)
 			Log(LogLevel::Info, "Wireframe view unavailable: the device lacks fillModeNonSolid");
 		if (!m_Voxels.IsAvailable())
-			Log(LogLevel::Info, "Voxel copy and voxel view unavailable: the device lacks fragmentStoresAndAtomics");
+			Log(LogLevel::Info, "Voxel copy, probes and their views unavailable: the device lacks fragmentStoresAndAtomics");
 		if (constexpr auto bindless = BindlessTextureCapacity + BindlessSamplerCount;
 			m_PhysicalDevice.MaxPerSetDescriptors < bindless)
 			Log(LogLevel::Info, "The bindless set's " + std::to_string(bindless) + " descriptors exceed this driver's " +
@@ -403,7 +408,7 @@ namespace Raven
 				m_Shaders.Get(ShaderProgram::SkyFragment) };
 			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
 				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
-				m_Bloom, m_Outlines, m_Voxels, shaders,
+				m_Bloom, m_Outlines, m_Voxels, m_Probes, shaders,
 				m_Timeline,
 				m_Tier, GetAntiAliasingSetup(),
 				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
@@ -521,6 +526,7 @@ namespace Raven
 		std::vector<ShaderLibrary::Candidate> bloom;
 		std::vector<ShaderLibrary::Candidate> outlines;
 		std::vector<ShaderLibrary::Candidate> voxels;
+		std::vector<ShaderLibrary::Candidate> probes;
 		std::vector<ShaderLibrary::Candidate> lit;
 		for (auto& candidate : m_Shaders.TakeReady())
 		{
@@ -539,6 +545,7 @@ namespace Raven
 			case ShaderReloadGroup::Bloom: bloom.push_back(std::move(candidate)); break;
 			case ShaderReloadGroup::Outline: outlines.push_back(std::move(candidate)); break;
 			case ShaderReloadGroup::Voxels: voxels.push_back(std::move(candidate)); break;
+			case ShaderReloadGroup::Probes: probes.push_back(std::move(candidate)); break;
 			default: throw std::logic_error("A shader program has an unknown reload group");
 			}
 		}
@@ -605,10 +612,14 @@ namespace Raven
 			});
 			if (environment)
 				m_Environment.ReplacePipelines(GetEnvironmentPrograms(&toneMap));
-			// The voxel view draws the same triangle.
+			// The voxel and probe views draw the same triangle.
 			if (std::any_of(toneMap.begin(), toneMap.end(), [](const ShaderLibrary::Candidate& candidate)
 				{ return candidate.Program == ShaderProgram::ToneMapVertex; }))
-				m_Voxels.ReplacePipelines({ {}, {}, WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex), {} });
+			{
+				const auto triangle = WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex);
+				m_Voxels.ReplacePipelines({ {}, {}, triangle, {} });
+				m_Probes.ReplacePipelines({ {}, {}, triangle, {} });
+			}
 		});
 		publish("Measurement", depthRange, [&]
 		{
@@ -635,6 +646,12 @@ namespace Raven
 			m_Voxels.ReplacePipelines({ WordsOf(m_Shaders, voxels, ShaderProgram::VoxelizeVertex),
 				WordsOf(m_Shaders, voxels, ShaderProgram::VoxelizeFragment), {},
 				WordsOf(m_Shaders, voxels, ShaderProgram::VoxelViewFragment) });
+		});
+		publish("Probe", probes, [&]
+		{
+			m_Probes.ReplacePipelines({ WordsOf(m_Shaders, probes, ShaderProgram::ProbeTrace),
+				WordsOf(m_Shaders, probes, ShaderProgram::ProbeBlend), {},
+				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment) });
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -1197,6 +1214,8 @@ namespace Raven
 	{
 		if (view == RenderView::Voxels)
 			return m_Impl->m_Voxels.IsAvailable();
+		if (view == RenderView::Probes)
+			return m_Impl->m_Probes.IsAvailable();
 		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.FillModeNonSolid;
 	}
 

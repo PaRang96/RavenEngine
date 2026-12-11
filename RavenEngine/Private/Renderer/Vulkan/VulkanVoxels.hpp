@@ -58,15 +58,12 @@ namespace Raven
 		};
 		static_assert(sizeof(VoxelizeConstants) == 32);
 
-		// VoxelView.frag.hlsl's push constants: 128 bytes, the most every device takes.
+		// VoxelView.frag.hlsl's push constants; the levels' places come with the frame (VoxelLevels).
 		struct ViewConstants
 		{
 			// From clip space to world space: the inverse of the frame's view-projection, jitter included.
 			Mat4 ClipToWorld;
-			// Each level's lowest corner and voxel size in W; W is 0 for a level not filled yet.
-			std::array<Vec4, RAVEN_VOXEL_LEVELS> Placements{};
 		};
-		static_assert(sizeof(ViewConstants) == 128);
 
 		struct Programs
 		{
@@ -90,6 +87,9 @@ namespace Raven
 		~VulkanVoxels();
 
 		bool IsAvailable() const noexcept { return m_Available; }
+		// The set of every level's images (RAVEN_VOXEL_SET), for GI's passes that walk the copy.
+		VkDescriptorSetLayout GetLayout() const noexcept { return m_Layout; }
+		VkDescriptorSet GetSet() const noexcept { return m_Set; }
 		// What reloaded programs must match (docs/HotReloadDesign.md, H2).
 		static ShaderInterface GetVoxelizeVertexInterface();
 		static ShaderInterface GetVoxelizeFragmentInterface();
@@ -108,7 +108,8 @@ namespace Raven
 		void Submitted(const Selection& selection) noexcept;
 		// The selected level's box as culling planes (x, y, z, w), inside where dot + w >= 0.
 		std::array<Vec4, 6> GetCullPlanes(const Selection& selection) const noexcept;
-		// Each level's corner and voxel size as the frame sees it, with this frame's selection in place.
+		// Each level's corner and voxel size as the frame sees it, with this frame's selection in place: the frame
+		// uniform's VoxelLevels.
 		std::array<Vec4, Levels> GetLevels(const std::optional<Selection>& selection) const noexcept;
 
 		// The voxelize pipelines, for RecordDraw's ranges: cut-out materials discard by their alpha.

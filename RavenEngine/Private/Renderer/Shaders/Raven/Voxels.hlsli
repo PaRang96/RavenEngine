@@ -8,6 +8,7 @@
 #ifndef RAVEN_VOXELS_HLSLI
 #define RAVEN_VOXELS_HLSLI
 
+#include "Common.hlsli"
 #include "Limits.hlsli"
 
 [[vk::binding(RAVEN_VOXEL_ALBEDO + 0, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelAlbedo0;
@@ -128,6 +129,117 @@ void RavenStoreVoxel(uint level, int3 cell, float3 color, float3 emission)
 	case 2: InterlockedMax(RavenVoxelEmission2[cell], light); break;
 	default: InterlockedMax(RavenVoxelEmission3[cell], light); break;
 	}
+}
+
+// Where a ray meets the voxel copy (RavenTraceVoxels).
+struct RavenVoxelHit
+{
+	bool Hit;
+	// Metres along the ray; the trace's limit where it hit nothing.
+	float Distance;
+	uint Level;
+	int3 Cell;
+	// The face the ray entered through, or against the ray where it started inside a covered voxel or a voxel just past
+	// a finer level, which no face is known for.
+	float3 Normal;
+};
+
+// Walks a ray through the copy up to limit metres, in order along it: at each point through the finest filled level
+// there, until it leaves that level or enters a finer one. levels are each level's lowest corner and voxel size in W
+// (the frame's VoxelLevels), W 0 for a level not filled. A coarser voxel whose centre lies inside the next finer level
+// counts as empty, since that level walks what it holds: otherwise the coarse voxels
+// around a finer level's edge would stop rays its empty voxels let through.
+RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS])
+{
+	RavenVoxelHit result;
+	result.Hit = false;
+	result.Distance = limit;
+	result.Level = 0;
+	result.Cell = int3(0, 0, 0);
+	result.Normal = -direction;
+	// Axes the ray does not move along never reach their next boundary.
+	float3 inverse;
+	[unroll] for (uint component = 0; component < 3; ++component)
+		inverse[component] = 1.0 / (abs(direction[component]) > 1.0e-6 ? direction[component] : 1.0e-6);
+	const int3 step = int3(direction.x < 0.0 ? -1 : 1, direction.y < 0.0 ? -1 : 1, direction.z < 0.0 ? -1 : 1);
+	const float extent = float(RAVEN_VOXEL_RESOLUTION);
+	float t = 0.0;
+	for (uint segment = 0; segment < 2 * RAVEN_VOXEL_LEVELS + 1 && t < limit; ++segment)
+	{
+		// The finest level holding the point at t; and where the ray next enters a finer one, which ends the walk.
+		int chosen = -1;
+		float2 span = float2(0.0, 0.0);
+		uint entryAxis = 3u;
+		float end = limit;
+		for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
+		{
+			const float size = levels[level].w;
+			if (size <= 0.0)
+				continue;
+			uint axis;
+			const float2 levelSpan = RavenRaySlabs(origin, inverse, levels[level].xyz, levels[level].xyz + size * extent, axis);
+			if (levelSpan.x >= levelSpan.y || levelSpan.y <= t)
+				continue;
+			if (chosen < 0 && levelSpan.x <= t)
+			{
+				chosen = int(level);
+				span = levelSpan;
+				entryAxis = levelSpan.x == t ? axis : 3u;
+			}
+			else if (chosen < 0)
+				end = min(end, levelSpan.x);
+		}
+		if (chosen < 0)
+		{
+			// Outside every level: on to the nearest one ahead, if any.
+			if (end >= limit)
+				break;
+			t = end;
+			continue;
+		}
+		end = min(end, span.y);
+		const uint level = uint(chosen);
+		const float size = levels[level].w;
+		const float3 corner = levels[level].xyz;
+		// The next finer level, whose voxels this level's do not repeat.
+		const bool skipFiner = level > 0 && levels[level - 1].w > 0.0;
+		const float3 finerLow = skipFiner ? levels[level - 1].xyz : float3(0.0, 0.0, 0.0);
+		const float3 finerHigh = skipFiner ? finerLow + levels[level - 1].w * extent : float3(0.0, 0.0, 0.0);
+		const float3 start = (origin + direction * t - corner) / size;
+		int3 cell = clamp(int3(floor(start)), 0, RAVEN_VOXEL_RESOLUTION - 1);
+		const float3 delta = abs(inverse) * size;
+		float3 next = t + ((float3(cell) + float3(step > 0) - start) * size) * inverse;
+		uint axis = entryAxis;
+		for (uint walk = 0; walk < 3 * RAVEN_VOXEL_RESOLUTION; ++walk)
+		{
+			const float3 centre = corner + (float3(cell) + 0.5) * size;
+			const bool repeated = skipFiner && all(centre > finerLow) && all(centre < finerHigh);
+			if (!repeated && RavenLoadVoxelWord(level, cell) != 0)
+			{
+				result.Hit = true;
+				result.Distance = t;
+				result.Level = level;
+				result.Cell = cell;
+				if (axis < 3u)
+				{
+					result.Normal = float3(0.0, 0.0, 0.0);
+					result.Normal[axis] = -float(step[axis]);
+				}
+				return result;
+			}
+			axis = next.x < next.y ? (next.x < next.z ? 0u : 2u) : (next.y < next.z ? 1u : 2u);
+			t = next[axis];
+			if (t >= end)
+				break;
+			cell[axis] += step[axis];
+			next[axis] += delta[axis];
+			// Rounding can put the level's exit a hair past its last boundary.
+			if (cell[axis] < 0 || cell[axis] >= RAVEN_VOXEL_RESOLUTION)
+				break;
+		}
+		t = end;
+	}
+	return result;
 }
 
 // What Voxelize.vert.hlsl writes and Voxelize.frag.hlsl reads: the lit stage's colour, UV, texture and material

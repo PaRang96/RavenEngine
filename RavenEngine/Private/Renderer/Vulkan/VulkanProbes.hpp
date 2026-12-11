@@ -1,0 +1,173 @@
+#pragma once
+
+#include "Raven/Math/Transform.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
+#include "Renderer/Vulkan/ShaderInterface.hpp"
+#include "Renderer/Vulkan/VulkanBuffer.hpp"
+#include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
+#include "Renderer/Vulkan/VulkanMemory.hpp"
+#include "Renderer/Vulkan/VulkanTextureDescriptors.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace Raven
+{
+	// The probe grids GI lights the scene from (docs/GlobalIlluminationDesign.md, T1-T3, T10, G2): up to
+	// RAVEN_PROBE_CASCADES grids of 16 x 16 x 8 probes around the camera, 1, 4 and 16 m apart, each probe keeping the light
+	// arriving from every direction and how far it is to the nearest surface, as octahedral maps in two atlases
+	// (Raven/Probes.hlsli). Each frame a fixed number of probes, taken in turn from each cascade (half from the finest),
+	// trace RAVEN_PROBE_RAYS rays through the voxel copy (ProbeTrace.comp.hlsl) and blend them into their maps
+	// (ProbeBlend.comp.hlsl). The grids scroll a cell at a time and keep their probes still in the world; a probe whose
+	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags).
+	//
+	// The context owns it, so the maps survive the frame renderer's rebuilds. It needs the voxel copy; without it
+	// IsAvailable is false and nothing is created.
+	class VulkanProbes
+	{
+	public:
+		static constexpr std::uint32_t Cascades = RAVEN_PROBE_CASCADES;
+		static constexpr std::array<std::int32_t, 3> Grid{ RAVEN_PROBE_GRID_X, RAVEN_PROBE_GRID_Y, RAVEN_PROBE_GRID_Z };
+		static constexpr std::uint32_t ProbesPerCascade = RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Y * RAVEN_PROBE_GRID_Z;
+		static constexpr float Spacing = static_cast<float>(RAVEN_PROBE_SPACING);
+		static constexpr std::uint32_t CascadeScale = RAVEN_PROBE_CASCADE_SCALE;
+		static constexpr std::uint32_t Rays = RAVEN_PROBE_RAYS;
+		static constexpr std::uint32_t MaxUpdates = RAVEN_PROBE_MAX_UPDATES;
+		// Probe tiles across and down each atlas, and each tile's side with its border.
+		static constexpr std::uint32_t TilesAcross = RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Z;
+		static constexpr std::uint32_t TilesDown = RAVEN_PROBE_GRID_Y * RAVEN_PROBE_CASCADES;
+		static constexpr std::uint32_t IrradianceTile = RAVEN_PROBE_IRRADIANCE + 2;
+		static constexpr std::uint32_t DistanceTile = RAVEN_PROBE_DISTANCE + 2;
+		// Light as half floats with the tag in alpha; distances as two halves in a word the blend pass writes and
+		// shading samples as R16G16_SFLOAT.
+		static constexpr VkFormat IrradianceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+		static constexpr VkFormat DistanceStorageFormat = VK_FORMAT_R32_UINT;
+		static constexpr VkFormat DistanceSampledFormat = VK_FORMAT_R16G16_SFLOAT;
+
+		// ProbeUpdate.hlsli's push constants, shared by both update passes.
+		struct UpdateConstants
+		{
+			// Per range: its cascade, its first slot, how many slots in turn from there, its first update.
+			std::array<std::array<std::uint32_t, 4>, Cascades> Ranges{};
+			// The rays' rotation this frame, as three rows.
+			std::array<Vec4, 3> Rotation{};
+			// The frame's update count, then padding.
+			std::array<std::uint32_t, 4> Settings{};
+		};
+		static_assert(sizeof(UpdateConstants) == 112);
+
+		// ProbeView.frag.hlsl's push constants: from clip space to world space, jitter included.
+		struct ViewConstants
+		{
+			Mat4 ClipToWorld;
+		};
+
+		struct Programs
+		{
+			std::span<const std::uint32_t> Trace;
+			std::span<const std::uint32_t> Blend;
+			// The full-screen triangle (ToneMap.vert.hlsl) and the probe view's spheres.
+			std::span<const std::uint32_t> ViewVertex;
+			std::span<const std::uint32_t> ViewFragment;
+		};
+
+		// What a frame keeps and updates.
+		struct Plan
+		{
+			// Each cascade's lowest probe's cell, and where it sits in the world with the spacing in W (W 0 for a cascade
+			// the frame does not keep): the frame uniform's ProbeCascades.
+			std::array<std::array<std::int32_t, 3>, Cascades> Origins{};
+			std::array<Vec4, Cascades> Placements{};
+			// Where each cascade's turn continues next frame.
+			std::array<std::uint32_t, Cascades> Cursors{};
+			UpdateConstants Update;
+			std::uint32_t Updates = 0;
+			// A grid jumped a whole grid or more, so its tags could match another cell's: every map is cleared.
+			bool Reset = false;
+		};
+
+		VulkanProbes(const VulkanDevice& device, VulkanFrameTimeline& timeline, VulkanTextureDescriptors& bindless, bool available,
+			VkDescriptorSetLayout frameLayout, VkDescriptorSetLayout voxelLayout, const Programs& programs);
+		~VulkanProbes();
+
+		bool IsAvailable() const noexcept { return m_Available; }
+		// What reloaded programs must match (docs/HotReloadDesign.md, H2).
+		static ShaderInterface GetTraceInterface();
+		static ShaderInterface GetBlendInterface();
+		static ShaderInterface GetViewFragmentInterface();
+		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
+		void ReplacePipelines(const Programs& programs);
+		// The scene pass's colour, motion and depth formats, which the probe view draws into.
+		void UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth);
+
+		// The frame's grids and updates for a camera at camera looking along forward (unit length): cascades grids,
+		// updates probes in all (at most MaxUpdates).
+		Plan PlanFrame(const Vec3& camera, const Vec3& forward, std::uint32_t cascades, std::uint32_t updates) const;
+		// The frame that carries plan was submitted: its grids and turns are where the next frame continues.
+		void Submitted(const Plan& plan) noexcept;
+		// The atlases' bindless elements: the frame uniform's Probes.
+		std::uint32_t GetIrradianceElement() const noexcept { return m_Irradiance.Element; }
+		std::uint32_t GetDistanceElement() const noexcept { return m_Distance.Element; }
+
+		// Outside rendering: traces and blends plan's updates, then makes the maps visible to later fragment and compute
+		// reads. The voxel copy is current by then.
+		void RecordUpdate(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame, VkDescriptorSet voxels,
+			const Plan& plan) const;
+		// The probe view's spheres, inside the scene pass, tested against its depth.
+		void RecordView(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame,
+			const ViewConstants& constants) const;
+
+		VulkanProbes(const VulkanProbes&) = delete;
+		VulkanProbes& operator=(const VulkanProbes&) = delete;
+
+	private:
+		struct Atlas
+		{
+			VkImage Handle = VK_NULL_HANDLE;
+			VulkanMemory::Allocation Allocation;
+			// The view the blend pass writes, and the one shading samples (the same for the light).
+			VkImageView Storage = VK_NULL_HANDLE;
+			VkImageView Sampled = VK_NULL_HANDLE;
+			std::uint32_t Element = 0;
+		};
+		struct Pipelines;
+		struct ViewPipeline;
+
+		void CreateAtlas(Atlas& atlas, std::uint32_t tile, VkFormat storage, VkFormat sampled, const char* name);
+		void BuildViewPipeline();
+		// Moves both atlases to the general layout, cleared, the first time a frame uses them.
+		void RecordFirstUse(VkCommandBuffer commands) const;
+		void RecordClear(VkCommandBuffer commands) const;
+		void Destroy() noexcept;
+
+		const VulkanDevice& m_DeviceOwner;
+		VulkanFrameTimeline& m_Timeline;
+		VulkanTextureDescriptors& m_Bindless;
+		VkDevice m_Device = VK_NULL_HANDLE;
+		bool m_Available = false;
+		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout m_VoxelLayout = VK_NULL_HANDLE;
+		VkDescriptorSetLayout m_Layout = VK_NULL_HANDLE;
+		VkDescriptorPool m_Pool = VK_NULL_HANDLE;
+		VkDescriptorSet m_Set = VK_NULL_HANDLE;
+		VkPipelineLayout m_UpdateLayout = VK_NULL_HANDLE;
+		Atlas m_Irradiance;
+		Atlas m_Distance;
+		std::unique_ptr<VulkanBuffer> m_Rays;
+		std::shared_ptr<const Pipelines> m_Pipelines;
+		std::shared_ptr<const ViewPipeline> m_View;
+		std::vector<std::uint32_t> m_ViewVertex;
+		std::vector<std::uint32_t> m_ViewFragment;
+		std::array<VkFormat, 3> m_SceneFormats{};
+		// The last submitted grids and turns, and how many frames have updated probes: it seeds the rays' rotation.
+		std::array<std::array<std::int32_t, 3>, Cascades> m_Origins{};
+		std::array<bool, Cascades> m_Placed{};
+		std::array<std::uint32_t, Cascades> m_Cursors{};
+		std::uint64_t m_Frames = 0;
+		mutable bool m_FirstUse = true;
+	};
+}

@@ -96,6 +96,32 @@
 #define RAVEN_VOXEL_ALBEDO 0
 #define RAVEN_VOXEL_EMISSION 4
 
+// The probe grids (docs/GlobalIlluminationDesign.md, T1, T2, G2): RAVEN_PROBE_CASCADES grids of RAVEN_PROBE_GRID_X x
+// _Y x _Z probes around the camera (Z up), the finest RAVEN_PROBE_SPACING metres apart and each cascade
+// RAVEN_PROBE_CASCADE_SCALE times the one before. Each probe keeps its light as an octahedral map of RAVEN_PROBE_IRRADIANCE
+// texels along each side and its distances as one of RAVEN_PROBE_DISTANCE, each with a border of one texel, in two
+// atlases: a row of probe tiles per Y, X and Z across, cascades one below another. An update traces RAVEN_PROBE_RAYS
+// rays from each of at most RAVEN_PROBE_MAX_UPDATES probes a frame. The update passes bind the rays and both atlases'
+// storage at RAVEN_PROBE_SET.
+#define RAVEN_PROBE_CASCADES 3
+#define RAVEN_PROBE_GRID_X 16
+#define RAVEN_PROBE_GRID_Y 16
+#define RAVEN_PROBE_GRID_Z 8
+#define RAVEN_PROBE_SPACING 1.0
+#define RAVEN_PROBE_CASCADE_SCALE 4
+#define RAVEN_PROBE_IRRADIANCE 8
+#define RAVEN_PROBE_DISTANCE 16
+#define RAVEN_PROBE_RAYS 64
+#define RAVEN_PROBE_MAX_UPDATES 512
+#define RAVEN_PROBE_SET 2
+#define RAVEN_PROBE_RAY_BINDING 0
+#define RAVEN_PROBE_IRRADIANCE_BINDING 1
+#define RAVEN_PROBE_DISTANCE_BINDING 2
+// The share of a probe's previous light and distances an update keeps.
+#define RAVEN_PROBE_HYSTERESIS 0.9
+// The blend pass's group: one probe's distance texels.
+#define RAVEN_PROBE_BLEND_GROUP 256
+
 // Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2

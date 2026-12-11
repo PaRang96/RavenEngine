@@ -202,7 +202,7 @@ namespace Raven
 		result.Outputs = { { 0, 4 }, { 1, 2 } };
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
 		result.Images = VoxelImages();
-		result.PushConstantOffsets = { offsetof(ViewConstants, ClipToWorld), offsetof(ViewConstants, Placements) };
+		result.PushConstantOffsets = { offsetof(ViewConstants, ClipToWorld) };
 		return result;
 	}
 

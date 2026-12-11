@@ -26,6 +26,10 @@ namespace Raven
 		// Whether the voxel copy GI traces through is kept (docs/GlobalIlluminationDesign.md, T7, G1): low quality is
 		// today's look. The voxel view keeps it at any tier while it is shown.
 		bool Voxels = true;
+		// The probe grids kept (T1, T7, G2), 0 with the voxel copy off, and how many probes trace each frame (T3), at most
+		// RAVEN_PROBE_MAX_UPDATES. Medium keeps two grids and traces half as many. The probe view keeps them at any tier.
+		std::uint32_t ProbeCascades = RAVEN_PROBE_CASCADES;
+		std::uint32_t ProbeUpdates = RAVEN_PROBE_MAX_UPDATES;
 	};
 
 	constexpr QualityTier GetQualityTier(GraphicsQuality quality) noexcept
@@ -44,12 +48,16 @@ namespace Raven
 			tier.ShadowedLights = 2;
 			tier.SoftLocalShadows = false;
 			tier.Voxels = false;
+			tier.ProbeCascades = 0;
+			tier.ProbeUpdates = 0;
 			break;
 		case GraphicsQuality::Medium:
 			tier.Sun.Distance = 100.0f;
 			tier.Sun.Resolution = 1024;
 			tier.BloomLevels = 5;
 			tier.ShadowedLights = 4;
+			tier.ProbeCascades = 2;
+			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 			break;
 		case GraphicsQuality::High:
 			break;
