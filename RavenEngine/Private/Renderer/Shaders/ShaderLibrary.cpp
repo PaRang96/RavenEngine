@@ -85,6 +85,7 @@ namespace Raven
 			{ ShaderProgram::ProbeTrace, "ProbeTrace.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 			{ ShaderProgram::ProbeBlend, "ProbeBlend.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 			{ ShaderProgram::ProbeViewFragment, "ProbeView.frag.hlsl", "ps_6_0", "PSMain", Group::Probes },
+			{ ShaderProgram::ProbeLight, "ProbeLight.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 		} };
 
 		consteval bool ProgramsInOrder()

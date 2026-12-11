@@ -110,11 +110,11 @@ ProbeViewOutput PSMain(float4 position : SV_Position)
 	const float spacing = RavenFrameData.ProbeCascades[found].w;
 	const float3 surface = origin + direction * nearest;
 	const float3 normal = normalize(surface - float3(foundCell) * spacing);
-	const uint2 tile = RavenProbeTile(found, RavenWrap(foundCell, RavenProbeGrid));
+	const uint2 tile = RavenProbeTile(found, RavenWrap(foundCell));
 	const float4 light = RavenSampleProbeTile(asuint(RavenFrameData.Probes.x), tile, RavenIrradianceTile,
 		RAVEN_PROBE_IRRADIANCE, normal);
 	ProbeViewOutput output;
-	output.Color = abs(light.a - RavenProbeTag(foundCell)) < 0.25 ? float4(light.rgb * RavenFrameData.Exposure.x, 1.0) :
+	output.Color = RavenProbeHolds(light.a, foundCell) ? float4(light.rgb * RavenFrameData.Exposure.x, 1.0) :
 		float4(0.3, 0.0, 0.3, 1.0);
 	output.Motion = RavenCameraMotion;
 	const float4 projected = RavenFrameData.ViewProjection[0] * surface.x + RavenFrameData.ViewProjection[1] * surface.y +

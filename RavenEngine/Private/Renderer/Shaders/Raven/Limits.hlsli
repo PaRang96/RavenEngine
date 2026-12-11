@@ -102,7 +102,7 @@
 // texels along each side and its distances as one of RAVEN_PROBE_DISTANCE, each with a border of one texel, in two
 // atlases: a row of probe tiles per Y, X and Z across, cascades one below another. An update traces RAVEN_PROBE_RAYS
 // rays from each of at most RAVEN_PROBE_MAX_UPDATES probes a frame. The update passes bind the rays and both atlases'
-// storage at RAVEN_PROBE_SET.
+// storage at RAVEN_PROBE_SET. The grid's sides are powers of two: the shaders wrap cells into slots by masks.
 #define RAVEN_PROBE_CASCADES 3
 #define RAVEN_PROBE_GRID_X 16
 #define RAVEN_PROBE_GRID_Y 16

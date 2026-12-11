@@ -378,6 +378,9 @@ namespace Raven
 		case ShaderProgram::ProbeViewFragment:
 			CheckShaderInterface(words, VulkanProbes::GetViewFragmentInterface());
 			break;
+		case ShaderProgram::ProbeLight:
+			CheckShaderInterface(words, VulkanProbes::GetLightInterface());
+			break;
 		default:
 			// A new program needs its own check and group here and in ApplyShaderReloads. This runs on
 			// the reload worker, which reports the failed import; nothing is published.

@@ -463,6 +463,7 @@ namespace Raven
 		for (std::size_t slot = 0; slot < VulkanRenderGraph::FrameSlots; ++slot)
 		{
 			m_Ambient.BindTargets(slot, graph.GetView(m_AmbientTraced, slot), graph.GetView(m_AmbientBlurred, slot));
+			m_Probes.BindLightTarget(slot, graph.GetView(m_ProbeLight, slot));
 			std::array<VkImageView, VulkanBloom::MaxLevels> levels{};
 			for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 				levels[level] = graph.GetView(m_BloomLevels[level], slot);
@@ -497,6 +498,8 @@ namespace Raven
 		// (docs/VisualQualityDesign.md, V7, V10).
 		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, m_Quality.AmbientDivisor });
+		// The probes' light on the same texels, so the scene pass upsamples both by the same depths (G3).
+		m_ProbeLight = graph.AddImage({ "Probe light", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		// Bloom's chain, each level half the size of the one before (V8), as many levels as the tier has (V10).
 		m_BloomLevels.resize(m_Quality.BloomLevels);
 		for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
@@ -561,7 +564,8 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context) { RecordProbes(context); } });
 	}
 
-	// The camera's depth, ambient occlusion from it, the lit scene, and the measurements later frames use.
+	// The camera's depth, ambient occlusion and the probes' light from it, the lit scene, and the measurements later
+	// frames use.
 	void VulkanFrameRenderer::AddScenePasses()
 	{
 		auto& graph = *m_Graph;
@@ -579,13 +583,16 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientTrace(context); }, { m_AmbientTraced } });
 		graph.AddPass({ "Ambient occlusion blur", {}, std::nullopt, false, { { m_AmbientTraced, RenderImageRead::Compute } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientBlur(context); }, { m_AmbientBlurred } });
+		// The probes' light on the surfaces in the depth, at the same reduced size (G3).
+		graph.AddPass({ "Probe light", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
+			[this](const VulkanRenderGraph::PassContext& context) { RecordProbeLight(context); }, { m_ProbeLight } });
 		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		motion.Clear.color = { { 65504.0f, 65504.0f, 0.0f, 0.0f } };
 		graph.AddPass({ "Scene", { color, motion }, depth, false,
 			{ { m_ShadowAtlas, RenderImageRead::Fragment }, { m_LocalShadowAtlas, RenderImageRead::Fragment },
-				{ m_AmbientBlurred, RenderImageRead::Fragment } },
+				{ m_AmbientBlurred, RenderImageRead::Fragment }, { m_ProbeLight, RenderImageRead::Fragment } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordScene(context); } });
 
 		// The scene's luminance, which automatic exposure adapts to (V5); it records nothing for a manual camera.
@@ -825,34 +832,7 @@ namespace Raven
 		const auto maps = queue.Environment ? m_Environment.GetShadingMaps(m_FrameIndex) : VulkanEnvironment::Maps{};
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
-		// The local lights and decals that reach the view (V6, V8).
 		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
-		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Decals, queue.Frame.View,
-			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows);
-		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
-		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
-		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
-		frameData.LocalLights.W = std::bit_cast<float>(m_Quality.SoftLocalShadows ? 1u : 0u);
-		// Ambient occlusion where the view has the depth prepass it is traced from (V7).
-		const auto ambientExtent = m_Graph->GetExtent(m_AmbientBlurred);
-		frameData.AmbientOcclusion = { std::bit_cast<float>(UsesDepthPrepass(view) ?
-			m_Graph->GetBindlessElement(m_AmbientBlurred, m_FrameIndex) : 0u), static_cast<float>(m_Quality.AmbientDivisor),
-			static_cast<float>(ambientExtent.width), static_cast<float>(ambientExtent.height) };
-		if (listed.Count + listed.DecalCount != 0)
-		{
-			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
-			// reaches, fall into the first and last slices.
-			const float nearDepth = std::max(std::max(listed.NearDepth, frameData.ClusterProjection.Z), 0.01f);
-			const float farDepth = std::max(std::min(listed.FarDepth, frameData.ClusterProjection.W), nearDepth * 1.5f);
-			const float scale = static_cast<float>(ClusterSlices) / std::log2(farDepth / nearDepth);
-			frameData.Clusters.X = scale;
-			frameData.Clusters.Y = -std::log2(nearDepth) * scale;
-		}
-		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
-			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
-			1.0f / static_cast<float>(LocalShadowTile * m_LocalShadowRows) };
-		// The scene's depth, which Visible outlines are tested against (V8).
-		frameData.Outline.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_SceneDepth, m_FrameIndex));
 		// GI (docs/GlobalIlluminationDesign.md): the voxel copy's level this frame fills, if any (G1), and the probe grids
 		// and the probes this frame updates (G2), placed around the camera; the view's centre ray gives its forward
 		// direction for any projection.
@@ -883,6 +863,39 @@ namespace Raven
 					std::bit_cast<float>(m_Probes.GetDistanceElement()), 0.0f, 0.0f };
 			}
 		}
+		// The local lights and decals that reach the view (V6, V8), then the lights that reach only the probes (G4).
+		const auto reach = VulkanProbes::GetReach(probed);
+		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Decals, queue.Frame.View,
+			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows,
+			reach ? &*reach : nullptr);
+		frameData.Probes.Z = std::bit_cast<float>(listed.Reaching);
+		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
+		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
+		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
+		frameData.LocalLights.W = std::bit_cast<float>(m_Quality.SoftLocalShadows ? 1u : 0u);
+		// Ambient occlusion where the view has the depth prepass it is traced from (V7).
+		const auto ambientExtent = m_Graph->GetExtent(m_AmbientBlurred);
+		frameData.AmbientOcclusion = { std::bit_cast<float>(UsesDepthPrepass(view) ?
+			m_Graph->GetBindlessElement(m_AmbientBlurred, m_FrameIndex) : 0u), static_cast<float>(m_Quality.AmbientDivisor),
+			static_cast<float>(ambientExtent.width), static_cast<float>(ambientExtent.height) };
+		// The probes' light where the light pass draws it (G3).
+		frameData.Probes.W = std::bit_cast<float>(LightsFromProbes(view) ? m_Graph->GetBindlessElement(m_ProbeLight, m_FrameIndex) :
+			0u);
+		if (listed.Count + listed.DecalCount != 0)
+		{
+			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
+			// reaches, fall into the first and last slices.
+			const float nearDepth = std::max(std::max(listed.NearDepth, frameData.ClusterProjection.Z), 0.01f);
+			const float farDepth = std::max(std::min(listed.FarDepth, frameData.ClusterProjection.W), nearDepth * 1.5f);
+			const float scale = static_cast<float>(ClusterSlices) / std::log2(farDepth / nearDepth);
+			frameData.Clusters.X = scale;
+			frameData.Clusters.Y = -std::log2(nearDepth) * scale;
+		}
+		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
+			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
+			1.0f / static_cast<float>(LocalShadowTile * m_LocalShadowRows) };
+		// The scene's depth, which Visible outlines are tested against (V8).
+		frameData.Outline.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_SceneDepth, m_FrameIndex));
 		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
 		const auto uniform = std::as_bytes(std::span(&frameData, 1));
 		const auto lines = std::as_bytes(queue.DebugLines);
@@ -1284,6 +1297,20 @@ namespace Raven
 		const auto& recording = m_Recording;
 		m_Probes.RecordUpdate(context.Commands, recording.Bindless, recording.Slot->FrameSet, m_Voxels.GetSet(),
 			recording.Offsets->Probed);
+	}
+
+	void VulkanFrameRenderer::RecordProbeLight(const VulkanRenderGraph::PassContext& context) const
+	{
+		const auto& recording = m_Recording;
+		if (!LightsFromProbes(recording.View))
+			return;
+		VulkanProbes::LightConstants constants;
+		constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
+		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
+		constants.Width = m_Extent.width;
+		constants.Height = m_Extent.height;
+		m_Probes.RecordLight(context.Commands, context.Slot, recording.Bindless, recording.Slot->FrameSet, constants,
+			m_Graph->GetExtent(m_ProbeLight));
 	}
 
 	void VulkanFrameRenderer::RecordSky(const VulkanRenderGraph::PassContext& context) const

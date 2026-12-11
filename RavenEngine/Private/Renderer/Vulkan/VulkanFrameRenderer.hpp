@@ -463,6 +463,13 @@ namespace Raven
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
+		void RecordProbeLight(const VulkanRenderGraph::PassContext& context) const;
+		// Whether the frame lights its surfaces from the probes (G3): it keeps probe grids and has the depth prepass the
+		// light pass reads.
+		bool LightsFromProbes(RenderView view) const noexcept
+		{
+			return UsesDepthPrepass(view) && GetProbeBudget(view)[0] != 0;
+		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
 		// The key's material-shader entry of table, or fallback where that material has none.
@@ -537,6 +544,8 @@ namespace Raven
 		// Ambient occlusion, traced and blurred (V7).
 		VulkanRenderGraph::ImageId m_AmbientTraced = 0;
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
+		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
+		VulkanRenderGraph::ImageId m_ProbeLight = 0;
 		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which

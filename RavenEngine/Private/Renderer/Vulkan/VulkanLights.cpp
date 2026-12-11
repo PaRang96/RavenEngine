@@ -147,11 +147,14 @@ namespace Raven
 	}
 
 	VulkanLights::Listed VulkanLights::Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals,
-		const Mat4& view, const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles)
+		const Mat4& view, const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles,
+		const std::array<Vec3, 2>* reach)
 	{
-		// The lights whose reach touches the view, nearest first when there are more than the buffer holds.
+		// The lights whose reach touches the view, nearest first when there are more than the buffer holds; then, for
+		// GI's probes (G4), the others whose reach touches the box their grids cover.
 		const ViewFrustum frustum(viewProjection);
 		m_Order.clear();
+		m_Reaching.clear();
 		for (std::uint32_t index = 0; index < lights.size(); ++index)
 		{
 			const auto& light = lights[index];
@@ -161,28 +164,51 @@ namespace Raven
 				if (plane[0] * light.Position.X + plane[1] * light.Position.Y + plane[2] * light.Position.Z + plane[3] <
 					-light.Range)
 					inside = false;
-			if (!inside || light.Lumens <= 0.0f)
+			if (light.Lumens <= 0.0f)
 				continue;
 			const Vec3 offset = light.Position - cameraPosition;
-			m_Order.emplace_back(Dot(offset, offset), index);
+			if (inside)
+				m_Order.emplace_back(Dot(offset, offset), index);
+			else if (reach)
+			{
+				// The box's nearest point to the light.
+				const auto& [low, high] = *reach;
+				const Vec3 nearest{ std::clamp(light.Position.X, low.X, high.X), std::clamp(light.Position.Y, low.Y, high.Y),
+					std::clamp(light.Position.Z, low.Z, high.Z) };
+				const Vec3 gap = light.Position - nearest;
+				if (Dot(gap, gap) <= light.Range * light.Range)
+					m_Reaching.emplace_back(Dot(offset, offset), index);
+			}
 		}
 		if (m_Order.size() > MaxLocalLights)
 		{
 			std::nth_element(m_Order.begin(), m_Order.begin() + MaxLocalLights, m_Order.end());
 			m_Order.resize(MaxLocalLights);
 		}
+		const std::size_t inView = m_Order.size();
+		const std::size_t room = MaxLocalLights - inView;
+		if (m_Reaching.size() > room)
+		{
+			std::nth_element(m_Reaching.begin(), m_Reaching.begin() + room, m_Reaching.end());
+			m_Reaching.resize(room);
+		}
+		m_Order.insert(m_Order.end(), m_Reaching.begin(), m_Reaching.end());
 		auto* records = reinterpret_cast<GpuLocalLight*>(m_Lights.at(slot)->GetMapped());
 		Listed listed;
-		listed.Count = static_cast<std::uint32_t>(m_Order.size());
+		listed.Count = static_cast<std::uint32_t>(inView);
+		listed.Reaching = static_cast<std::uint32_t>(m_Order.size());
 		listed.NearDepth = std::numeric_limits<float>::max();
 		for (std::size_t written = 0; written < m_Order.size(); ++written)
 		{
 			const auto& light = lights[m_Order[written].second];
-			// Its reach along the camera's forward axis.
-			const float depth = -(view(2, 0) * light.Position.X + view(2, 1) * light.Position.Y +
-				view(2, 2) * light.Position.Z + view(2, 3));
-			listed.NearDepth = std::min(listed.NearDepth, depth - light.Range);
-			listed.FarDepth = std::max(listed.FarDepth, depth + light.Range);
+			// Its reach along the camera's forward axis, for the clusters, which list only the view's lights.
+			if (written < inView)
+			{
+				const float depth = -(view(2, 0) * light.Position.X + view(2, 1) * light.Position.Y +
+					view(2, 2) * light.Position.Z + view(2, 3));
+				listed.NearDepth = std::min(listed.NearDepth, depth - light.Range);
+				listed.FarDepth = std::max(listed.FarDepth, depth + light.Range);
+			}
 			GpuLocalLight record{};
 			record.PositionRange = { light.Position.X, light.Position.Y, light.Position.Z, light.Range };
 			// Point, sphere and spot: intensity in candela, as if the light shone everywhere, so a spot's cone does not
@@ -200,9 +226,9 @@ namespace Raven
 			std::memcpy(records + written, &record, sizeof(record));
 		}
 
-		// Shadows for the nearest listed lights that cast them (V6b).
+		// Shadows for the nearest of the view's lights that cast them (V6b).
 		m_Casters.clear();
-		for (std::uint32_t written = 0; written < m_Order.size(); ++written)
+		for (std::uint32_t written = 0; written < inView; ++written)
 		{
 			const auto& light = lights[m_Order[written].second];
 			if (light.CastShadows && light.Range > 2.0f * ShadowNear)

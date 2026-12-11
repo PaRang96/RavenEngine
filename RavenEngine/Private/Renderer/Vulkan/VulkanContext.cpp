@@ -159,7 +159,7 @@ namespace Raven
 		std::vector<ShaderReloadReport> m_ShaderReports;
 		RenderView m_View = RenderView::Shaded;
 		// What the quality tier draws (docs/VisualQualityDesign.md, T15, V10).
-		QualityTier m_Tier = GetQualityTier(m_Config.Graphics.Quality);
+		QualityTier m_Tier = GetQualityTier(m_Config.Graphics.Quality, m_Config.GlobalIllumination);
 		// SMAA's precomputed textures, uploaded once when SMAA is chosen (T18).
 		const VulkanTexture* m_SmaaArea = nullptr;
 		const VulkanTexture* m_SmaaSearch = nullptr;
@@ -326,7 +326,8 @@ namespace Raven
 			  m_Shaders.Get(ShaderProgram::VoxelViewFragment) }),
 		  m_Probes(m_Device, m_Timeline, m_TextureDescriptors, m_Voxels.IsAvailable(), m_FrameLayout.Get(), m_Voxels.GetLayout(),
 			  { m_Shaders.Get(ShaderProgram::ProbeTrace), m_Shaders.Get(ShaderProgram::ProbeBlend),
-			  m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ProbeViewFragment) })
+			  m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ProbeViewFragment),
+			  m_Shaders.Get(ShaderProgram::ProbeLight) })
 	{
 		Log(LogLevel::Info, std::string("Selected GPU: ") + m_PhysicalDevice.Properties.deviceName +
 			(m_PhysicalDevice.Driver.empty() ? "" : " (" + m_PhysicalDevice.Driver + ")"));
@@ -651,7 +652,8 @@ namespace Raven
 		{
 			m_Probes.ReplacePipelines({ WordsOf(m_Shaders, probes, ShaderProgram::ProbeTrace),
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeBlend), {},
-				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment) });
+				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment),
+				WordsOf(m_Shaders, probes, ShaderProgram::ProbeLight) });
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -1251,7 +1253,7 @@ namespace Raven
 			Log(LogLevel::Info, std::format("Sharpening {:.2f}", settings.Sharpening));
 			return;
 		}
-		const auto tier = GetQualityTier(settings.Quality);
+		const auto tier = GetQualityTier(settings.Quality, impl.m_Config.GlobalIllumination);
 		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
 			throw std::invalid_argument("Unknown graphics quality");
 		// The frames in flight finish with the old renderer; the next frame builds the new one.

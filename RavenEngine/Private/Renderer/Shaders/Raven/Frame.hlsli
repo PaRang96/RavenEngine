@@ -78,7 +78,10 @@ struct RavenFrameRecord
 	// The probe grids (T1, G2): each cascade's lowest probe's world position and the spacing in W, 0 for a cascade the
 	// frame does not keep.
 	float4 ProbeCascades[RAVEN_PROBE_CASCADES];
-	// X, Y: the light and distance atlases' bindless elements (asuint), 0 without probes.
+	// X, Y: the light and distance atlases' bindless elements (asuint), 0 without probes; Z: how many local lights the
+	// probes' rays see (G4), the view's and then those reaching only the probes (asuint); W: the probes' light on the
+	// view's surfaces, the reduced image's bindless element (G3, asuint), 0 where the scene pass lights from the sky
+	// alone.
 	float4 Probes;
 };
 

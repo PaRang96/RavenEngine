@@ -542,8 +542,9 @@ def live(executable, source, directory, capture=True):
     files = LiveFiles(source)
     originals = {path: path.read_bytes() for path in files.all()}
     try:
-        # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter never allows.
-        with run_sample(executable, directory, ["--anti-aliasing", "none"], capture=capture) as app:
+        # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter and GI's turning probe rays
+        # never allow.
+        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off"], capture=capture) as app:
             run = LiveRun(app, files, originals, capture)
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")

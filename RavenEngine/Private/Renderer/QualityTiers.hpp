@@ -27,12 +27,14 @@ namespace Raven
 		// today's look. The voxel view keeps it at any tier while it is shown.
 		bool Voxels = true;
 		// The probe grids kept (T1, T7, G2), 0 with the voxel copy off, and how many probes trace each frame (T3), at most
-		// RAVEN_PROBE_MAX_UPDATES. Medium keeps two grids and traces half as many. The probe view keeps them at any tier.
+		// RAVEN_PROBE_MAX_UPDATES: high half of it, which kept Overlook nearest the Mac's guard (G4), medium two grids and a
+		// quarter. The probe view keeps them at any tier, with the most updates where the tier keeps none.
 		std::uint32_t ProbeCascades = RAVEN_PROBE_CASCADES;
-		std::uint32_t ProbeUpdates = RAVEN_PROBE_MAX_UPDATES;
+		std::uint32_t ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 	};
 
-	constexpr QualityTier GetQualityTier(GraphicsQuality quality) noexcept
+	// The tier for quality; with globalIllumination off (RendererConfig), no probes outside the probe view.
+	constexpr QualityTier GetQualityTier(GraphicsQuality quality, bool globalIllumination) noexcept
 	{
 		QualityTier tier;
 		switch (quality)
@@ -57,11 +59,13 @@ namespace Raven
 			tier.BloomLevels = 5;
 			tier.ShadowedLights = 4;
 			tier.ProbeCascades = 2;
-			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
+			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 4;
 			break;
 		case GraphicsQuality::High:
 			break;
 		}
+		if (!globalIllumination)
+			tier.ProbeCascades = tier.ProbeUpdates = 0;
 		return tier;
 	}
 

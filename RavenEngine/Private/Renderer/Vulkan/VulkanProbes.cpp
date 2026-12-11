@@ -45,6 +45,9 @@ namespace Raven
 			ShaderInterface result;
 			result.Kind = ShaderInterface::Stage::Compute;
 			result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
+			// The trace also lights its hits with the frame's local lights (G4).
+			if (!atlases)
+				result.Buffers.push_back(LocalLightBuffers(1).front());
 			result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_RAY_BINDING, sizeof(Vec4), {} });
 			result.Images = UpdateImages(atlases);
 			result.PushConstantOffsets = { offsetof(Constants, Ranges), offsetof(Constants, Rotation),
@@ -94,6 +97,18 @@ namespace Raven
 		}
 	};
 
+	struct VulkanProbes::LightPipeline
+	{
+		VkDevice Device = VK_NULL_HANDLE;
+		VkPipeline Handle = VK_NULL_HANDLE;
+
+		~LightPipeline()
+		{
+			if (Handle != VK_NULL_HANDLE)
+				vkDestroyPipeline(Device, Handle, nullptr);
+		}
+	};
+
 	struct VulkanProbes::ViewPipeline
 	{
 		explicit ViewPipeline(const VulkanDevice& device) : Handles(device) {}
@@ -106,6 +121,8 @@ namespace Raven
 		  m_FrameLayout(frameLayout), m_VoxelLayout(voxelLayout)
 	{
 		static_assert(RAVEN_PROBE_RAYS <= RAVEN_PROBE_BLEND_GROUP, "the blend pass loads one ray per thread");
+		static_assert(std::ranges::all_of(Grid, [](std::int32_t side) { return side > 0 && (side & (side - 1)) == 0; }),
+			"the shaders wrap cells into slots by masks");
 		static_assert(RAVEN_PROBE_DISTANCE * RAVEN_PROBE_DISTANCE == RAVEN_PROBE_BLEND_GROUP,
 			"the blend pass averages one distance texel per thread");
 		if (!m_Available)
@@ -143,6 +160,31 @@ namespace Raven
 				m_VoxelLayout };
 			const VkPushConstantRange range{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(UpdateConstants) };
 			m_UpdateLayout = CreatePipelineLayout(m_DeviceOwner, sets, std::span(&range, 1), "probe update");
+
+			// The light pass: the bindless array, the frame, and the slot's image at set 2.
+			const VkDescriptorSetLayoutBinding target{ 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT,
+				nullptr };
+			layout.bindingCount = 1;
+			layout.pBindings = &target;
+			CheckCreation(vkCreateDescriptorSetLayout(m_Device, &layout, nullptr, &m_LightTargetLayout), m_LightTargetLayout,
+				"vkCreateDescriptorSetLayout (probe light)");
+			const VkDescriptorPoolSize targetSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, static_cast<std::uint32_t>(FramesInFlight) };
+			pool.maxSets = static_cast<std::uint32_t>(FramesInFlight);
+			pool.poolSizeCount = 1;
+			pool.pPoolSizes = &targetSize;
+			CheckCreation(vkCreateDescriptorPool(m_Device, &pool, nullptr, &m_LightPool), m_LightPool,
+				"vkCreateDescriptorPool (probe light)");
+			std::array<VkDescriptorSetLayout, FramesInFlight> targetLayouts{};
+			targetLayouts.fill(m_LightTargetLayout);
+			allocation.descriptorPool = m_LightPool;
+			allocation.descriptorSetCount = static_cast<std::uint32_t>(FramesInFlight);
+			allocation.pSetLayouts = targetLayouts.data();
+			CheckVulkanResult(vkAllocateDescriptorSets(m_Device, &allocation, m_LightTargets.data()),
+				"vkAllocateDescriptorSets (probe light)");
+			const std::array<VkDescriptorSetLayout, 3> lightSets{ bindless.GetBindlessLayout(), m_FrameLayout,
+				m_LightTargetLayout };
+			const VkPushConstantRange lightRange{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(LightConstants) };
+			m_LightLayout = CreatePipelineLayout(m_DeviceOwner, lightSets, std::span(&lightRange, 1), "probe light");
 
 			CreateAtlas(m_Irradiance, IrradianceTile, IrradianceFormat, IrradianceFormat, "probe light");
 			CreateAtlas(m_Distance, DistanceTile, DistanceStorageFormat, DistanceSampledFormat, "probe distances");
@@ -185,6 +227,17 @@ namespace Raven
 	void VulkanProbes::Destroy() noexcept
 	{
 		m_View.reset();
+		m_Light.reset();
+		if (m_LightLayout != VK_NULL_HANDLE)
+			vkDestroyPipelineLayout(m_Device, m_LightLayout, nullptr);
+		if (m_LightPool != VK_NULL_HANDLE)
+			vkDestroyDescriptorPool(m_Device, m_LightPool, nullptr);
+		if (m_LightTargetLayout != VK_NULL_HANDLE)
+			vkDestroyDescriptorSetLayout(m_Device, m_LightTargetLayout, nullptr);
+		m_LightLayout = VK_NULL_HANDLE;
+		m_LightPool = VK_NULL_HANDLE;
+		m_LightTargetLayout = VK_NULL_HANDLE;
+		m_LightTargets = {};
 		m_Pipelines.reset();
 		m_Rays.reset();
 		const auto& memory = m_DeviceOwner.GetMemory();
@@ -272,6 +325,21 @@ namespace Raven
 		return result;
 	}
 
+	ShaderInterface VulkanProbes::GetLightInterface()
+	{
+		using Kind = ShaderImageBinding::Kind;
+		using Format = ShaderImageBinding::Format;
+		ShaderInterface result;
+		result.Kind = ShaderInterface::Stage::Compute;
+		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
+		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 },
+			{ 2, 0, Kind::StorageImage, 1, Format::Rgba16f } };
+		result.PushConstantOffsets = { offsetof(LightConstants, ClipToWorld), offsetof(LightConstants, Depth),
+			offsetof(LightConstants, Width), offsetof(LightConstants, Height), offsetof(LightConstants, Padding) };
+		result.LocalSize = { LightGroupSide, LightGroupSide, 1 };
+		return result;
+	}
+
 	void VulkanProbes::ReplacePipelines(const Programs& programs)
 	{
 		if (!m_Available)
@@ -289,6 +357,16 @@ namespace Raven
 			if (m_Pipelines)
 				m_Timeline.Retire(std::move(m_Pipelines));
 			m_Pipelines = std::move(next);
+		}
+		if (!programs.Light.empty())
+		{
+			auto next = std::make_shared<LightPipeline>();
+			next->Device = m_Device;
+			next->Handle = CreateComputePipeline(m_DeviceOwner, m_LightLayout, programs.Light,
+				"vkCreateComputePipelines (probe light)");
+			if (m_Light)
+				m_Timeline.Retire(std::move(m_Light));
+			m_Light = std::move(next);
 		}
 		if (!programs.ViewVertex.empty())
 			m_ViewVertex.assign(programs.ViewVertex.begin(), programs.ViewVertex.end());
@@ -381,6 +459,26 @@ namespace Raven
 		return plan;
 	}
 
+	std::optional<std::array<Vec3, 2>> VulkanProbes::GetReach(const Plan& plan) noexcept
+	{
+		std::optional<std::array<Vec3, 2>> reach;
+		for (const auto& placement : plan.Placements)
+		{
+			const float spacing = placement.W;
+			if (spacing <= 0.0f)
+				continue;
+			const Vec3 low{ placement.X - spacing, placement.Y - spacing, placement.Z - spacing };
+			const Vec3 high{ placement.X + static_cast<float>(Grid[0]) * spacing, placement.Y + static_cast<float>(Grid[1]) * spacing,
+				placement.Z + static_cast<float>(Grid[2]) * spacing };
+			if (!reach)
+				reach = std::array{ low, high };
+			else
+				*reach = { Vec3{ std::min(low.X, (*reach)[0].X), std::min(low.Y, (*reach)[0].Y), std::min(low.Z, (*reach)[0].Z) },
+					Vec3{ std::max(high.X, (*reach)[1].X), std::max(high.Y, (*reach)[1].Y), std::max(high.Z, (*reach)[1].Z) } };
+		}
+		return reach;
+	}
+
 	void VulkanProbes::Submitted(const Plan& plan) noexcept
 	{
 		for (std::uint32_t cascade = 0; cascade < Cascades; ++cascade)
@@ -465,6 +563,35 @@ namespace Raven
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR);
+	}
+
+	void VulkanProbes::BindLightTarget(std::size_t slot, VkImageView target)
+	{
+		if (!m_Available)
+			return;
+		// The slot's previous frame has completed before the graph that owns the image is rebuilt.
+		const VkDescriptorImageInfo image{ VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL };
+		VkWriteDescriptorSet write{};
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet = m_LightTargets.at(slot);
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		write.pImageInfo = &image;
+		vkUpdateDescriptorSets(m_Device, 1, &write, 0, nullptr);
+	}
+
+	void VulkanProbes::RecordLight(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, VkDescriptorSet frame,
+		const LightConstants& constants, VkExtent2D extent) const
+	{
+		if (!m_Available || !m_Light)
+			return;
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Light->Handle);
+		const std::array<VkDescriptorSet, 3> sets{ bindless, frame, m_LightTargets.at(slot) };
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_LightLayout, 0,
+			static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+		vkCmdPushConstants(commands, m_LightLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+		vkCmdDispatch(commands, (extent.width + LightGroupTexels - 1) / LightGroupTexels,
+			(extent.height + LightGroupTexels - 1) / LightGroupTexels, 1);
 	}
 
 	void VulkanProbes::RecordView(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame,

@@ -89,7 +89,9 @@ namespace Raven
 		// The probe grids (T1, G2): each cascade's lowest probe's world position and the spacing in W, 0 for a cascade
 		// the frame does not keep.
 		Vec4 ProbeCascades[RAVEN_PROBE_CASCADES];
-		// X, Y: the light and distance atlases' bindless elements as bits, 0 without probes.
+		// X, Y: the light and distance atlases' bindless elements as bits, 0 without probes; Z: how many local lights
+		// the probes' rays see (G4), as bits; W: the probes' light on the view's surfaces, the reduced image's bindless
+		// element as bits (G3, ProbeLight.comp.hlsl), 0 where the scene pass lights from the sky alone.
 		Vec4 Probes;
 	};
 

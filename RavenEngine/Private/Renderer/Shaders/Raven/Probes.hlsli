@@ -4,9 +4,10 @@
 //
 // Each cascade's probes sit on its spacing's grid in the world and stay there while the grid scrolls with the camera:
 // a probe's slot is its cell wrapped into the grid, so the probes the grid keeps keep their light, and the slots it
-// gives up take the cells it gains. A probe's light holds a tag in alpha, 1 plus the parity of how many grids its cell
-// lies from the world's origin along each axis; a slot whose tag does not match its cell's holds another cell's light,
-// or none (0), and counts as missing until it is updated.
+// gives up take the cells it gains. A probe's light map holds a tag in alpha, 1 plus the parity of how many grids its
+// cell lies from the world's origin along each axis, plus half of how much of the sky the probe sees around each
+// direction (G3); a slot whose tag does not match its cell's holds another cell's light, or none (0), and counts as
+// missing until it is updated.
 #ifndef RAVEN_PROBES_HLSLI
 #define RAVEN_PROBES_HLSLI
 
@@ -36,10 +37,11 @@ float3 RavenOctahedralDecode(float2 coordinates)
 	return normalize(n);
 }
 
-// value modulo size, never negative.
-int3 RavenWrap(int3 value, int3 size)
+// A cell's slot in its cascade's grid: the cell modulo the grid, never negative. The grid's sides are powers of two
+// (Limits.hlsli), so a mask.
+int3 RavenWrap(int3 cell)
 {
-	return ((value % size) + size) % size;
+	return cell & (RavenProbeGrid - 1);
 }
 
 // The cell of a cascade's lowest probe.
@@ -60,15 +62,30 @@ int3 RavenProbeSlot(uint index)
 int3 RavenProbeCell(uint cascade, int3 slot)
 {
 	const int3 origin = RavenProbeOrigin(cascade);
-	return origin + RavenWrap(slot - origin, RavenProbeGrid);
+	return origin + RavenWrap(slot - origin);
 }
 
 // The tag a probe's light carries for its cell: 1 to 8.
 float RavenProbeTag(int3 cell)
 {
-	const int3 laps = (cell - RavenWrap(cell, RavenProbeGrid)) / RavenProbeGrid;
-	const int3 bits = laps & 1;
+	// The grid's sides are powers of two: the laps' lowest bit is the bit above the slot's.
+	const int3 bits = int3((cell & RavenProbeGrid) != 0);
 	return 1.0 + float(bits.x + bits.y * 2 + bits.z * 4);
+}
+
+// How much of a light map's alpha the sky's share takes, above the tag (G3). Under 1, so a tag is still told apart.
+static const float RavenProbeSkyScale = 0.5;
+
+// Whether a light map texel's alpha belongs to the cell's probe.
+bool RavenProbeHolds(float alpha, int3 cell)
+{
+	return abs(alpha - 0.5 * RavenProbeSkyScale - RavenProbeTag(cell)) < 0.5;
+}
+
+// The share of the sky a held texel's alpha carries, 0 to 1.
+float RavenProbeSky(float alpha, int3 cell)
+{
+	return saturate((alpha - RavenProbeTag(cell)) / RavenProbeSkyScale);
 }
 
 // A slot's tile in both atlases.
@@ -89,74 +106,132 @@ float3 RavenProbeRayDirection(uint ray, float4 rotation[3])
 	return float3(dot(rotation[0].xyz, local), dot(rotation[1].xyz, local), dot(rotation[2].xyz, local));
 }
 
-// One probe's map in a direction, filtered between its texels; the border keeps the filter inside the tile.
-float4 RavenSampleProbeTile(uint element, uint2 tile, uint tileSize, uint interior, float3 direction)
+// Where a direction falls inside a tile with interior texels, from the tile's corner: past the one-texel border.
+float2 RavenProbeTileOffset(uint interior, float3 direction)
 {
-	const float2 atlas = float2(RavenProbeTiles * tileSize);
-	const float2 texel = float2(tile * tileSize) + 1.0 + (RavenOctahedralEncode(direction) * 0.5 + 0.5) * interior;
-	return RavenTextures[NonUniformResourceIndex(element)].SampleLevel(RavenSamplers[0], texel / atlas, 0.0);
+	return 1.0 + (RavenOctahedralEncode(direction) * 0.5 + 0.5) * interior;
 }
 
-// The light the probes give a surface at position facing normal, seen from toViewer (unit length), as the sky's
-// diffuse map holds it: irradiance over pi, in cd/m². W is how much of it came from probes that hold their own cell's
-// light, 0 to 1, so a caller can fall back where the grids have none. The finest cascade whose probes surround the
-// point is read: its eight probes around it, each weighted by where the point lies between them, by whether the
-// surface faces it, and by whether it can see the point (its distances, Chebyshev's bound as in DDGI). The point moves
-// a little off the surface and toward the viewer first, so a surface does not hide itself from its probes.
-float4 RavenProbeIrradiance(float3 position, float3 normal, float3 toViewer)
+// One probe's map at an offset in its tile (RavenProbeTileOffset), filtered between its texels; the border keeps the
+// filter inside the tile. The atlases' elements come from the frame uniform, the same for every invocation.
+float4 RavenSampleProbeTileAt(uint element, uint2 tile, uint tileSize, float2 offset)
 {
+	const float2 atlas = float2(RavenProbeTiles * tileSize);
+	return RavenTextures[element].SampleLevel(RavenSamplers[0], (float2(tile * tileSize) + offset) / atlas, 0.0);
+}
+
+// One probe's map in a direction.
+float4 RavenSampleProbeTile(uint element, uint2 tile, uint tileSize, uint interior, float3 direction)
+{
+	return RavenSampleProbeTileAt(element, tile, tileSize, RavenProbeTileOffset(interior, direction));
+}
+
+// The light the probes give a surface (RavenProbeIrradiance).
+struct RavenProbeLight
+{
+	// Irradiance over pi, in cd/m², as the sky's diffuse map holds it.
+	float3 Irradiance;
+	// How much of the sky the probes see around the surface's normal, 0 to 1 (G3).
+	float Sky;
+	// How much of it came from probes that hold their own cell's light, 0 to 1, so a caller can fall back where the
+	// grids have none.
+	float Covered;
+};
+
+// One cascade's light at a point already moved off its surface (RavenProbeIrradiance): its eight probes around the
+// point, each weighted by where the point lies between them, by whether the surface faces it, and by whether it can
+// see the point (its distances, Chebyshev's bound as in DDGI). The point must lie inside the cascade's grid.
+RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 normal)
+{
+	const float spacing = RavenFrameData.ProbeCascades[cascade].w;
 	const uint irradiance = asuint(RavenFrameData.Probes.x);
 	const uint distances = asuint(RavenFrameData.Probes.y);
-	if (irradiance == 0u)
-		return float4(0.0, 0.0, 0.0, 0.0);
-	for (uint cascade = 0; cascade < RAVEN_PROBE_CASCADES; ++cascade)
+	const float3 local = (biased - RavenFrameData.ProbeCascades[cascade].xyz) / spacing;
+	const int3 base = RavenProbeOrigin(cascade) + int3(floor(local));
+	const float3 between = frac(local);
+	// Every probe's light map is read in the normal's direction.
+	const float2 lightOffset = RavenProbeTileOffset(RAVEN_PROBE_IRRADIANCE, normal);
+	float4 sum = 0.0;
+	float weights = 0.0;
+	RavenProbeLight result;
+	result.Covered = 0.0;
+	for (uint corner = 0; corner < 8; ++corner)
+	{
+		const int3 offset = int3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+		const int3 cell = base + offset;
+		const uint2 tile = RavenProbeTile(cascade, RavenWrap(cell));
+		const float4 light = RavenSampleProbeTileAt(irradiance, tile, RavenIrradianceTile, lightOffset);
+		if (!RavenProbeHolds(light.a, cell))
+			continue;
+		const float3 trilinear = lerp(1.0 - between, between, float3(offset));
+		const float share = trilinear.x * trilinear.y * trilinear.z;
+		const float3 toProbe = float3(cell) * spacing - biased;
+		const float distance = length(toProbe);
+		const float3 direction = toProbe / max(distance, 1.0e-4);
+		// Probes behind the surface count little; a wrapped cosine keeps some light at grazing angles.
+		const float facing = (dot(direction, normal) + 1.0) * 0.5;
+		float weight = facing * facing + 0.2;
+		// The probe's mean distance and its square toward the point: past them, the point is likely hidden.
+		const float2 moments = RavenSampleProbeTile(distances, tile, RavenDistanceTile, RAVEN_PROBE_DISTANCE,
+			-direction).xy;
+		if (distance > moments.x)
+		{
+			const float variance = abs(moments.y - moments.x * moments.x);
+			const float gap = distance - moments.x;
+			const float visible = variance / (variance + gap * gap);
+			weight *= max(visible * visible * visible, 0.05);
+		}
+		weight = max(weight, 1.0e-6) * share;
+		sum += float4(light.rgb, RavenProbeSky(light.a, cell)) * weight;
+		weights += weight;
+		result.Covered += share;
+	}
+	const float4 mean = weights > 0.0 ? sum / weights : float4(0.0, 0.0, 0.0, 0.0);
+	result.Irradiance = mean.rgb;
+	result.Sky = mean.a;
+	return result;
+}
+
+// The light the probes give a surface at position facing normal, seen from toViewer (unit length). The finest cascade
+// whose probes surround the point is read, and within a cell of its edge faded into the next, so the cascades show no
+// seam; where its probes are missing, the next fills in. The point moves a little off the surface and toward the viewer first, so a surface does not hide itself from
+// its probes.
+RavenProbeLight RavenProbeIrradiance(float3 position, float3 normal, float3 toViewer)
+{
+	RavenProbeLight result;
+	result.Irradiance = 0.0;
+	result.Sky = 1.0;
+	result.Covered = 0.0;
+	if (asuint(RavenFrameData.Probes.x) == 0u)
+		return result;
+	float remaining = 1.0;
+	for (uint cascade = 0; cascade < RAVEN_PROBE_CASCADES && remaining > 1.0e-3; ++cascade)
 	{
 		const float spacing = RavenFrameData.ProbeCascades[cascade].w;
 		if (spacing <= 0.0)
 			break;
 		const float3 biased = position + (normal * 0.2 + toViewer * 0.8) * (0.25 * spacing);
 		const float3 local = (biased - RavenFrameData.ProbeCascades[cascade].xyz) / spacing;
-		if (any(local < 0.0) || any(local >= float3(RavenProbeGrid - 1)))
+		const float3 room = min(local, float3(RavenProbeGrid - 1) - local);
+		const float inside = min(room.x, min(room.y, room.z));
+		if (inside <= 0.0)
 			continue;
-		const int3 base = RavenProbeOrigin(cascade) + int3(floor(local));
-		const float3 between = frac(local);
-		float3 sum = 0.0;
-		float weights = 0.0;
-		float covered = 0.0;
-		for (uint corner = 0; corner < 8; ++corner)
-		{
-			const int3 offset = int3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
-			const int3 cell = base + offset;
-			const uint2 tile = RavenProbeTile(cascade, RavenWrap(cell, RavenProbeGrid));
-			const float4 light = RavenSampleProbeTile(irradiance, tile, RavenIrradianceTile, RAVEN_PROBE_IRRADIANCE, normal);
-			if (abs(light.a - RavenProbeTag(cell)) > 0.25)
-				continue;
-			const float3 trilinear = lerp(1.0 - between, between, float3(offset));
-			const float share = trilinear.x * trilinear.y * trilinear.z;
-			const float3 toProbe = float3(cell) * spacing - biased;
-			const float distance = length(toProbe);
-			const float3 direction = toProbe / max(distance, 1.0e-4);
-			// Probes behind the surface count little; a wrapped cosine keeps some light at grazing angles.
-			const float facing = (dot(direction, normal) + 1.0) * 0.5;
-			float weight = facing * facing + 0.2;
-			// The probe's mean distance and its square toward the point: past them, the point is likely hidden.
-			const float2 moments = RavenSampleProbeTile(distances, tile, RavenDistanceTile, RAVEN_PROBE_DISTANCE,
-				-direction).xy;
-			if (distance > moments.x)
-			{
-				const float variance = abs(moments.y - moments.x * moments.x);
-				const float gap = distance - moments.x;
-				const float visible = variance / (variance + gap * gap);
-				weight *= max(visible * visible * visible, 0.05);
-			}
-			weight = max(weight, 1.0e-6) * share;
-			sum += light.rgb * weight;
-			weights += weight;
-			covered += share;
-		}
-		return float4(weights > 0.0 ? sum / weights : float3(0.0, 0.0, 0.0), covered);
+		// Full weight a cell in from the edge; the rest, and what its missing probes cannot give, left to the coarser
+		// cascades.
+		const float share = remaining * saturate(inside);
+		const RavenProbeLight light = RavenProbeCascadeLight(cascade, biased, normal);
+		result.Irradiance += light.Irradiance * light.Covered * share;
+		result.Sky += (light.Sky - 1.0) * light.Covered * share;
+		result.Covered += light.Covered * share;
+		remaining -= share * light.Covered;
 	}
-	return float4(0.0, 0.0, 0.0, 0.0);
+	// Irradiance and sky as averages over the probes that held light; covered as their share.
+	if (result.Covered > 0.0)
+	{
+		result.Irradiance /= result.Covered;
+		result.Sky = 1.0 + (result.Sky - 1.0) / result.Covered;
+	}
+	return result;
 }
 
 #endif

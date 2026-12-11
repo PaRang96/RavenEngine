@@ -126,6 +126,16 @@ namespace
 				throw std::invalid_argument("--quality expects low, medium or high");
 			result.QualityGiven = true;
 		}
+		else if (option == "--gi")
+		{
+			const auto state = next("on or off");
+			if (state == "on")
+				result.Renderer.GlobalIllumination = true;
+			else if (state == "off")
+				result.Renderer.GlobalIllumination = false;
+			else
+				throw std::invalid_argument("--gi expects on or off");
+		}
 		else if (option == "--gpu")
 		{
 			const auto type = next("discrete or integrated");
@@ -216,7 +226,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--sharpening <0-1>] [--quality low|medium|high] [--gi on|off] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
 		"[--<game option>...]";
 }

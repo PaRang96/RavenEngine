@@ -19,6 +19,8 @@ RWTexture2D<float4> IrradianceAtlas;
 // How sharply a distance texel favours the rays nearest its direction: a cosine to this power. DDGI uses 50 with 256
 // rays; with 64 a wider lobe still reaches a ray from every texel.
 static const float DistanceSharpness = 20.0;
+// The most light a probe stores: half precision holds up to 65504.
+static const float LightLimit = 6.0e4;
 
 groupshared float4 RayLight[RAVEN_PROBE_RAYS];
 groupshared float3 RayDirection[RAVEN_PROBE_RAYS];
@@ -48,14 +50,15 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 	uint cascade;
 	int3 slot;
 	RavenUpdatedProbe(group.x, cascade, slot);
-	const float tag = RavenProbeTag(RavenProbeCell(cascade, slot));
+	const int3 cell = RavenProbeCell(cascade, slot);
+	const float tag = RavenProbeTag(cell);
 	const uint2 tile = RavenProbeTile(cascade, slot);
 	const uint2 irradianceCorner = tile * RavenIrradianceTile;
 	const uint2 distanceCorner = tile * RavenDistanceTile;
 	// Distances past two spacings count as two: the visibility test only needs to reach the neighbouring probes.
 	const float limit = 2.0 * RavenFrameData.ProbeCascades[cascade].w;
 	// The slot keeps its light only where it held this cell's probe.
-	const bool held = abs(IrradianceAtlas[irradianceCorner + 1].a - tag) < 0.25;
+	const bool held = RavenProbeHolds(IrradianceAtlas[irradianceCorner + 1].a, cell);
 	const float keep = held ? RAVEN_PROBE_HYSTERESIS : 0.0;
 
 	if (thread < RAVEN_PROBE_RAYS)
@@ -85,18 +88,22 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 	if (thread < RAVEN_PROBE_IRRADIANCE * RAVEN_PROBE_IRRADIANCE)
 	{
 		const float3 direction = TexelDirection(thread, RAVEN_PROBE_IRRADIANCE);
-		float3 sum = 0.0;
+		// The light, and the share of rays that left the copy and saw the sky (G3).
+		float4 sum = 0.0;
 		float weights = 0.0;
 		for (uint ray = 0; ray < RAVEN_PROBE_RAYS; ++ray)
 		{
 			const float weight = saturate(dot(direction, RayDirection[ray]));
-			sum += weight * RayLight[ray].rgb;
+			sum += weight * float4(RayLight[ray].rgb, RayLight[ray].w >= RavenProbeTraceLimit ? 1.0 : 0.0);
 			weights += weight;
 		}
 		const uint2 inner = uint2(thread % RAVEN_PROBE_IRRADIANCE, thread / RAVEN_PROBE_IRRADIANCE);
-		const float3 before = IrradianceAtlas[irradianceCorner + 1 + inner].rgb;
-		const float3 traced = weights > 1.0e-4 ? sum / weights : before;
-		Irradiance[thread] = float4(lerp(traced, before, keep), tag);
+		const float4 stored = IrradianceAtlas[irradianceCorner + 1 + inner];
+		const float4 before = float4(stored.rgb, RavenProbeSky(stored.a, cell));
+		const float4 traced = weights > 1.0e-4 ? sum / weights : before;
+		const float4 blended = lerp(traced, before, keep);
+		// Below half precision's largest value, so no probe turns infinite and spreads through the bounces.
+		Irradiance[thread] = float4(min(blended.rgb, LightLimit), tag + RavenProbeSkyScale * blended.a);
 	}
 	GroupMemoryBarrierWithGroupSync();
 
