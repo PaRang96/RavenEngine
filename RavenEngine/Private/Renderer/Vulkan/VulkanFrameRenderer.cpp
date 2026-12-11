@@ -463,7 +463,8 @@ namespace Raven
 		for (std::size_t slot = 0; slot < VulkanRenderGraph::FrameSlots; ++slot)
 		{
 			m_Ambient.BindTargets(slot, graph.GetView(m_AmbientTraced, slot), graph.GetView(m_AmbientBlurred, slot));
-			m_Probes.BindLightTarget(slot, graph.GetView(m_ProbeLight, slot));
+			m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::Light, slot, graph.GetView(m_ProbeLight, slot));
+			m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::Reflections, slot, graph.GetView(m_Reflections, slot));
 			std::array<VkImageView, VulkanBloom::MaxLevels> levels{};
 			for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 				levels[level] = graph.GetView(m_BloomLevels[level], slot);
@@ -500,6 +501,8 @@ namespace Raven
 		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		// The probes' light on the same texels, so the scene pass upsamples both by the same depths (G3).
 		m_ProbeLight = graph.AddImage({ "Probe light", AmbientFormat, {}, m_Quality.AmbientDivisor });
+		// And the glossy reflections (G5).
+		m_Reflections = graph.AddImage({ "Reflections", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		// Bloom's chain, each level half the size of the one before (V8), as many levels as the tier has (V10).
 		m_BloomLevels.resize(m_Quality.BloomLevels);
 		for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
@@ -585,14 +588,26 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientBlur(context); }, { m_AmbientBlurred } });
 		// The probes' light on the surfaces in the depth, at the same reduced size (G3).
 		graph.AddPass({ "Probe light", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
-			[this](const VulkanRenderGraph::PassContext& context) { RecordProbeLight(context); }, { m_ProbeLight } });
+			[this](const VulkanRenderGraph::PassContext& context)
+			{
+				RecordSurfacePass(context, VulkanProbes::SurfacePass::Light);
+			}, { m_ProbeLight } });
+		// The glossy reflections of the same surfaces, traced through the voxel copy (G5).
+		graph.AddPass({ "Reflections", {}, std::nullopt, false,
+			{ { m_SceneDepth, RenderImageRead::Compute }, { m_SceneColor, RenderImageRead::ComputePrevious },
+				{ m_ShadowAtlas, RenderImageRead::Compute } },
+			[this](const VulkanRenderGraph::PassContext& context)
+			{
+				RecordSurfacePass(context, VulkanProbes::SurfacePass::Reflections);
+			}, { m_Reflections } });
 		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		motion.Clear.color = { { 65504.0f, 65504.0f, 0.0f, 0.0f } };
 		graph.AddPass({ "Scene", { color, motion }, depth, false,
 			{ { m_ShadowAtlas, RenderImageRead::Fragment }, { m_LocalShadowAtlas, RenderImageRead::Fragment },
-				{ m_AmbientBlurred, RenderImageRead::Fragment }, { m_ProbeLight, RenderImageRead::Fragment } },
+				{ m_AmbientBlurred, RenderImageRead::Fragment }, { m_ProbeLight, RenderImageRead::Fragment },
+				{ m_Reflections, RenderImageRead::Fragment } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordScene(context); } });
 
 		// The scene's luminance, which automatic exposure adapts to (V5); it records nothing for a manual camera.
@@ -881,6 +896,9 @@ namespace Raven
 		// The probes' light where the light pass draws it (G3).
 		frameData.Probes.W = std::bit_cast<float>(LightsFromProbes(view) ? m_Graph->GetBindlessElement(m_ProbeLight, m_FrameIndex) :
 			0u);
+		// And the reflections where that pass traces them (G5).
+		frameData.Reflections.X = std::bit_cast<float>(Reflects(view) ?
+			m_Graph->GetBindlessElement(m_Reflections, m_FrameIndex) : 0u);
 		if (listed.Count + listed.DecalCount != 0)
 		{
 			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
@@ -1299,18 +1317,24 @@ namespace Raven
 			recording.Offsets->Probed);
 	}
 
-	void VulkanFrameRenderer::RecordProbeLight(const VulkanRenderGraph::PassContext& context) const
+	void VulkanFrameRenderer::RecordSurfacePass(const VulkanRenderGraph::PassContext& context,
+		VulkanProbes::SurfacePass pass) const
 	{
 		const auto& recording = m_Recording;
-		if (!LightsFromProbes(recording.View))
+		const bool reflections = pass == VulkanProbes::SurfacePass::Reflections;
+		if (reflections ? !Reflects(recording.View) : !LightsFromProbes(recording.View))
 			return;
-		VulkanProbes::LightConstants constants;
+		VulkanProbes::SurfaceConstants constants;
 		constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
 		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
 		constants.Width = m_Extent.width;
 		constants.Height = m_Extent.height;
-		m_Probes.RecordLight(context.Commands, context.Slot, recording.Bindless, recording.Slot->FrameSet, constants,
-			m_Graph->GetExtent(m_ProbeLight));
+		constants.Frame = m_FrameCount;
+		// The previous slot's lit image holds the previous frame once this renderer has drawn one, unless the camera cut.
+		if (reflections && m_FrameCount != 0 && !recording.Queue->ResetHistory)
+			constants.Previous = m_Graph->GetBindlessElement(m_SceneColor, VulkanRenderGraph::PreviousSlot(context.Slot));
+		m_Probes.RecordSurfacePass(pass, context.Commands, context.Slot, recording.Bindless, recording.Slot->FrameSet,
+			m_Voxels.GetSet(), constants, m_Graph->GetExtent(reflections ? m_Reflections : m_ProbeLight));
 	}
 
 	void VulkanFrameRenderer::RecordSky(const VulkanRenderGraph::PassContext& context) const
@@ -1515,6 +1539,7 @@ namespace Raven
 		const VkResult result = vkQueuePresentKHR(present, &presentation);
 		presenting.End();
 		m_FrameIndex = (m_FrameIndex + 1) % m_Frames.size();
+		++m_FrameCount;
 		if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
 			return false;
 		CheckVulkanResult(result, "vkQueuePresentKHR");

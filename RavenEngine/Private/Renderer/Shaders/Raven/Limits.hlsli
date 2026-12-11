@@ -95,6 +95,14 @@
 #define RAVEN_VOXEL_SET 3
 #define RAVEN_VOXEL_ALBEDO 0
 #define RAVEN_VOXEL_EMISSION 4
+// Metres a ray through the copy may go: past every level, so a walk ends where the copy does. A ray that went this far
+// saw the sky.
+#define RAVEN_VOXEL_TRACE_LIMIT 1.0e4
+
+// Glossy reflections (docs/GlobalIlluminationDesign.md, G5) give way to the probes' light from this roughness, fully at
+// the second, from which surfaces need no traced reflection.
+#define RAVEN_REFLECTION_ROUGH_START 0.4
+#define RAVEN_REFLECTION_ROUGH_END 0.8
 
 // The probe grids (docs/GlobalIlluminationDesign.md, T1, T2, G2): RAVEN_PROBE_CASCADES grids of RAVEN_PROBE_GRID_X x
 // _Y x _Z probes around the camera (Z up), the finest RAVEN_PROBE_SPACING metres apart and each cascade

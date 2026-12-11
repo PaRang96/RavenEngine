@@ -121,7 +121,8 @@ namespace Raven
 			check(image);
 			if (image == Output)
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' cannot read the output image");
-			if (read == RenderImageRead::FragmentPrevious && m_Images[image].Desc.Shared)
+			const bool previous = read == RenderImageRead::FragmentPrevious || read == RenderImageRead::ComputePrevious;
+			if (previous && m_Images[image].Desc.Shared)
 				throw std::invalid_argument("Render graph pass '" + pass.Name + "' reads the previous frame's copy of '" +
 					m_Images[image].Desc.Name + "', which is shared by every frame");
 			m_Images[image].Usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -342,13 +343,14 @@ namespace Raven
 			const auto& pass = m_Passes[index];
 			for (const auto& [image, read] : pass.Reads)
 			{
-				const auto stages = read == RenderImageRead::Compute ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR :
-					VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
+				const bool compute = read == RenderImageRead::Compute || read == RenderImageRead::ComputePrevious;
+				const bool previous = read == RenderImageRead::FragmentPrevious || read == RenderImageRead::ComputePrevious;
+				const auto stages = compute ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
 				// The previous frame wrote the other slot's copy earlier on the same queue, so a barrier
 				// orders this read after it.
 				use(image, { m_Images[image].Depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL :
 					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR, false }, false,
-					read == RenderImageRead::FragmentPrevious ? PreviousSlot(slot) : slot);
+					previous ? PreviousSlot(slot) : slot);
 			}
 			// A compute write covers the whole image, so its earlier contents are discarded.
 			for (const auto image : pass.ComputeWrites)

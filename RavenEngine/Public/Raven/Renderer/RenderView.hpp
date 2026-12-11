@@ -32,5 +32,8 @@ namespace Raven
 		// The shaded scene with GI's probes drawn as small spheres, each lit by the light it holds (T8, G2). Needs the
 		// voxel copy.
 		Probes,
+		// The light each surface reflects, before its own Fresnel and colour: the glossy reflections traced through the
+		// voxel copy, the probes' light on rough surfaces, the sky where neither reaches (G5). Needs the voxel copy.
+		Reflections,
 	};
 }

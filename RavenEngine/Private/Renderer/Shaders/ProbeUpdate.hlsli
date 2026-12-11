@@ -5,10 +5,6 @@
 
 #include "Raven/Limits.hlsli"
 
-// Metres a ray may go: past every level of the voxel copy, so the walk ends where the copy does. A ray that went this
-// far saw the sky.
-static const float RavenProbeTraceLimit = 1.0e4;
-
 // RAVEN_PROBE_RAYS rays per update, in update order: RGB the light arriving along the ray in cd/m², W how far it went.
 [[vk::binding(RAVEN_PROBE_RAY_BINDING, RAVEN_PROBE_SET)]] RWStructuredBuffer<float4> RavenProbeRays;
 

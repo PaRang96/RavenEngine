@@ -327,7 +327,7 @@ namespace Raven
 		  m_Probes(m_Device, m_Timeline, m_TextureDescriptors, m_Voxels.IsAvailable(), m_FrameLayout.Get(), m_Voxels.GetLayout(),
 			  { m_Shaders.Get(ShaderProgram::ProbeTrace), m_Shaders.Get(ShaderProgram::ProbeBlend),
 			  m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ProbeViewFragment),
-			  m_Shaders.Get(ShaderProgram::ProbeLight) })
+			  m_Shaders.Get(ShaderProgram::ProbeLight), m_Shaders.Get(ShaderProgram::Reflections) })
 	{
 		Log(LogLevel::Info, std::string("Selected GPU: ") + m_PhysicalDevice.Properties.deviceName +
 			(m_PhysicalDevice.Driver.empty() ? "" : " (" + m_PhysicalDevice.Driver + ")"));
@@ -653,7 +653,8 @@ namespace Raven
 			m_Probes.ReplacePipelines({ WordsOf(m_Shaders, probes, ShaderProgram::ProbeTrace),
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeBlend), {},
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment),
-				WordsOf(m_Shaders, probes, ShaderProgram::ProbeLight) });
+				WordsOf(m_Shaders, probes, ShaderProgram::ProbeLight),
+				WordsOf(m_Shaders, probes, ShaderProgram::Reflections) });
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -1216,7 +1217,7 @@ namespace Raven
 	{
 		if (view == RenderView::Voxels)
 			return m_Impl->m_Voxels.IsAvailable();
-		if (view == RenderView::Probes)
+		if (view == RenderView::Probes || view == RenderView::Reflections)
 			return m_Impl->m_Probes.IsAvailable();
 		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.FillModeNonSolid;
 	}

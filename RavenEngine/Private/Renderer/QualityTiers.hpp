@@ -30,6 +30,9 @@ namespace Raven
 		// RAVEN_PROBE_MAX_UPDATES. Medium keeps two grids and traces half as many. The probe view keeps them at any tier.
 		std::uint32_t ProbeCascades = RAVEN_PROBE_CASCADES;
 		std::uint32_t ProbeUpdates = RAVEN_PROBE_MAX_UPDATES;
+		// Glossy reflections traced through the voxel copy (GI-C (b), GI-F, G5), at ambient occlusion's size; they need
+		// the probes.
+		bool Reflections = true;
 	};
 
 	// The tier for quality; with globalIllumination off (RendererConfig), no probes outside the probe view.
@@ -51,6 +54,7 @@ namespace Raven
 			tier.Voxels = false;
 			tier.ProbeCascades = 0;
 			tier.ProbeUpdates = 0;
+			tier.Reflections = false;
 			break;
 		case GraphicsQuality::Medium:
 			tier.Sun.Distance = 100.0f;
@@ -64,7 +68,10 @@ namespace Raven
 			break;
 		}
 		if (!globalIllumination)
+		{
 			tier.ProbeCascades = tier.ProbeUpdates = 0;
+			tier.Reflections = false;
+		}
 		return tier;
 	}
 

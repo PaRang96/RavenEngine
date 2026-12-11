@@ -43,7 +43,7 @@ namespace Raven
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,
 		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineEdges,
-		VoxelizeVertex, VoxelizeFragment, VoxelViewFragment, ProbeTrace, ProbeBlend, ProbeViewFragment, ProbeLight, Count
+		VoxelizeVertex, VoxelizeFragment, VoxelViewFragment, ProbeTrace, ProbeBlend, ProbeViewFragment, ProbeLight, Reflections, Count
 	};
 
 	// The pipelines a reloaded program replaces together (docs/HotReloadDesign.md, H2). Full-screen programs

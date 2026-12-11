@@ -94,7 +94,7 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 		for (uint ray = 0; ray < RAVEN_PROBE_RAYS; ++ray)
 		{
 			const float weight = saturate(dot(direction, RayDirection[ray]));
-			sum += weight * float4(RayLight[ray].rgb, RayLight[ray].w >= RavenProbeTraceLimit ? 1.0 : 0.0);
+			sum += weight * float4(RayLight[ray].rgb, RayLight[ray].w >= RAVEN_VOXEL_TRACE_LIMIT ? 1.0 : 0.0);
 			weights += weight;
 		}
 		const uint2 inner = uint2(thread % RAVEN_PROBE_IRRADIANCE, thread / RAVEN_PROBE_IRRADIANCE);

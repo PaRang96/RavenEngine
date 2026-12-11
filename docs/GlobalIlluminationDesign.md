@@ -284,3 +284,25 @@ Measured again with 512, GI off and on alternating, two trials each: Overlook 63
 Frames with GI were first thought to shimmer: two screenshots a second apart differed in 2% of their values. The same happened with the probes frozen and a GPU-only load in their place, and not at a steady 60 FPS. Screenshots 20 frames apart land on opposite halves of TAA's eight jitter positions, whose settled images differ this much in any build; at 120 Hz the two had happened to land 120 frames apart. Compared on the same jitter position, GI adds the small noise above.
 
 What G3 and G4 leave for later: the light pass does not see normal maps; probes inside walls are still not moved or switched off (Hall's floor probes are dark, but their distance maps keep them from lighting anything); a moving sun and a torch are not yet shown (the exit checklist's item 2); the Windows build and its timings.
+
+### G5 — Glossy reflections (2026-12-11, built on macOS)
+
+- **The pass.** `Reflections.comp.hlsl` runs after the probe light pass at ambient occlusion's reduced size, on the same texels and surfaces (`ReducedSurface.hlsli`, now shared with `ProbeLight.comp.hlsl`). Each texel's surface sends one ray through the voxel copy along the view's mirror direction, turned by up to 0.08 rad each frame so TAA blends the voxels' steps. The image holds the light the ray brings back, and in alpha whether it left the copy for the sky. The scene pass upsamples it with ambient occlusion's depth weights (`RavenUpsampleReduced`) and adds the sky's reflection, along its own direction and at its own roughness, for the share that escaped. F7's "reflections" view shows the reflected light alone.
+- **Rough surfaces.** From roughness 0.4 the traced reflection gives way to the probes' light, fully at 0.8 (`RAVEN_REFLECTION_ROUGH_START` and `_END`, `Limits.hlsli`); above that the scene pass does not read the image. Before G5 every surface under the probes reflected the sky scaled by the share of it the probes saw; now a hall's pillars and floor reflect the hall.
+- **Where the ray's light comes from.** Where the hit is a surface the view shows (its depth within a voxel and a half of the hit), the previous frame's lit image there, which has every light, shadow and material detail (`RenderImageRead::ComputePrevious`, a compute read of an image's previous slot). Elsewhere it is lit like the probes' rays, with two savings: no local lights, whose walks, one per light, cost Hall 12 ms on the M1 Pro (the probes still bring their bounce), and the sun's shadow cascade where one covers the hit, a walk toward the sun only where none does.
+- **Reach.** A ray walks at most 16 m. Past that, still inside the copy, it takes the probes' light ahead for a surface facing along the ray, less the sky's share, which the scene pass adds. Rays through open air cost Overlook 3 ms before this.
+- **Only where needed.** The scene image's alpha now carries the roughness each opaque surface was lit with (blended pipelines keep their opacity, specialization constant 2). A texel traces only where the previous frame shows a surface smoother than 0.8 at or beside its place.
+- **Normals.** The mirror direction is about the normal rebuilt from depth, as in G3, so normal maps do not yet bend reflections.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, reflections on and off alternating, two trials each, the same session):
+
+| Scene | GI, no reflections | GI with reflections | Cost | Of it, the compute passes |
+| --- | --- | --- | --- | --- |
+| Overlook | 53.1–53.2 FPS, 18.8 ms | 43.2 FPS, 23.1 ms | 4.3 ms | 2.4 ms |
+| Hall | 43.6 FPS, 22.9 ms | 35.6 FPS, 28.1 ms | 5.2 ms | 4.1 ms |
+
+GI-F's 1.0 ms on the laptop is about 4 ms on this Mac (section 9's factor), so Overlook is near it and Hall over it; section 9's guard (53.4 and 41.9 FPS) is missed by both. Following the owner's rule for G4, the tier is not lowered for the M1 Pro: the Mac's numbers are recorded as its limit, and the laptop's measurement decides. The rest of Overlook's cost is in the scene pass (1.9 ms), which reads the image even where the surface turns out rough; Hall's is mostly the walk, with short rays between close walls but many of them. The pass's own timestamps cannot be read on the Mac: with this compute pass between render passes, KosmicKrisp's timer reports nonsense for it and the scene pass, so these numbers come from frame rates, and "the compute passes" from the depth pass's time, into which the Mac folds the compute work after it.
+
+Seen: Hall's floor reflects its lit pillars and lamps instead of the night sky; the image is 5% brighter, its pixels moving by 4.7 of 255 on average. Overlook's ground and roofs are rough, so it moves by 0.4.
+
+What G5 leaves for later: medium runs at ambient occlusion's half resolution, not GI-F's quarter (the scene pass's upsampling is shared with ambient occlusion's size); normal maps; moving objects reflect their voxels' lag (G5b); the scene pass's read where a surface turns out rough; the Windows build and its timings.

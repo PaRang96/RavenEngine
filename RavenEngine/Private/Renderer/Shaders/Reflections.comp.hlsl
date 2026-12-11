@@ -1,0 +1,174 @@
+// Glossy reflections (docs/GlobalIlluminationDesign.md, GI-C (b), G5), at ambient occlusion's reduced size
+// (ReducedSurface.hlsli). From each texel's surface one ray walks the voxel copy along the view's mirror direction about
+// the surface's normal, turned a little each frame so that TAA blends the voxels' steps. In rgb, the light the ray brings
+// back from what it hits, black where it hits nothing; in alpha, 1 where it left the copy, so the scene pass adds the sky
+// along its own reflected direction and at the surface's roughness. The scene pass gives rough surfaces the probes' light
+// instead.
+//
+// Where the hit is a surface the view shows, its light is the previous frame's lit image there, which has every light,
+// shadow and material detail. Elsewhere it is lit as the probes' rays light theirs (VoxelLight.hlsli), with two savings:
+// no local lights, whose walks, one per light, cost Hall 12 ms on the M1 Pro, while the probes still carry their bounce;
+// and the sun's shadow cascades where they cover the hit, before a walk toward the sun. A ray goes at most Reach metres:
+// past that, the light ahead is the probes' there, less their sky, which the scene pass adds in its own direction. Rays
+// that went on through open air cost Overlook 3 ms.
+#include "Raven/Bindless.hlsli"
+#include "Raven/Frame.hlsli"
+
+[[vk::binding(0, 1)]] ConstantBuffer<RavenFrameRecord> RavenFrameData;
+// The frame's local lights: those reaching the view, then those reaching only the probe grids (G4).
+[[vk::binding(1, 1)]] StructuredBuffer<RavenLightData> RavenLights;
+[[vk::binding(0, 2)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Output;
+
+#include "Raven/Voxels.hlsli"
+#include "Raven/Probes.hlsli"
+#include "VoxelLight.hlsli"
+#include "ReducedSurface.hlsli"
+#include "Shadows.hlsli"
+
+// How far, in radians, a ray may turn from the mirror direction: about a finest voxel seen from 3 m.
+static const float Spread = 0.08;
+// Metres a ray walks the voxel copy.
+static const float Reach = 16.0;
+
+// A point in the unit disc from a texel and a frame count, by an integer hash (Wang's).
+float2 DiscPoint(uint2 texel, uint frame)
+{
+	uint hash = texel.x * 1973u + texel.y * 9277u + frame * 26699u;
+	hash = (hash ^ 61u) ^ (hash >> 16);
+	hash *= 9u;
+	hash ^= hash >> 4;
+	hash *= 0x27d4eb2du;
+	hash ^= hash >> 15;
+	const float angle = float(hash & 0xffffu) * (2.0 * RavenPi / 65536.0);
+	const float radius = sqrt(float(hash >> 16) / 65536.0);
+	return radius * float2(cos(angle), sin(angle));
+}
+
+// The light the previous frame's image shows at a hit, where the depth shows the hit's surface at its place this frame
+// (within a voxel and a half) and the place was in the previous view; false elsewhere.
+bool SeenLight(float3 position, float voxel, out float3 light)
+{
+	light = 0.0;
+	if (Constants.Previous == 0u)
+		return false;
+	const float4 clip = RavenFrameData.ViewProjection[0] * position.x + RavenFrameData.ViewProjection[1] * position.y +
+		RavenFrameData.ViewProjection[2] * position.z + RavenFrameData.ViewProjection[3];
+	if (clip.w <= 0.0 || any(abs(clip.xy) >= clip.w))
+		return false;
+	const int2 pixel = int2((clip.xy / clip.w * 0.5 + 0.5) * float2(Constants.Width, Constants.Height));
+	const float depth = DepthAt(pixel);
+	const float3 camera = RavenFrameData.CameraPosition.xyz;
+	if (depth == 0.0 || abs(distance(WorldAt(pixel, depth), camera) - distance(position, camera)) > 1.5 * voxel)
+		return false;
+	const float4 previous = RavenFrameData.PreviousViewProjection[0] * position.x +
+		RavenFrameData.PreviousViewProjection[1] * position.y + RavenFrameData.PreviousViewProjection[2] * position.z +
+		RavenFrameData.PreviousViewProjection[3];
+	if (previous.w <= 0.0 || any(abs(previous.xy) >= previous.w))
+		return false;
+	// The image is exposed; the exposure barely moves between frames.
+	light = RavenTextures[Constants.Previous].SampleLevel(RavenSamplers[0], previous.xy / previous.w * 0.5 + 0.5, 0.0).rgb /
+		RavenFrameData.Exposure.x;
+	return true;
+}
+
+// Whether a texel's surface may need a reflection: the previous frame's image shows a surface smooth enough to show one
+// (its alpha, RavenOutput) at or beside the texel's place, a texel away on each side, since the scene pass blends the
+// texels around a pixel. True where that frame shows none of it.
+bool NeedsReflection(float3 position, int block)
+{
+	if (Constants.Previous == 0u)
+		return true;
+	const float4 previous = RavenFrameData.PreviousViewProjection[0] * position.x +
+		RavenFrameData.PreviousViewProjection[1] * position.y + RavenFrameData.PreviousViewProjection[2] * position.z +
+		RavenFrameData.PreviousViewProjection[3];
+	if (previous.w <= 0.0 || any(abs(previous.xy) >= previous.w))
+		return true;
+	const int2 size = int2(Constants.Width, Constants.Height);
+	const int2 pixel = int2((previous.xy / previous.w * 0.5 + 0.5) * float2(size));
+	float smoothest = 1.0;
+	[unroll]
+	for (int y = -1; y <= 1; ++y)
+		[unroll]
+		for (int x = -1; x <= 1; ++x)
+			smoothest = min(smoothest,
+				RavenTextures[Constants.Previous].Load(int3(clamp(pixel + int2(x, y) * block, 0, size - 1), 0)).a);
+	return smoothest < RAVEN_REFLECTION_ROUGH_END;
+}
+
+// Whether the sun reaches a voxel face (G5): through the shadow cascade that covers it, or a walk toward the sun where
+// none does.
+bool SunReaches(float3 surface, float3 n, float size)
+{
+	const float viewDepth = RavenViewDepth(surface);
+	const uint cascade = RavenShadowCascadeAt(viewDepth);
+	if (viewDepth > 0.0 && cascade < asuint(RavenFrameData.Shadow.y))
+	{
+		const float lit = RavenShadowCascade(cascade, surface + n * size);
+		if (lit >= 0.0)
+			return lit > 0.5;
+	}
+	return RavenVoxelSunReaches(surface, n, size);
+}
+
+// The light leaving a hit voxel that the view does not show, back along the ray.
+float3 UnseenLight(float3 origin, float3 direction, RavenVoxelHit hit)
+{
+	const float3 surface = origin + direction * hit.Distance;
+	const float size = RavenFrameData.VoxelLevels[hit.Level].w;
+	const float facing = saturate(dot(hit.Normal, -RavenFrameData.SunDirection.xyz));
+	float3 light = RavenProbeIrradiance(surface, hit.Normal, -direction).Irradiance;
+	if (facing > 0.0 && SunReaches(surface, hit.Normal, size))
+		light += RavenFrameData.SunIlluminance.rgb * facing / RavenPi;
+	return RavenLoadVoxel(hit.Level, hit.Cell).rgb * light + RavenLoadVoxelEmission(hit.Level, hit.Cell);
+}
+
+// Past the ray's reach, inside the copy: the light ahead, as the probes there hold it for a surface facing along the
+// ray (the sky's where they hold none), less the sky's share of it, which goes in alpha for the scene pass to add.
+float4 FarLight(float3 position, float3 direction)
+{
+	const RavenProbeLight probes = RavenProbeIrradiance(position, direction, -direction);
+	const uint diffuseMap = asuint(RavenFrameData.Environment.y);
+	const float3 sky = asuint(RavenFrameData.Environment.x) != 0u ? RavenSampleEquirect(diffuseMap, direction, 0.0) :
+		RavenFrameData.SkyLuminance.rgb;
+	const float3 light = lerp(sky, probes.Irradiance, probes.Covered);
+	const float share = lerp(1.0, probes.Sky, probes.Covered);
+	return float4(max(light - sky * share, 0.0), share);
+}
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+	uint2 size;
+	Output.GetDimensions(size.x, size.y);
+	if (any(id.xy >= size))
+		return;
+	const int block = ReducedBlock(size.x);
+	const ReducedSurface surface = ReducedSurfaceAt(int2(id.xy), block);
+	// A surface outside the copy sees only the sky, and a rough one needs nothing traced; one ray's start is the voxel in
+	// front of its surface's, so it does not hit its own.
+	const float voxel = surface.Found && NeedsReflection(surface.Position, block) ?
+		RavenVoxelSizeAt(surface.Position, RavenFrameData.VoxelLevels) : 0.0;
+	if (voxel <= 0.0)
+	{
+		Output[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
+	const float3 mirror = reflect(-surface.ToViewer, surface.Normal);
+	const float3 side = normalize(cross(mirror, abs(mirror.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
+	const float2 turn = DiscPoint(id.xy, Constants.Frame) * Spread;
+	const float3 direction = normalize(mirror + side * turn.x + cross(mirror, side) * turn.y);
+	const float3 origin = surface.Position + surface.Normal * voxel;
+	const RavenVoxelHit hit = RavenTraceVoxels(origin, direction, Reach, RavenFrameData.VoxelLevels);
+	if (!hit.Hit)
+	{
+		// Out of the copy, the sky; still inside it, the probes' light ahead.
+		const float3 end = origin + direction * Reach;
+		Output[id.xy] = RavenVoxelSizeAt(end, RavenFrameData.VoxelLevels) > 0.0 ? FarLight(end, direction) :
+			float4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
+	float3 light;
+	if (!SeenLight(origin + direction * hit.Distance, RavenFrameData.VoxelLevels[hit.Level].w, light))
+		light = UnseenLight(origin, direction, hit);
+	Output[id.xy] = float4(light, 0.0);
+}

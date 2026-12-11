@@ -83,6 +83,9 @@ struct RavenFrameRecord
 	// view's surfaces, the reduced image's bindless element (G3, asuint), 0 where the scene pass lights from the sky
 	// alone.
 	float4 Probes;
+	// Glossy reflections (G5, Reflections.comp.hlsl): X the reduced image's bindless element (asuint), 0 where the scene
+	// pass reflects the sky alone.
+	float4 Reflections;
 };
 
 // World to one shadow tile's clip space (V6b), as four columns.

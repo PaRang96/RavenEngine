@@ -35,7 +35,8 @@ namespace Raven
 			offsetof(FrameUniformData, LocalShadows), offsetof(FrameUniformData, AmbientOcclusion),
 			offsetof(FrameUniformData, Fog), offsetof(FrameUniformData, FogColor), offsetof(FrameUniformData, Outline),
 			offsetof(FrameUniformData, Mask), offsetof(FrameUniformData, MaskArea),
-			offsetof(FrameUniformData, VoxelLevels), offsetof(FrameUniformData, ProbeCascades), offsetof(FrameUniformData, Probes) };
+			offsetof(FrameUniformData, VoxelLevels), offsetof(FrameUniformData, ProbeCascades), offsetof(FrameUniformData, Probes),
+			offsetof(FrameUniformData, Reflections) };
 	}
 
 	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):
@@ -379,7 +380,10 @@ namespace Raven
 			CheckShaderInterface(words, VulkanProbes::GetViewFragmentInterface());
 			break;
 		case ShaderProgram::ProbeLight:
-			CheckShaderInterface(words, VulkanProbes::GetLightInterface());
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::Light));
+			break;
+		case ShaderProgram::Reflections:
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::Reflections));
 			break;
 		default:
 			// A new program needs its own check and group here and in ApplyShaderReloads. This runs on

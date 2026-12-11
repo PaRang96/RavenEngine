@@ -428,6 +428,7 @@ namespace Raven
 			case RenderView::AmbientOcclusion: return VulkanFrameDebugView::AmbientOcclusion;
 			case RenderView::Roughness: return VulkanFrameDebugView::Roughness;
 			case RenderView::Metallic: return VulkanFrameDebugView::Metallic;
+			case RenderView::Reflections: return VulkanFrameDebugView::Reflections;
 			default: return VulkanFrameDebugView::None;
 			}
 		}
@@ -445,30 +446,42 @@ namespace Raven
 			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic ||
 				view == RenderView::Voxels;
 		}
-		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or the voxel or probe view shows it.
+		// The views that show GI's parts, which turn them on at any tier (T8).
+		static bool ShowsGlobalIllumination(RenderView view) noexcept
+		{
+			return view == RenderView::Voxels || view == RenderView::Probes || view == RenderView::Reflections;
+		}
+		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or a GI view shows it.
 		bool KeepsVoxels(RenderView view) const noexcept
 		{
-			return m_Voxels.IsAvailable() && (m_Quality.Voxels || view == RenderView::Voxels || view == RenderView::Probes);
+			return m_Voxels.IsAvailable() && (m_Quality.Voxels || ShowsGlobalIllumination(view));
 		}
-		// The probe grids the frame keeps and how many probes it updates: the tier's (T7), or high's while the probe view
-		// shows them; none without the voxel copy.
+		// The probe grids the frame keeps and how many probes it updates: the tier's (T7), or high's while the probe or
+		// reflection view shows them; none without the voxel copy.
 		std::array<std::uint32_t, 2> GetProbeBudget(RenderView view) const noexcept
 		{
 			if (!m_Probes.IsAvailable() || !KeepsVoxels(view))
 				return { 0, 0 };
-			if (view == RenderView::Probes && m_Quality.ProbeCascades == 0)
+			if ((view == RenderView::Probes || view == RenderView::Reflections) && m_Quality.ProbeCascades == 0)
 				return { RAVEN_PROBE_CASCADES, RAVEN_PROBE_MAX_UPDATES };
 			return { m_Quality.ProbeCascades, m_Quality.ProbeUpdates };
 		}
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
-		void RecordProbeLight(const VulkanRenderGraph::PassContext& context) const;
+		// The passes on the view's surfaces at ambient occlusion's size: the probes' light (G3) and the reflections (G5).
+		void RecordSurfacePass(const VulkanRenderGraph::PassContext& context, VulkanProbes::SurfacePass pass) const;
 		// Whether the frame lights its surfaces from the probes (G3): it keeps probe grids and has the depth prepass the
 		// light pass reads.
 		bool LightsFromProbes(RenderView view) const noexcept
 		{
 			return UsesDepthPrepass(view) && GetProbeBudget(view)[0] != 0;
+		}
+		// Whether it traces glossy reflections (G5): the tier has them or the reflection view shows them, and the probes
+		// light the surfaces.
+		bool Reflects(RenderView view) const noexcept
+		{
+			return (m_Quality.Reflections || view == RenderView::Reflections) && LightsFromProbes(view);
 		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
@@ -546,6 +559,7 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
 		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
 		VulkanRenderGraph::ImageId m_ProbeLight = 0;
+		VulkanRenderGraph::ImageId m_Reflections = 0;
 		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
@@ -565,5 +579,7 @@ namespace Raven
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;
+		// Frames rendered, which turns the reflections' rays (G5).
+		std::uint32_t m_FrameCount = 0;
 	};
 }

@@ -242,6 +242,21 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 	return result;
 }
 
+// The voxel size of the finest filled level holding a point, 0 outside every level.
+float RavenVoxelSizeAt(float3 position, float4 levels[RAVEN_VOXEL_LEVELS])
+{
+	for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
+	{
+		const float size = levels[level].w;
+		if (size <= 0.0)
+			continue;
+		const float3 voxel = (position - levels[level].xyz) / size;
+		if (all(voxel >= 0.0) && all(voxel < float(RAVEN_VOXEL_RESOLUTION)))
+			return size;
+	}
+	return 0.0;
+}
+
 // What Voxelize.vert.hlsl writes and Voxelize.frag.hlsl reads: the lit stage's colour, UV, texture and material
 // locations, then the position in the level's voxels and the level.
 struct RavenVoxelizeVarying

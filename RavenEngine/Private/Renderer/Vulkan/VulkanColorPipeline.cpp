@@ -98,10 +98,12 @@ namespace Raven
 
 		// Fragment specialization constant 0 turns on the cut-out discard, in sprites (Sprite.frag.hlsl) and lit
 		// materials (Raven/Material.hlsli) alike; constant 1 turns on the overdraw count, in the engine's sprite and
-		// shaded programs (Sprite.frag.hlsl, Color.frag.hlsl).
-		const std::array<VkBool32, 2> constants{ desc.Cutout ? VK_TRUE : VK_FALSE, desc.Overdraw ? VK_TRUE : VK_FALSE };
-		const std::array<VkSpecializationMapEntry, 2> entries{ { { 0, 0, sizeof(VkBool32) },
-			{ 1, sizeof(VkBool32), sizeof(VkBool32) } } };
+		// shaded programs (Sprite.frag.hlsl, Color.frag.hlsl); constant 2 tells lit materials their alpha blends, so it
+		// stays their opacity rather than their roughness (Raven/Material.hlsli, GI G5).
+		const std::array<VkBool32, 3> constants{ desc.Cutout ? VK_TRUE : VK_FALSE, desc.Overdraw ? VK_TRUE : VK_FALSE,
+			state.Blends ? VK_TRUE : VK_FALSE };
+		const std::array<VkSpecializationMapEntry, 3> entries{ { { 0, 0, sizeof(VkBool32) },
+			{ 1, sizeof(VkBool32), sizeof(VkBool32) }, { 2, 2 * sizeof(VkBool32), sizeof(VkBool32) } } };
 		const VkSpecializationInfo specialization{ static_cast<std::uint32_t>(entries.size()), entries.data(),
 			sizeof(constants), constants.data() };
 		const VkVertexInputBindingDescription binding{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX };
@@ -126,7 +128,7 @@ namespace Raven
 		pipeline.Layout = m_Handles.Layout;
 		pipeline.VertexWords = desc.VertexWords;
 		pipeline.FragmentWords = desc.FragmentWords;
-		pipeline.FragmentSpecialization = desc.Cutout || desc.Overdraw ? &specialization : nullptr;
+		pipeline.FragmentSpecialization = desc.Cutout || desc.Overdraw || state.Blends ? &specialization : nullptr;
 		pipeline.Bindings = std::span(&binding, 1);
 		pipeline.Attributes = attributes;
 		pipeline.Polygon = state.Polygon;

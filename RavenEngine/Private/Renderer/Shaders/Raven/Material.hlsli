@@ -261,11 +261,18 @@ float2 RavenMotion(RavenFragmentInput input)
 	return (current - previous) * 0.5;
 }
 
-// A scene fragment program's result: the color and the surface's motion.
+// Set by the engine's blended lit pipelines, whose alpha is the surface's opacity, which blending needs.
+[[vk::constant_id(2)]] const bool RavenMaterialBlended = false;
+// The roughness RavenShade last lit with, which an opaque surface writes in the scene image's alpha (RavenOutput): the
+// next frame's reflections are traced only where it is smooth enough to show them (G5). 1 where RavenShade lit nothing.
+static float RavenShadedRoughness = 1.0;
+
+// A scene fragment program's result: the color and the surface's motion. An opaque surface's alpha carries the
+// roughness it was lit with (RavenShadedRoughness); a blended one's, its opacity.
 RavenSceneOutput RavenOutput(RavenFragmentInput input, float4 color)
 {
 	RavenSceneOutput output;
-	output.Color = color;
+	output.Color = RavenMaterialBlended ? color : float4(color.rgb, RavenShadedRoughness);
 	output.Motion = RavenMotion(input);
 	return output;
 }
@@ -316,6 +323,39 @@ float3 RavenMaskSurface(RavenFragmentInput input, float3 color)
 	return lerp(hidden, color, shown);
 }
 
+// One of the reduced images at this pixel (half resolution at high quality, V10), upsampled by depth so a near
+// surface's values do not spill onto the far one beside it, and the ambient occlusion it receives (V7), 0 closed to 1
+// open. All the reduced images' texels stand for the same pixels, so ambient occlusion's depths weigh them all. image is
+// a bindless element, 0 for none, which gives zero.
+float4 RavenUpsampleReduced(RavenFragmentInput input, uint image, out float occlusion)
+{
+	const uint element = asuint(RavenFrameData.AmbientOcclusion.x);
+	const float depth = RavenViewDepth(input.WorldPosition);
+	const float2 size = RavenFrameData.AmbientOcclusion.zw;
+	// The reduced image's texels around this pixel, and how far between them it sits.
+	const float2 position = input.Position.xy / RavenFrameData.AmbientOcclusion.y - 0.5;
+	const float2 base = floor(position);
+	const float2 f = position - base;
+	float sum = 0.0;
+	float4 imageSum = 0.0;
+	float weights = 0.0;
+	[unroll]
+	for (uint corner = 0; corner < 4; ++corner)
+	{
+		const float2 offset = float2(corner & 1u, corner >> 1u);
+		const int2 texel = int2(clamp(base + offset, 0.0, size - 1.0));
+		const float2 value = RavenTextures[element].Load(int3(texel, 0)).xy;
+		const float2 bilinear = lerp(1.0 - f, f, offset);
+		const float weight = bilinear.x * bilinear.y * exp(-abs(value.y - depth) / (0.05 * depth)) + 1.0e-4;
+		sum += value.x * weight;
+		if (image != 0u)
+			imageSum += RavenTextures[image].Load(int3(texel, 0)) * weight;
+		weights += weight;
+	}
+	occlusion = sum / weights;
+	return imageSum / weights;
+}
+
 // What the reduced images give this pixel (RavenReducedLighting).
 struct RavenReducedLight
 {
@@ -325,49 +365,37 @@ struct RavenReducedLight
 	// receives, a how much of the sky's reflections reach it; valid only if Lit.
 	float4 Light;
 	bool Lit;
+	// Whether the glossy reflections were traced (G5, Reflections.comp.hlsl); RavenReducedReflection reads them.
+	bool Reflects;
 };
 
-// Ambient occlusion and the probes' light at this pixel: the reduced images (half resolution at high quality, V10)
-// upsampled by depth, so a near surface's values do not spill onto the far one beside it. Both images' texels stand for
-// the same pixels, so ambient occlusion's depths weigh both. Occlusion 1 and no light where there are none (views
-// without the depth prepass, transparent surfaces drawn after it, no probes).
+// Ambient occlusion and the probes' light at this pixel. Occlusion 1, no light and no reflections where there are none
+// (views without the depth prepass, transparent surfaces drawn after it, no probes).
 RavenReducedLight RavenReducedLighting(RavenFragmentInput input)
 {
 	RavenReducedLight result;
 	result.Occlusion = 1.0;
 	result.Light = float4(0.0, 0.0, 0.0, 1.0);
 	result.Lit = false;
-	const uint element = asuint(RavenFrameData.AmbientOcclusion.x);
-	if (element == 0u)
+	result.Reflects = false;
+	if (asuint(RavenFrameData.AmbientOcclusion.x) == 0u)
 		return result;
 	const uint light = asuint(RavenFrameData.Probes.w);
 	result.Lit = light != 0u;
-	const float depth = RavenViewDepth(input.WorldPosition);
-	const float2 size = RavenFrameData.AmbientOcclusion.zw;
-	// The reduced image's texels around this pixel, and how far between them it sits.
-	const float2 position = input.Position.xy / RavenFrameData.AmbientOcclusion.y - 0.5;
-	const float2 base = floor(position);
-	const float2 f = position - base;
-	float sum = 0.0;
-	float4 lightSum = 0.0;
-	float weights = 0.0;
-	[unroll]
-	for (uint corner = 0; corner < 4; ++corner)
-	{
-		const float2 offset = float2(corner & 1u, corner >> 1u);
-		const int2 texel = int2(clamp(base + offset, 0.0, size - 1.0));
-		const float2 value = RavenTextures[NonUniformResourceIndex(element)].Load(int3(texel, 0)).xy;
-		const float2 bilinear = lerp(1.0 - f, f, offset);
-		const float weight = bilinear.x * bilinear.y * exp(-abs(value.y - depth) / (0.05 * depth)) + 1.0e-4;
-		sum += value.x * weight;
-		if (result.Lit)
-			lightSum += RavenTextures[NonUniformResourceIndex(light)].Load(int3(texel, 0)) * weight;
-		weights += weight;
-	}
-	result.Occlusion = sum / weights;
+	result.Reflects = asuint(RavenFrameData.Reflections.x) != 0u;
+	const float4 upsampled = RavenUpsampleReduced(input, light, result.Occlusion);
 	if (result.Lit)
-		result.Light = lightSum / weights;
+		result.Light = upsampled;
 	return result;
+}
+
+// The glossy reflections at this pixel (G5): rgb the light a ray along the mirror direction brings back from the voxel
+// copy, a how much of it left the copy for the sky. Read apart from RavenReducedLighting, and only for surfaces smooth
+// enough to show them, which keeps the scene pass's other surfaces from paying for them.
+float4 RavenReducedReflection(RavenFragmentInput input)
+{
+	float unused;
+	return RavenUpsampleReduced(input, asuint(RavenFrameData.Reflections.x), unused);
 }
 
 // The surface lit by the sun and the sky in real-world units and exposed by the camera
@@ -406,6 +434,8 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	// The sun's shadow, sampled only where the sun reaches the surface.
 	const float shadow = nol > 0.0 ? RavenSunShadow(input.WorldPosition, normalize(input.Normal)) : 0.0;
 	const float3 sun = (diffuseColor / RavenPi + specular) * RavenFrameData.SunIlluminance.rgb * nol * shadow;
+	// The local lights before the reduced images are read, so their loop, the heaviest part, does not hold those values.
+	const float3 local = RavenLocalLights(input, surface, v, roughness, f0, diffuseColor, energy);
 	// Ambient light reaches less of a surface in creases and corners: the material's own occlusion or the screen's,
 	// whichever darkens more (V7), and for reflections the specular occlusion of Lagarde and de Rousiers 2014. Direct
 	// light from the sun and local lights has its shadows instead.
@@ -416,28 +446,35 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	// light replaces the sky's, since it carries the sky and every bounce, and the sky's reflections dim by how much of
 	// the sky the probes around the surface see, so a roof keeps them out. Elsewhere, the sky along the normal map's
 	// normal as before.
-	const float skyReflected = reduced.Light.a;
-	float3 sky;
-	if (reflections != 0)
+	const float levels = float(asuint(RavenFrameData.Environment.w));
+	const float3 skyReflection = reflections != 0 ?
+		RavenSampleSky(reflections, reflect(-v, n), roughness * (levels - 1.0)) : RavenFrameData.SkyLuminance.rgb;
+	float3 reflected = skyReflection * reduced.Light.a;
+	// Glossy reflections (GI-C (b), G5): what the traced ray hit, and the sky in this pixel's own direction and roughness
+	// where it left the voxel copy. The ray follows the surface without its normal map, and the copy is coarse, so rough
+	// surfaces take the probes' light instead, which is what a fully rough surface reflects.
+	const float rough = saturate((roughness - RAVEN_REFLECTION_ROUGH_START) /
+		(RAVEN_REFLECTION_ROUGH_END - RAVEN_REFLECTION_ROUGH_START));
+	RavenShadedRoughness = roughness;
+	if (reduced.Reflects && rough < 1.0)
 	{
-		// Reflections from the level whose roughness matches the surface's, diffuse light from the normal.
-		const float levels = float(asuint(RavenFrameData.Environment.w));
-		const float3 reflected = RavenSampleSky(reflections, reflect(-v, n), roughness * (levels - 1.0));
-		const float3 diffuse = reduced.Lit ? reduced.Light.rgb : RavenSampleSky(asuint(RavenFrameData.Environment.y), n, 0.0);
-		sky = diffuseColor * diffuse * ambient +
-			reflected * skyReflected * (f0 * environment.x + environment.y) * energy * specularOcclusion;
+		const float4 reflection = RavenReducedReflection(input);
+		reflected = lerp(reflection.rgb + reflection.a * skyReflection, reduced.Light.rgb, rough);
 	}
-	else
-		sky = diffuseColor * (reduced.Lit ? reduced.Light.rgb : RavenFrameData.SkyLuminance.rgb) * ambient +
-			(f0 * environment.x + environment.y) * energy * specularOcclusion * skyReflected * RavenFrameData.SkyLuminance.rgb;
-	const float3 local = RavenLocalLights(input, surface, v, roughness, f0, diffuseColor, energy);
+	else if (reduced.Reflects)
+		reflected = reduced.Light.rgb;
+	const float3 diffuse = reduced.Lit ? reduced.Light.rgb : reflections != 0 ?
+		RavenSampleSky(asuint(RavenFrameData.Environment.y), n, 0.0) : RavenFrameData.SkyLuminance.rgb;
+	const float3 sky = diffuseColor * diffuse * ambient +
+		reflected * (f0 * environment.x + environment.y) * energy * specularOcclusion;
 	float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;
 	// live-check: the shaded result (scripts/Test-Live3D.py inserts a tint after this line)
 	color = RavenMaskSurface(input, RavenFogSurface(input, color));
 	if (asuint(RavenFrameData.Debug.x) == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
 	// The ambient occlusion, roughness and metallic views show the value itself, unexposed; the output pass shows it as
-	// it is (T14). Roughness is the material's, before the shading's lower limit.
+	// it is (T14). Roughness is the material's, before the shading's lower limit. The reflection view shows the light the
+	// surface reflects, exposed (G5).
 	const uint debugView = asuint(RavenFrameData.Debug.x);
 	if (debugView == 2u)
 		color = ambient;
@@ -445,6 +482,8 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 		color = saturate(surface.Roughness);
 	else if (debugView == 4u)
 		color = saturate(surface.Metallic);
+	else if (debugView == 5u)
+		color = reflected * RavenFrameData.Exposure.x;
 	return color;
 }
 

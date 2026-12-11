@@ -93,6 +93,9 @@ namespace Raven
 		// the probes' rays see (G4), as bits; W: the probes' light on the view's surfaces, the reduced image's bindless
 		// element as bits (G3, ProbeLight.comp.hlsl), 0 where the scene pass lights from the sky alone.
 		Vec4 Probes;
+		// Glossy reflections (G5, Reflections.comp.hlsl): X the reduced image's bindless element as bits, 0 where the scene
+		// pass reflects the sky alone.
+		Vec4 Reflections;
 	};
 
 	// The local light grid (docs/VisualQualityDesign.md, V6): tiles across and down the view, depth slices into it,
@@ -158,11 +161,13 @@ namespace Raven
 		// Lit surfaces show their roughness or metalness (V10).
 		Roughness = 3,
 		Metallic = 4,
+		// Lit surfaces show the light they reflect (G5).
+		Reflections = 5,
 	};
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);
 	static_assert(std::is_trivially_copyable_v<FrameUniformData>);
-	static_assert(sizeof(FrameUniformData) == 816 + 16 * (RAVEN_VOXEL_LEVELS + RAVEN_PROBE_CASCADES + 1));
+	static_assert(sizeof(FrameUniformData) == 816 + 16 * (RAVEN_VOXEL_LEVELS + RAVEN_PROBE_CASCADES + 2));
 	static_assert(offsetof(FrameUniformData, View) == 64);
 	static_assert(offsetof(FrameUniformData, CameraPosition) == 128);
 	static_assert(offsetof(FrameUniformData, Exposure) == 192);

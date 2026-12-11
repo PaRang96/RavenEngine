@@ -24,8 +24,9 @@ namespace Raven
 	// (Raven/Probes.hlsli). Each frame a fixed number of probes, taken in turn from each cascade (half from the finest),
 	// trace RAVEN_PROBE_RAYS rays through the voxel copy (ProbeTrace.comp.hlsl) and blend them into their maps
 	// (ProbeBlend.comp.hlsl). The grids scroll a cell at a time and keep their probes still in the world; a probe whose
-	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags). A third pass lights the
-	// view's surfaces from them at ambient occlusion's reduced size (ProbeLight.comp.hlsl, G3).
+	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags). Two passes at ambient
+	// occlusion's reduced size work on the view's surfaces: one lights them from the probes (ProbeLight.comp.hlsl, G3),
+	// one traces their glossy reflections through the voxel copy (Reflections.comp.hlsl, G5).
 	//
 	// The context owns it, so the maps survive the frame renderer's rebuilds. It needs the voxel copy; without it
 	// IsAvailable is false and nothing is created.
@@ -68,21 +69,32 @@ namespace Raven
 			Mat4 ClipToWorld;
 		};
 
-		// ProbeLight.comp.hlsl's push constants: from clip space to world space, jitter included, then the scene depth's
-		// bindless element and its size.
-		struct LightConstants
+		// The passes on the view's surfaces (ReducedSurface.hlsli): the probes' light on them (G3) and their reflections
+		// (G5).
+		enum class SurfacePass : std::uint8_t
+		{
+			Light,
+			Reflections,
+		};
+		static constexpr std::size_t SurfacePasses = 2;
+		// Their push constants: from clip space to world space, jitter included, the scene depth's bindless element and
+		// its size, a count of frames, which turns the reflections' rays, and the previous frame's lit image, which the
+		// reflections reuse where it shows what their rays hit (0 where it shows another view or none).
+		struct SurfaceConstants
 		{
 			Mat4 ClipToWorld;
 			std::uint32_t Depth = 0;
 			std::uint32_t Width = 0;
 			std::uint32_t Height = 0;
-			std::uint32_t Padding = 0;
+			std::uint32_t Frame = 0;
+			std::uint32_t Previous = 0;
+			std::array<std::uint32_t, 3> Padding{};
 		};
-		static_assert(sizeof(LightConstants) == 80);
-		// The light pass's groups: 8 x 8 threads, each reading the probes at one texel of every second, and writing the
-		// 14 x 14 texels between those reads (ProbeLight.comp.hlsl).
-		static constexpr std::uint32_t LightGroupSide = 8;
-		static constexpr std::uint32_t LightGroupTexels = 2 * (LightGroupSide - 1);
+		static_assert(sizeof(SurfaceConstants) == 96);
+		// Both passes' groups are 8 x 8 threads. The light pass's each read the probes at one texel of every second and
+		// write the 14 x 14 texels between those reads (ProbeLight.comp.hlsl); the reflections' write a texel each.
+		static constexpr std::uint32_t SurfaceGroupSide = 8;
+		static constexpr std::uint32_t LightGroupTexels = 2 * (SurfaceGroupSide - 1);
 
 		struct Programs
 		{
@@ -91,8 +103,9 @@ namespace Raven
 			// The full-screen triangle (ToneMap.vert.hlsl) and the probe view's spheres.
 			std::span<const std::uint32_t> ViewVertex;
 			std::span<const std::uint32_t> ViewFragment;
-			// The probes' light on the view's surfaces (G3).
+			// The probes' light on the view's surfaces (G3), and their reflections (G5).
 			std::span<const std::uint32_t> Light;
+			std::span<const std::uint32_t> Reflections;
 		};
 
 		// What a frame keeps and updates.
@@ -122,7 +135,7 @@ namespace Raven
 		static ShaderInterface GetTraceInterface();
 		static ShaderInterface GetBlendInterface();
 		static ShaderInterface GetViewFragmentInterface();
-		static ShaderInterface GetLightInterface();
+		static ShaderInterface GetSurfaceInterface(SurfacePass pass);
 		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
 		void ReplacePipelines(const Programs& programs);
 		// The scene pass's colour, motion and depth formats, which the probe view draws into.
@@ -141,12 +154,12 @@ namespace Raven
 		// reads. The voxel copy is current by then.
 		void RecordUpdate(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame, VkDescriptorSet voxels,
 			const Plan& plan) const;
-		// After the render graph compiles, and whenever it is rebuilt: the image each slot's light pass writes.
-		void BindLightTarget(std::size_t slot, VkImageView target);
-		// Outside rendering: the probes' light on the surfaces in the scene depth (G3), over the slot's image, whose
-		// extent is extent. The maps are current by then.
-		void RecordLight(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, VkDescriptorSet frame,
-			const LightConstants& constants, VkExtent2D extent) const;
+		// After the render graph compiles, and whenever it is rebuilt: the image each slot's pass writes.
+		void BindSurfaceTarget(SurfacePass pass, std::size_t slot, VkImageView target);
+		// Outside rendering: a pass on the surfaces in the scene depth, over the slot's image, whose extent is extent. The
+		// maps and the voxel copy are current by then.
+		void RecordSurfacePass(SurfacePass pass, VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless,
+			VkDescriptorSet frame, VkDescriptorSet voxels, const SurfaceConstants& constants, VkExtent2D extent) const;
 		// The probe view's spheres, inside the scene pass, tested against its depth.
 		void RecordView(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame,
 			const ViewConstants& constants) const;
@@ -166,7 +179,14 @@ namespace Raven
 		};
 		struct Pipelines;
 		struct ViewPipeline;
-		struct LightPipeline;
+		struct SurfacePipeline;
+		// A pass on the view's surfaces: its pipeline layout, its image's set per frame slot, and its pipeline.
+		struct Surface
+		{
+			VkPipelineLayout Layout = VK_NULL_HANDLE;
+			std::array<VkDescriptorSet, FramesInFlight> Targets{};
+			std::shared_ptr<const SurfacePipeline> Pipeline;
+		};
 
 		void CreateAtlas(Atlas& atlas, std::uint32_t tile, VkFormat storage, VkFormat sampled, const char* name);
 		void BuildViewPipeline();
@@ -191,12 +211,10 @@ namespace Raven
 		std::unique_ptr<VulkanBuffer> m_Rays;
 		std::shared_ptr<const Pipelines> m_Pipelines;
 		std::shared_ptr<const ViewPipeline> m_View;
-		// The light pass: its target image's set layout, one set per frame slot, and its pipeline.
-		VkDescriptorSetLayout m_LightTargetLayout = VK_NULL_HANDLE;
-		VkDescriptorPool m_LightPool = VK_NULL_HANDLE;
-		std::array<VkDescriptorSet, FramesInFlight> m_LightTargets{};
-		VkPipelineLayout m_LightLayout = VK_NULL_HANDLE;
-		std::shared_ptr<const LightPipeline> m_Light;
+		// The passes on the view's surfaces, by SurfacePass, and their images' set layout and pool.
+		VkDescriptorSetLayout m_SurfaceTargetLayout = VK_NULL_HANDLE;
+		VkDescriptorPool m_SurfacePool = VK_NULL_HANDLE;
+		std::array<Surface, SurfacePasses> m_Surfaces{};
 		std::vector<std::uint32_t> m_ViewVertex;
 		std::vector<std::uint32_t> m_ViewFragment;
 		std::array<VkFormat, 3> m_SceneFormats{};
