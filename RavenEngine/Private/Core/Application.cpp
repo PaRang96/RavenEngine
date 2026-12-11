@@ -188,6 +188,7 @@ namespace Raven
 		instance.GetRegistry().Register<InputBindingRecord>();
 		instance.GetRegistry().Register<GraphicsSettingsRecord>();
 		instance.GetRegistry().Register<EditorGameSettings>();
+		instance.GetRegistry().Register<EditorUserSettings>();
 		// Per-user data (docs/GameServicesDesign.md, FD-33), kept by the host across module reloads.
 		std::optional<UserDataService> userData;
 		if (!config.UserDataRoot.empty())
@@ -238,8 +239,15 @@ namespace Raven
 		{
 			return gameSettings ? gameSettings->Get<EditorGameSettings>(GameSettingsFile) : EditorGameSettings{};
 		};
-		if (editor)
+		// The editor's settings and saving: recovery copies go to the user's own Raven folder, never into game content.
+		const auto configureEditor = [&]
+		{
 			editor->SetGameSettings(readGameSettings());
+			editor->SetSaving(&workers, userSettings ? config.UserSettingsRoot / "Recovery" : std::filesystem::path{},
+				userSettings ? userSettings->Get<EditorUserSettings>(UserSettingsFile) : EditorUserSettings{});
+		};
+		if (editor)
+			configureEditor();
 		// Host-owned input mapping (docs/GameServicesDesign.md, FD-29); survives module reloads.
 		// Saved bindings apply once the game's contexts exist, and changes are saved after the frame.
 		InputRouter router(config.DeveloperInput);
@@ -421,7 +429,7 @@ namespace Raven
 				if (!editor && config.DeveloperInput && requests.StopPlay && !determinism.IsActive())
 				{
 					editor.emplace(session, instance, physics);
-					editor->SetGameSettings(readGameSettings());
+					configureEditor();
 					requests.StopPlay = false;
 					requests.RestartScene = true;
 				}
@@ -639,7 +647,7 @@ namespace Raven
 						const auto framebuffer = window->GetFramebufferState();
 						const auto [drawableWidth, drawableHeight] = renderer.GetDrawableSize();
 						editor->GetViewport().AfterRender(*rendered, framebuffer.Width, framebuffer.Height, drawableWidth,
-							drawableHeight, session);
+							drawableHeight, window->GetContentScale(), session);
 					}
 				});
 				// The IME follows the focused text field's caret, and the pointer the element under it. A field that lost

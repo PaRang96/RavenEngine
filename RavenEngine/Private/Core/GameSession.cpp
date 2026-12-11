@@ -264,6 +264,24 @@ namespace Raven
 		return true;
 	}
 
+	bool GameSession::RestoreEditScene(std::span<const std::byte> bytes)
+	{
+		if (m_Play)
+			throw std::logic_error("The edited world is restored only while editing");
+		try
+		{
+			m_Session->RestoreSnapshot(bytes);
+		}
+		catch (const std::exception& error)
+		{
+			Log(LogLevel::Error, std::string("Cannot build the scene from its recovery copy; the world stays as it was: ") +
+				error.what());
+			return false;
+		}
+		OnWorldReplaced();
+		return true;
+	}
+
 	void GameSession::OnWorldReplaced()
 	{
 		m_Commands.Reset(GetScene());
@@ -802,7 +820,7 @@ namespace Raven
 		return std::find(m_Options.begin(), m_Options.end(), name) != m_Options.end();
 	}
 
-	std::optional<PickHit> GameSession::Pick(const Ray& ray, float maxDistance, const PickSkip& skip)
+	std::optional<PickSurface> GameSession::Pick(const Ray& ray, float maxDistance, const PickSkip& skip)
 	{
 		if (!GetPicking())
 			return std::nullopt;
@@ -1222,7 +1240,8 @@ namespace Raven
 				continue;
 			if (const auto picked = Pick(*ray, *distance))
 			{
-				m_PendingPicks.push_back(*picked);
+				// Games receive the hit without the editor's normal (AA2-GP-08 adds it in a contract batch).
+				m_PendingPicks.push_back(static_cast<const PickHit&>(*picked));
 				const auto stats = GetPicking()->GetStats();
 				Log(LogLevel::Info, std::format("Picked {} (pick sync {:.3f} ms, query {:.3f} ms, {} bodies)",
 					scene.GetLabel(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,

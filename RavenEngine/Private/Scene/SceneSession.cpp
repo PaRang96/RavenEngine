@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -75,6 +76,12 @@ namespace Raven
 
 		void Publish(Candidate candidate)
 		{
+			{
+				const std::scoped_lock lock(WrittenMutex);
+				Written.reset();
+			}
+			Released = false;
+			HeldReported = false;
 			Active.swap(candidate.World);
 			Watch.swap(candidate.Watch);
 			std::swap(Description, candidate.Description);
@@ -123,6 +130,12 @@ namespace Raven
 		// Grows while the scene file cannot be read (an editor holding it open), up to two seconds.
 		std::chrono::milliseconds ReadBackoff{ 0 };
 		std::string ReportedError;
+		// What this process wrote to the active scene's file last (ExpectWrite); written by the editor's save job.
+		std::mutex WrittenMutex;
+		std::optional<std::vector<std::byte>> Written;
+		bool Held = false;
+		bool Released = false;
+		bool HeldReported = false;
 	};
 
 	SceneSession::SceneSession(SceneProject& project, Factory factory, std::optional<AssetId> initialScene)
@@ -130,6 +143,35 @@ namespace Raven
 	SceneSession::~SceneSession() = default;
 	Scene& SceneSession::GetActive() const noexcept { return *m_Impl->Active; }
 	const SceneDescription& SceneSession::GetActiveDescription() const noexcept { return m_Impl->Description; }
+	const std::filesystem::path& SceneSession::GetActivePath() const noexcept { return m_Impl->Path; }
+
+	void SceneSession::ExpectWrite(std::vector<std::byte> bytes)
+	{
+		const std::scoped_lock lock(m_Impl->WrittenMutex);
+		m_Impl->Written = std::move(bytes);
+	}
+
+	void SceneSession::SetReloadHeld(bool held) noexcept
+	{
+		m_Impl->Held = held;
+	}
+
+	bool SceneSession::HasHeldReload() const noexcept
+	{
+		return m_Impl->HeldReported && m_Impl->PendingScene.has_value();
+	}
+
+	void SceneSession::DropHeldReload() noexcept
+	{
+		m_Impl->PendingScene.reset();
+		m_Impl->HeldReported = false;
+		m_Impl->Released = false;
+	}
+
+	void SceneSession::ReleaseHeldReload() noexcept
+	{
+		m_Impl->Released = true;
+	}
 
 	void SceneSession::Restart()
 	{
@@ -198,7 +240,18 @@ namespace Raven
 			if (m_Impl->Watch)
 				if (auto bytes = m_Impl->Watch->Take())
 				{
-					m_Impl->PendingScene = std::move(bytes);
+					bool written = false;
+					{
+						const std::scoped_lock lock(m_Impl->WrittenMutex);
+						written = m_Impl->Written == bytes;
+					}
+					// The file holds what this process wrote: the world is what was saved, and a change that waited
+					// is gone from the file.
+					if (written)
+						m_Impl->PendingScene.reset();
+					else
+						m_Impl->PendingScene = std::move(bytes);
+					m_Impl->HeldReported = false;
 					m_Impl->RetryAfter = {};
 					m_Impl->ReportedError.clear();
 				}
@@ -222,6 +275,12 @@ namespace Raven
 			}
 			if (m_Impl->PendingScene)
 			{
+				if (m_Impl->Held && !m_Impl->Released)
+				{
+					// The change waits, unread until it applies; the editor offers its two choices.
+					m_Impl->HeldReported = true;
+					return false;
+				}
 				std::vector<std::byte> current;
 				try
 				{
@@ -242,6 +301,7 @@ namespace Raven
 				if (current != *m_Impl->PendingScene)
 				{
 					m_Impl->PendingScene.reset();
+					m_Impl->HeldReported = false;
 					return false;
 				}
 				// The summary comes from the watch that saw the save; publishing replaces it.

@@ -101,7 +101,15 @@ if SYSTEM == "windows":
     USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
     # Virtual key and scan code of each key the scripts press.
-    KEYS = {"F4": (0x73, 0x3E), "F7": (0x76, 0x41), "Space": (0x20, 0x39), "W": (0x57, 0x11)}
+    KEYS = {"F4": (0x73, 0x3E), "F7": (0x76, 0x41), "F8": (0x77, 0x42), "Space": (0x20, 0x39), "Escape": (0x1B, 0x01),
+            **{letter: (ord(letter), scan) for letter, scan in (("D", 0x20), ("F", 0x21), ("H", 0x23), ("K", 0x25), ("L", 0x26),
+                                                               ("R", 0x13), ("S", 0x1F), ("W", 0x11), ("Z", 0x2C))}}
+    # The modifiers mods() holds: t Control, s Shift, a Alt (Command has no Windows key), with their key and
+    # their bit in a mouse message's wParam.
+    MODIFIERS = {"t": ((0x11, 0x1D), 0x08), "s": ((0x10, 0x2A), 0x04), "a": ((0x12, 0x38), 0)}
+    BUTTONS = {"left": (0x201, 0x202, 0x01), "right": (0x204, 0x205, 0x02)}
+    USER.GetDpiForWindow.argtypes = [wintypes.HWND]
+    USER.GetDpiForWindow.restype = wintypes.UINT
 
     def _size(window, get_rect):
         rect = wintypes.RECT()
@@ -113,6 +121,7 @@ if SYSTEM == "windows":
 
         def __init__(self, handle):
             self.handle = handle
+            self.held = ""
 
         def post(self, message, flags=0, value=0):
             check(USER.PostMessageW(self.handle, message, flags, value), f"Could not post {message:#x}")
@@ -127,12 +136,40 @@ if SYSTEM == "windows":
                   "Could not resize sample")
 
         def key(self, name, down):
-            vk, scan = KEYS[name]
-            bits = 1 | (scan << 16) | (0 if down else 0xC0000000)
-            self.post(0x100 if down else 0x101, vk, bits)
+            self._key(KEYS[name], down)
+
+        def _key(self, codes, down):
+            vk, scan = codes
+            # Alt goes as a system key, as Windows sends it; bit 29 says Alt is down.
+            alt = "a" in self.held or vk == 0x12
+            bits = 1 | (scan << 16) | (0x20000000 if alt else 0) | (0 if down else 0xC0000000)
+            self.post((0x104 if down else 0x105) if alt else (0x100 if down else 0x101), vk, bits)
 
         def click(self, x, y, down):
-            self.post(0x201 if down else 0x202, 1 if down else 0, x | (y << 16))
+            self.mouse("down" if down else "up", x, y)
+
+        def mods(self, letters):
+            check(set(letters) <= set(MODIFIERS) | {"-"}, f"Windows has no modifier among {letters!r}")
+            for letter, (codes, _) in MODIFIERS.items():
+                if (letter in letters) != (letter in self.held):
+                    if letter in letters:
+                        self.held += letter
+                        self._key(codes, True)
+                    else:
+                        self._key(codes, False)
+                        self.held = self.held.replace(letter, "")
+
+        def mouse(self, kind, x, y, button="left"):
+            down, up, bit = BUTTONS[button]
+            flags = sum(MODIFIERS[letter][1] for letter in self.held)
+            message = {"down": down, "up": up, "drag": 0x200, "move": 0x200}[kind]
+            if kind in ("down", "drag"):
+                flags |= bit
+            self.post(message, flags, x | (y << 16))
+
+        def scale(self):
+            """Pixels per point (Windows' 96 DPI), times 100."""
+            return round(USER.GetDpiForWindow(self.handle) * 100 / 96)
 
         def close(self):
             self.post(0x10)
@@ -218,7 +255,8 @@ if SYSTEM == "windows":
 
 elif SYSTEM == "macos":
     # Virtual key codes from Carbon's Events.h.
-    KEYS = {"F4": 0x76, "F7": 0x62, "Space": 0x31, "W": 0x0D}
+    KEYS = {"F4": 0x76, "F7": 0x62, "F8": 0x64, "Space": 0x31, "Escape": 0x35, "D": 0x02, "F": 0x03, "H": 0x04, "K": 0x28,
+            "L": 0x25, "R": 0x0F, "S": 0x01, "W": 0x0D, "Z": 0x06}
     DRIVER_SOURCE = ROOT / "scripts/MacTestDriver.m"
 
     def driver_library():
@@ -255,6 +293,19 @@ elif SYSTEM == "macos":
 
         def click(self, x, y, down):
             self.request("click", x, y, int(down))
+
+        def mods(self, letters):
+            """Holds exactly these modifiers for the keys and buttons that follow: c Command, s Shift, t Control,
+            a Option; "" or "-" holds none."""
+            self.request("mods", letters or "-")
+
+        def mouse(self, kind, x, y, button="left"):
+            """kind is down, up, drag (with the button held) or move."""
+            self.request("mouse", kind, x, y, button)
+
+        def scale(self):
+            """Pixels per point, times 100."""
+            return self.request("scale")[0]
 
         def close(self):
             self.request("close")

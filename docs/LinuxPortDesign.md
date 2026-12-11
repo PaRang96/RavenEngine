@@ -12,7 +12,7 @@ Checked on the laptop on 2026-12-08, read-only.
 |---|---|---|
 | Window | `Linux/XcbWindow.cpp` (537 lines; X11 through XCB) | never run; `Position` and `Borderless` ignored |
 | Paths | `Linux/LinuxPaths.cpp` (`/proc/self/exe`) | never run |
-| Random | none | `FillRandomBytes`: **nothing links without it** |
+| Random | `LinuxRandom.cpp` (`getrandom`, 2026-12-11; built by CI, not yet run on Linux) | `FillRandomBytes`: nothing linked without it |
 | Process | `Posix/PosixBuildProcess.cpp`, `Posix/PosixGameModule.cpp` (shared with macOS, verified there) | never run on Linux; capabilities off |
 | Files | `Posix/PosixAtomicFile.cpp`; `Fallback/PollDirectoryWatch.cpp` | a native watch (inotify) |
 | Input | `Fallback/FallbackKeyNames.cpp` | key names through xkbcommon |

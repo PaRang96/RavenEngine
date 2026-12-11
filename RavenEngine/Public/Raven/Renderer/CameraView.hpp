@@ -123,6 +123,17 @@ namespace Raven
 		}
 	}
 
+	// The pixel of a width x height view a world point is drawn at, the inverse of ScreenPointToRay; empty behind the
+	// camera. The pixel may lie outside the view.
+	inline std::optional<ViewPoint> WorldPointToScreen(const CameraView& camera, std::uint32_t width, std::uint32_t height,
+		Vec3 point)
+	{
+		const Vec4 clip = camera.Projection * (camera.View * Vec4{ point.X, point.Y, point.Z, 1.0f });
+		if (!(clip.W > 0.0f))
+			return std::nullopt;
+		return ViewPoint{ (clip.X / clip.W + 1.0) * 0.5 * width, (clip.Y / clip.W + 1.0) * 0.5 * height };
+	}
+
 	inline Mat4 LookAtRH(Vec3 eye, Vec3 target, Vec3 up)
 	{
 		const Vec3 forward = Normalize(target - eye);

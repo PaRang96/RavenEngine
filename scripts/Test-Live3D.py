@@ -166,7 +166,9 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
     if capture:
         # The loader splits layer lists at the OS path separator: ";" on Windows, ":" elsewhere.
         env["VK_INSTANCE_LAYERS"] = os.pathsep.join(("VK_LAYER_LUNARG_screenshot", "VK_LAYER_KHRONOS_validation"))
-        env["VK_SCREENSHOT_FRAMES"] = "0-16000-20"
+        # Every 20th frame for the whole run: a display that presents faster reaches more frames in the same steps
+        # (16,000 ran out at a 4K display's rate, 2026-12-11).
+        env["VK_SCREENSHOT_FRAMES"] = "0-1000000-20"
         env["VK_SCREENSHOT_DIR"] = str(directory / "frames")
         (directory / "frames").mkdir()
     driver = host.Driver()
