@@ -363,6 +363,7 @@ namespace Raven
 			// The next world is new to every copy.
 			m_ChangedBounds.clear();
 			m_ChangedAll = true;
+			m_ChangedReplaced = true;
 			m_BoundsKnown = false;
 			return 0;
 		}
@@ -508,6 +509,9 @@ namespace Raven
 	void VulkanGpuScene::PlanChanges(const RenderWorld::State& world)
 	{
 		m_ChangedBounds.clear();
+		// A new world or mesh table, or a changed material (a texture arriving among them), changes what every
+		// place holds.
+		m_ChangedReplaced = m_Full || m_UploadMeshes || m_AllMaterials || !m_MaterialSlots.empty();
 		// Too many to list: forget the boxes rather than spend the frame on them; the next listable frame
 		// measures them again.
 		if (world.Dirty.size() > MaxListedChanges)
@@ -516,9 +520,7 @@ namespace Raven
 			m_BoundsKnown = false;
 			return;
 		}
-		// A new world or mesh table, or a changed material (a texture arriving among them), changes what every
-		// place holds.
-		m_ChangedAll = m_Full || m_UploadMeshes || m_AllMaterials || !m_MaterialSlots.empty() || !m_BoundsKnown;
+		m_ChangedAll = m_ChangedReplaced || !m_BoundsKnown;
 		if (m_ChangedAll)
 		{
 			m_ObjectBounds.resize(m_ObjectCount);

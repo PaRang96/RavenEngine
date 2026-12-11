@@ -138,7 +138,7 @@ These follow from the recommendations above and are the engineer's to decide; th
 | G4 | Local lights and glowing surfaces in the rays; time of day | A torch's bounce; a moving sun's bounce following it |
 | G5 | Glossy reflections traced through the voxel copy, with the probes and the sky as fallbacks (GI-C (b)) | Hall's polished floor reflecting its lit pillars instead of the night sky |
 | G5b | Scrolling cascades for wide maps; moving objects (built 2026-12-11) | An RTS-height camera panning across the 50k field with no crawling light |
-| G6 | Quality tiers, reload behaviour, the remaining debug views | Each tier switched at run time; an edit showing within a second |
+| G6 | Quality tiers, reload behaviour, the remaining debug views (built 2026-12-11) | Each tier switched at run time; an edit showing within a second |
 | G7 | Measurements: the Mac against its guard, then Windows against GI-D | Section 9's table repeated |
 | G8 | The exit check | Section 8 |
 
@@ -333,3 +333,36 @@ Overlook's cost is its reflections: with reflections off, G5b runs it at 52.6 FP
 - **Validation:** no errors through the pans (validation on) or the live check.
 
 What G5b leaves for later: probes near a change are not updated first (T3, with G6's reloads); the far field's darkening under dense small objects (thin geometry against coarse voxels, section 10); a moving camera seen as a video rather than as still frames; the Windows build and its timings.
+
+### G6 — Tiers, edits and the remaining views (2026-12-11, built on macOS)
+
+- **Medium's reflections at a quarter (GI-F).** The reflections now have their own size: ambient occlusion's divided by the tier's `ReflectionScale`, 2 at medium, so medium traces them at a quarter of the output's size and high at half as before. The scene pass weighs their texels by ambient occlusion's depths at the texels they stand for (`RavenUpsampleReduced`'s scale), so they need no depth of their own.
+- **Each tier at run time.** Shift+F7 already rebuilt the renderer for a tier (V10); the voxel copy and the probes belong to the context and carry over, and a grid the new tier drops is placed again when a tier brings it back. Checked in Hall with validation and its synchronization checks on: high, low, medium and high again, then every F7 view, then a tier change while a GI view showed, without an error.
+- **Edits (T9).** Each probe now has a state word the CPU keeps and uploads each frame (`Raven/Probes.hlsli`, `RavenProbeState`): how many updates it has averaged since a change reset it, and how many frames ago it was updated. An update keeps n / (n + 1) of what the probe held after n updates since a reset, up to the settled 90%, so a reset probe's next update replaces its light and the following ones average with it. What resets probes:
+  - **A new world, mesh table or material** (the GPU scene's `Changes.Replaced`): every probe. The voxel levels refill as before (G1, G5b).
+  - **A jump in the sun or the sky** (more than 5 degrees, or a quarter of their light, in one frame): every probe. A smaller change, such as a moving time of day, makes every probe count at most two past updates, so it follows about four times faster than settled probes and with less noise than a reset.
+  - **An object or a local light that appeared, moved, changed or went:** the probes within a spacing of the box it reached (a light's box is its range). A change where none reached in the 8 frames before resets them; one that continues (a moving torch, a door swinging) makes them count at most two past updates, since a reset every frame would leave them with one update's noise. Lights are found changed by a key of everything that shapes their light, compared with the last frame's. More than 4,096 changed objects in a frame (the 50k field) reset nothing: such a scene's light changes everywhere all the time.
+  - **A slot that takes another cell** as a grid scrolls starts its history again, as its tag already made it.
+  Shader reloads are as any other (T9); the probes keep their light through them.
+- **Views (T8).** F7 adds three: *indirect light*, the sky's and GI's light alone (diffuse and reflected, without the sun, local lights and emission); *without GI*, the shaded scene lit by the sky as at low, while the probes keep updating, so switching back shows GI at once; and *probe age*, the probe view's spheres coloured by how many frames ago each was updated, green now to red at 32 frames or more, with missing probes dim magenta as before. Neither the indirect nor the without-GI view adapts the exposure, so both compare with the shaded view at its exposure. Ctrl+F7 already listed GI's passes (Voxels, Probes, Probe light, Reflections); on the Mac their times read as section 9 describes.
+- **Edits to try them with.** In the Samples' free flight, L switches every local light off and on, and K turns the sun 30 degrees about the vertical.
+
+**Measured on the Mac** (M1 Pro, Release). The Mac's display is now 1920 × 1080, so a 2560 × 1440 window no longer fits it; these runs use 1600 × 900, G5b and G6 alternating, two trials each, the frame rate set by the GPU (it waits on the GPU for 9 to 12 ms of a 13 ms frame).
+
+| Scene | High, G5b | High, G6 | Medium, G5b | Medium, G6 |
+| --- | --- | --- | --- | --- |
+| Overlook | 74.4–74.8 FPS | 74.2–74.7 FPS | 85.4–86.0 FPS | 90.7–93.0 FPS |
+| Hall | 75.0–75.3 FPS | 74.6–75.0 FPS | 84.4–85.1 FPS | 92.0–92.1 FPS |
+
+High costs what it did: the state words, 24 KB uploaded each frame, and their bookkeeping do not show. Medium is 7–9% faster, its reflections at a quarter. On Hall's floor, at 1280 × 720, medium's reflections look the same as high's.
+
+**How fast GI follows an edit** (1280 × 720, high, the indirect light view, every second frame captured, each compared with the settled frame of the same TAA jitter):
+
+| Edit | Change in the image (of 255) | Left after 4 frames | After 8 frames |
+| --- | --- | --- | --- |
+| Hall: every torch off (L) | 3.1 | 0.07 | 0.06 (noise 0.07) |
+| Overlook: the sun turned 30 degrees (K) | 0.56 | 0.13 | 0.10 (noise 0.03) |
+
+GI settles within about 8 frames of the edit: 0.2 s at the 35–43 FPS the Mac draws these scenes at 2560 × 1440, 0.13 s at 60 FPS, inside section 8's second. The frames are counted from the first that shows a change, which the first updates after the key bring. A first version capped every change's history at two updates, as continuing changes now do: Hall's torches then took about 8 frames to halfway and 80 to 90%, since the old light kept counting as two of the updates averaged; at G4's settled 90% alone, halfway took about a second.
+
+What G6 leaves for later: T3's time budget for the updates, which needs per-pass GPU times the Mac cannot give (section 9), with Windows' measurement (G7); a new sky photograph is not counted as a change (its light follows at the settled rate); an edit made in the editor's inspector reaches GI the same way (objects, lights, the sun) but is not separately timed; the Windows build and its timings.

@@ -110,7 +110,8 @@
 // texels along each side and its distances as one of RAVEN_PROBE_DISTANCE, each with a border of one texel, in two
 // atlases: a row of probe tiles per Y, X and Z across, cascades one below another. An update traces RAVEN_PROBE_RAYS
 // rays from each of at most RAVEN_PROBE_MAX_UPDATES probes a frame. The update passes bind the rays and both atlases'
-// storage at RAVEN_PROBE_SET. The grid's sides are powers of two: the shaders wrap cells into slots by masks.
+// storage at RAVEN_PROBE_SET, and each probe's state word (RavenProbeState), which the CPU writes each frame and the probe
+// views read too. The grid's sides are powers of two: the shaders wrap cells into slots by masks.
 #define RAVEN_PROBE_CASCADES 3
 #define RAVEN_PROBE_GRID_X 16
 #define RAVEN_PROBE_GRID_Y 16
@@ -125,7 +126,9 @@
 #define RAVEN_PROBE_RAY_BINDING 0
 #define RAVEN_PROBE_IRRADIANCE_BINDING 1
 #define RAVEN_PROBE_DISTANCE_BINDING 2
-// The share of a probe's previous light and distances an update keeps.
+#define RAVEN_PROBE_STATE_BINDING 3
+// The share of a probe's previous light and distances an update keeps once it has settled. After a change resets a
+// probe (G6), its updates average what they trace instead, n of them keeping n / (n + 1), until that share reaches this.
 #define RAVEN_PROBE_HYSTERESIS 0.9
 // The blend pass's group: one probe's distance texels.
 #define RAVEN_PROBE_BLEND_GROUP 256

@@ -35,5 +35,14 @@ namespace Raven
 		// The light each surface reflects, before its own Fresnel and colour: the glossy reflections traced through the
 		// voxel copy, the probes' light on rough surfaces, the sky where neither reaches (G5). Needs the voxel copy.
 		Reflections,
+		// The shaded scene lit only by the sky and GI's probes and reflections, without the sun, the local lights and
+		// emission: what GI adds where it reaches (T8, G6). Needs the voxel copy.
+		Indirect,
+		// The shaded scene with the sky's light in place of GI's probes and reflections, to compare with the shaded view;
+		// the probes go on updating and the exposure stays as the shaded view left it (T8, G6). Needs the voxel copy.
+		WithoutGlobalIllumination,
+		// The probe view's spheres coloured by how many frames ago each probe was updated: green now, red 32 frames or
+		// more ago (G6). Needs the voxel copy.
+		ProbeAge,
 	};
 }

@@ -975,8 +975,16 @@ namespace Raven
 		// Lit meshes and sprites: plan the GPU scene's upload; culling happens on the GPU (G5), and the
 		// blended sprites are sorted here (B0 contract 4).
 		m_GpuScene.Plan(world ? &world->GetState() : nullptr, resolveMesh, m_MeshRevision, view, viewProjection);
-		// Every plan's changes reach the voxel copy, whether or not this frame fills a level (G1).
-		m_Voxels.MarkChanges(m_GpuScene.GetChanges());
+		// Every plan's changes reach the voxel copy, whether or not this frame fills a level (G1), and the probes near
+		// them, which start again or follow faster (G6): all of them after a new world, mesh or material, none when too
+		// many objects moved to list (such a scene's light changes everywhere and all the time).
+		const auto changes = m_GpuScene.GetChanges();
+		m_Voxels.MarkChanges(changes);
+		if (changes.Replaced)
+			m_Probes.Forget(VulkanProbes::Restart);
+		else if (!changes.All)
+			for (const auto& box : changes.Bounds)
+				m_Probes.Forget(box.Min, box.Max);
 		if (metrics)
 		{
 			// Indirect commands and the blended draw; the wireframe view draws the mesh commands twice.
@@ -1217,7 +1225,8 @@ namespace Raven
 	{
 		if (view == RenderView::Voxels)
 			return m_Impl->m_Voxels.IsAvailable();
-		if (view == RenderView::Probes || view == RenderView::Reflections)
+		if (view == RenderView::Probes || view == RenderView::Reflections || view == RenderView::Indirect ||
+			view == RenderView::WithoutGlobalIllumination || view == RenderView::ProbeAge)
 			return m_Impl->m_Probes.IsAvailable();
 		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.FillModeNonSolid;
 	}

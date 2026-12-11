@@ -325,15 +325,18 @@ float3 RavenMaskSurface(RavenFragmentInput input, float3 color)
 
 // One of the reduced images at this pixel (half resolution at high quality, V10), upsampled by depth so a near
 // surface's values do not spill onto the far one beside it, and the ambient occlusion it receives (V7), 0 closed to 1
-// open. All the reduced images' texels stand for the same pixels, so ambient occlusion's depths weigh them all. image is
-// a bindless element, 0 for none, which gives zero.
-float4 RavenUpsampleReduced(RavenFragmentInput input, uint image, out float occlusion)
+// open. Each texel of image stands for the top-left pixel of its block, as ambient occlusion's do, with scale of
+// ambient occlusion's texels along each side to its one (1, or 2 for medium's reflections, G6), so ambient occlusion's
+// depths at those texels weigh them all; the occlusion is ambient occlusion's only where scale is 1. image is a bindless
+// element, 0 for none, which gives zero.
+float4 RavenUpsampleReduced(RavenFragmentInput input, uint image, uint scale, out float occlusion)
 {
 	const uint element = asuint(RavenFrameData.AmbientOcclusion.x);
 	const float depth = RavenViewDepth(input.WorldPosition);
-	const float2 size = RavenFrameData.AmbientOcclusion.zw;
+	const float2 ambientSize = RavenFrameData.AmbientOcclusion.zw;
+	const float2 size = ceil(ambientSize / float(scale));
 	// The reduced image's texels around this pixel, and how far between them it sits.
-	const float2 position = input.Position.xy / RavenFrameData.AmbientOcclusion.y - 0.5;
+	const float2 position = input.Position.xy / (RavenFrameData.AmbientOcclusion.y * float(scale)) - 0.5;
 	const float2 base = floor(position);
 	const float2 f = position - base;
 	float sum = 0.0;
@@ -344,7 +347,7 @@ float4 RavenUpsampleReduced(RavenFragmentInput input, uint image, out float occl
 	{
 		const float2 offset = float2(corner & 1u, corner >> 1u);
 		const int2 texel = int2(clamp(base + offset, 0.0, size - 1.0));
-		const float2 value = RavenTextures[element].Load(int3(texel, 0)).xy;
+		const float2 value = RavenTextures[element].Load(int3(min(texel * int(scale), int2(ambientSize) - 1), 0)).xy;
 		const float2 bilinear = lerp(1.0 - f, f, offset);
 		const float weight = bilinear.x * bilinear.y * exp(-abs(value.y - depth) / (0.05 * depth)) + 1.0e-4;
 		sum += value.x * weight;
@@ -383,7 +386,7 @@ RavenReducedLight RavenReducedLighting(RavenFragmentInput input)
 	const uint light = asuint(RavenFrameData.Probes.w);
 	result.Lit = light != 0u;
 	result.Reflects = asuint(RavenFrameData.Reflections.x) != 0u;
-	const float4 upsampled = RavenUpsampleReduced(input, light, result.Occlusion);
+	const float4 upsampled = RavenUpsampleReduced(input, light, 1u, result.Occlusion);
 	if (result.Lit)
 		result.Light = upsampled;
 	return result;
@@ -395,7 +398,7 @@ RavenReducedLight RavenReducedLighting(RavenFragmentInput input)
 float4 RavenReducedReflection(RavenFragmentInput input)
 {
 	float unused;
-	return RavenUpsampleReduced(input, asuint(RavenFrameData.Reflections.x), unused);
+	return RavenUpsampleReduced(input, asuint(RavenFrameData.Reflections.x), uint(RavenFrameData.Reflections.y), unused);
 }
 
 // The surface lit by the sun and the sky in real-world units and exposed by the camera
@@ -474,7 +477,7 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
 	// The ambient occlusion, roughness and metallic views show the value itself, unexposed; the output pass shows it as
 	// it is (T14). Roughness is the material's, before the shading's lower limit. The reflection view shows the light the
-	// surface reflects, exposed (G5).
+	// surface reflects, exposed (G5), and the indirect view the sky's and GI's light alone, exposed and fogged (G6).
 	const uint debugView = asuint(RavenFrameData.Debug.x);
 	if (debugView == 2u)
 		color = ambient;
@@ -484,6 +487,8 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 		color = saturate(surface.Metallic);
 	else if (debugView == 5u)
 		color = reflected * RavenFrameData.Exposure.x;
+	else if (debugView == 6u)
+		color = RavenMaskSurface(input, RavenFogSurface(input, sky * RavenFrameData.Exposure.x));
 	return color;
 }
 

@@ -49,6 +49,9 @@ namespace Raven
 			if (!atlases)
 				result.Buffers.push_back(LocalLightBuffers(1).front());
 			result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_RAY_BINDING, sizeof(Vec4), {} });
+			// The blend reads each probe's state word (G6).
+			if (atlases)
+				result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_STATE_BINDING, sizeof(std::uint32_t), {} });
 			result.Images = UpdateImages(atlases);
 			result.PushConstantOffsets = { offsetof(Constants, Ranges), offsetof(Constants, Rotation),
 				offsetof(Constants, Settings) };
@@ -129,10 +132,13 @@ namespace Raven
 			return;
 		try
 		{
-			const std::array<VkDescriptorSetLayoutBinding, 3> bindings{ {
+			// The state words are read by the blend and by the probe views' fragments.
+			const std::array<VkDescriptorSetLayoutBinding, 4> bindings{ {
 				{ RAVEN_PROBE_RAY_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
 				{ RAVEN_PROBE_IRRADIANCE_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-				{ RAVEN_PROBE_DISTANCE_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr } } };
+				{ RAVEN_PROBE_DISTANCE_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+				{ RAVEN_PROBE_STATE_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+					VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr } } };
 			VkDescriptorSetLayoutCreateInfo layout{};
 			layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 			layout.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -140,7 +146,7 @@ namespace Raven
 			CheckCreation(vkCreateDescriptorSetLayout(m_Device, &layout, nullptr, &m_Layout), m_Layout,
 				"vkCreateDescriptorSetLayout (probes)");
 
-			const std::array<VkDescriptorPoolSize, 2> sizes{ { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },
+			const std::array<VkDescriptorPoolSize, 2> sizes{ { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
 				{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 } } };
 			VkDescriptorPoolCreateInfo pool{};
 			pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -198,13 +204,22 @@ namespace Raven
 			CreateAtlas(m_Distance, DistanceTile, DistanceStorageFormat, DistanceSampledFormat, "probe distances");
 			m_Rays = std::make_unique<VulkanBuffer>(m_DeviceOwner, static_cast<VkDeviceSize>(MaxUpdates) * Rays * sizeof(Vec4),
 				VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VulkanBuffer::Mapping::DeviceLocal);
+			// Written each frame by vkCmdUpdateBuffer, which takes at most 65536 bytes.
+			static_assert(TotalProbes * sizeof(std::uint32_t) <= 65536);
+			m_States = std::make_unique<VulkanBuffer>(m_DeviceOwner, VkDeviceSize{ TotalProbes } * sizeof(std::uint32_t),
+				VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanBuffer::Mapping::DeviceLocal);
+			m_Words.resize(TotalProbes);
+			m_History.assign(TotalProbes, Restart);
+			m_Updated.assign(TotalProbes, Never);
+			m_Changed.assign(TotalProbes, Never);
 
-			// One set for every frame: the frames on the one queue use the rays and atlases in order.
+			// One set for every frame: the frames on the one queue use the rays, atlases and states in order.
 			const VkDescriptorBufferInfo rays{ m_Rays->Get(), 0, VK_WHOLE_SIZE };
+			const VkDescriptorBufferInfo states{ m_States->Get(), 0, VK_WHOLE_SIZE };
 			const std::array<VkDescriptorImageInfo, 2> images{ {
 				{ VK_NULL_HANDLE, m_Irradiance.Storage, VK_IMAGE_LAYOUT_GENERAL },
 				{ VK_NULL_HANDLE, m_Distance.Storage, VK_IMAGE_LAYOUT_GENERAL } } };
-			std::array<VkWriteDescriptorSet, 3> writes{};
+			std::array<VkWriteDescriptorSet, 4> writes{};
 			for (std::size_t index = 0; index < writes.size(); ++index)
 			{
 				writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -214,6 +229,8 @@ namespace Raven
 				writes[index].descriptorType = bindings[index].descriptorType;
 				if (index == 0)
 					writes[index].pBufferInfo = &rays;
+				else if (index == 3)
+					writes[index].pBufferInfo = &states;
 				else
 					writes[index].pImageInfo = &images[index - 1];
 			}
@@ -250,6 +267,7 @@ namespace Raven
 		m_SurfaceTargetLayout = VK_NULL_HANDLE;
 		m_Pipelines.reset();
 		m_Rays.reset();
+		m_States.reset();
 		const auto& memory = m_DeviceOwner.GetMemory();
 		for (auto* atlas : { &m_Irradiance, &m_Distance })
 		{
@@ -330,8 +348,10 @@ namespace Raven
 		result.Kind = ShaderInterface::Stage::Fragment;
 		result.Outputs = { { 0, 4 }, { 1, 2 } };
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
+		result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_STATE_BINDING, sizeof(std::uint32_t), {} });
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
-		result.PushConstantOffsets = { offsetof(ViewConstants, ClipToWorld) };
+		result.PushConstantOffsets = { offsetof(ViewConstants, ClipToWorld), offsetof(ViewConstants, Shows),
+			offsetof(ViewConstants, Padding) };
 		return result;
 	}
 
@@ -413,7 +433,8 @@ namespace Raven
 		if (m_SceneFormats[2] == VK_FORMAT_UNDEFINED || m_ViewVertex.empty() || m_ViewFragment.empty())
 			return;
 		auto next = std::make_shared<ViewPipeline>(m_DeviceOwner);
-		const std::array<VkDescriptorSetLayout, 2> sets{ m_Bindless.GetBindlessLayout(), m_FrameLayout };
+		// The probes' own set for their state words (the age view).
+		const std::array<VkDescriptorSetLayout, 3> sets{ m_Bindless.GetBindlessLayout(), m_FrameLayout, m_Layout };
 		const VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ViewConstants) };
 		next->Handles.Layout = CreatePipelineLayout(m_DeviceOwner, sets, std::span(&range, 1), "probe view");
 		const std::array<VkFormat, 2> colors{ m_SceneFormats[0], m_SceneFormats[1] };
@@ -501,8 +522,46 @@ namespace Raven
 		return reach;
 	}
 
+	bool VulkanProbes::TakesNewCell(const Plan& plan, std::uint32_t cascade, std::uint32_t index) const noexcept
+	{
+		if (plan.Reset || !m_Placed[cascade])
+			return true;
+		// The cell a slot holds is the one congruent to it within the grid from the origin.
+		const std::array<std::int32_t, 3> slot{ static_cast<std::int32_t>(index % Grid[0]),
+			static_cast<std::int32_t>(index / Grid[0] % Grid[1]), static_cast<std::int32_t>(index / (Grid[0] * Grid[1])) };
+		for (std::size_t axis = 0; axis < 3; ++axis)
+		{
+			const auto cell = [&](std::int32_t origin) { return origin + ((slot[axis] - origin) & (Grid[axis] - 1)); };
+			if (cell(plan.Origins[cascade][axis]) != cell(m_Origins[cascade][axis]))
+				return true;
+		}
+		return false;
+	}
+
 	void VulkanProbes::Submitted(const Plan& plan) noexcept
 	{
+		if (!m_Available)
+			return;
+		for (std::uint32_t cascade = 0; cascade < Cascades; ++cascade)
+		{
+			if (plan.Placements[cascade].W <= 0.0f)
+				continue;
+			// Slots that took another cell start their history again.
+			for (std::uint32_t index = 0; index < ProbesPerCascade; ++index)
+				if (TakesNewCell(plan, cascade, index))
+				{
+					m_History[cascade * ProbesPerCascade + index] = Restart;
+					m_Updated[cascade * ProbesPerCascade + index] = Never;
+				}
+		}
+		// Each updated probe counts one more update.
+		for (const auto& range : plan.Update.Ranges)
+			for (std::uint32_t update = 0; update < range[2]; ++update)
+			{
+				const std::uint32_t probe = range[0] * ProbesPerCascade + (range[1] + update) % ProbesPerCascade;
+				m_History[probe] = static_cast<std::uint8_t>(std::min<std::uint32_t>(m_History[probe] + 1u, 255u));
+				m_Updated[probe] = m_Frames;
+			}
 		for (std::uint32_t cascade = 0; cascade < Cascades; ++cascade)
 		{
 			if (plan.Placements[cascade].W <= 0.0f)
@@ -512,6 +571,48 @@ namespace Raven
 		}
 		m_Cursors = plan.Cursors;
 		++m_Frames;
+	}
+
+	void VulkanProbes::Forget(std::uint8_t history) noexcept
+	{
+		for (auto& count : m_History)
+			count = std::min(count, history);
+	}
+
+	void VulkanProbes::Forget(const Vec3& low, const Vec3& high) noexcept
+	{
+		float spacing = Spacing;
+		for (std::uint32_t cascade = 0; cascade < Cascades; ++cascade, spacing *= static_cast<float>(CascadeScale))
+		{
+			if (!m_Placed[cascade])
+				continue;
+			// The probes a spacing or less outside the box: the light between them and their neighbours reaches it.
+			const std::array<float, 3> from{ low.X, low.Y, low.Z };
+			const std::array<float, 3> to{ high.X, high.Y, high.Z };
+			std::array<std::int32_t, 3> first{};
+			std::array<std::int32_t, 3> last{};
+			bool empty = false;
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				const std::int32_t origin = m_Origins[cascade][axis];
+				first[axis] = std::max(origin, static_cast<std::int32_t>(std::ceil(from[axis] / spacing - 1.0f)));
+				last[axis] = std::min(origin + Grid[axis] - 1, static_cast<std::int32_t>(std::floor(to[axis] / spacing + 1.0f)));
+				empty = empty || first[axis] > last[axis];
+			}
+			if (empty)
+				continue;
+			for (std::int32_t z = first[2]; z <= last[2]; ++z)
+				for (std::int32_t y = first[1]; y <= last[1]; ++y)
+					for (std::int32_t x = first[0]; x <= last[0]; ++x)
+					{
+						const auto index = static_cast<std::uint32_t>((x & (Grid[0] - 1)) +
+							Grid[0] * ((y & (Grid[1] - 1)) + Grid[1] * (z & (Grid[2] - 1))));
+						const std::uint32_t probe = cascade * ProbesPerCascade + index;
+						const bool continuing = m_Changed[probe] != Never && m_Frames - m_Changed[probe] <= ContinuingFrames;
+						m_History[probe] = std::min(m_History[probe], continuing ? Follow : Restart);
+						m_Changed[probe] = m_Frames;
+					}
+		}
 	}
 
 	void VulkanProbes::RecordFirstUse(VkCommandBuffer commands) const
@@ -565,6 +666,28 @@ namespace Raven
 		RecordFirstUse(commands);
 		if (plan.Reset && !first)
 			RecordClear(commands);
+		// The probes' state words for this frame (G6): the history its blend counts, and the age each probe will have once
+		// it is done, 0 for those it updates.
+		std::array<bool, Cascades> kept{};
+		for (std::uint32_t cascade = 0; cascade < Cascades; ++cascade)
+			kept[cascade] = plan.Placements[cascade].W > 0.0f;
+		for (std::uint32_t probe = 0; probe < TotalProbes; ++probe)
+		{
+			const std::uint32_t cascade = probe / ProbesPerCascade;
+			const bool fresh = !kept[cascade] || TakesNewCell(plan, cascade, probe % ProbesPerCascade);
+			const std::uint32_t history = fresh ? Restart : m_History[probe];
+			const std::uint64_t updated = fresh ? Never : m_Updated[probe];
+			const std::uint32_t age = updated == Never ? 255u :
+				static_cast<std::uint32_t>(std::min<std::uint64_t>(m_Frames - updated, 254u));
+			m_Words[probe] = history | (age << 8);
+		}
+		for (const auto& range : plan.Update.Ranges)
+			for (std::uint32_t update = 0; update < range[2]; ++update)
+				m_Words[range[0] * ProbesPerCascade + (range[1] + update) % ProbesPerCascade] &= 0xFFu;
+		// After the last frame's blend and views read them.
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+			VK_ACCESS_2_SHADER_READ_BIT_KHR, VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+		vkCmdUpdateBuffer(commands, m_States->Get(), 0, TotalProbes * sizeof(std::uint32_t), m_Words.data());
 		// Earlier reads of the maps and rays (the last frame's shading and blend), and any clear, finish first.
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR |
 			VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR |
@@ -582,7 +705,9 @@ namespace Raven
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Blend);
 		vkCmdDispatch(commands, plan.Updates, 1, 1);
-		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+		// The maps, and the state words for the views.
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+			VK_ACCESS_2_SHADER_WRITE_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR);
 	}
@@ -626,8 +751,8 @@ namespace Raven
 			return;
 		const auto layout = m_View->Handles.Layout;
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_View->Handles.Pipeline);
-		const std::array<VkDescriptorSet, 2> sets{ bindless, frame };
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets.data(), 0, nullptr);
+		const std::array<VkDescriptorSet, 3> sets{ bindless, frame, m_Set };
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 3, sets.data(), 0, nullptr);
 		vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
 		vkCmdDraw(commands, 3, 1, 0, 0);
 	}

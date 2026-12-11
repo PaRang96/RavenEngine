@@ -416,7 +416,7 @@ namespace Raven
 		static bool MeasuresExposure(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
-				view == RenderView::Probes;
+				view == RenderView::Probes || view == RenderView::ProbeAge;
 		}
 		// What the frame uniform's debug word asks the shaded program for: the views that draw with the shaded
 		// pipelines and change only what RavenShade returns (T14).
@@ -429,15 +429,22 @@ namespace Raven
 			case RenderView::Roughness: return VulkanFrameDebugView::Roughness;
 			case RenderView::Metallic: return VulkanFrameDebugView::Metallic;
 			case RenderView::Reflections: return VulkanFrameDebugView::Reflections;
+			case RenderView::Indirect: return VulkanFrameDebugView::Indirect;
 			default: return VulkanFrameDebugView::None;
 			}
+		}
+		// Whether the view draws the shaded scene, perhaps with something over it: the probe views' spheres, or the shaded
+		// scene without GI.
+		static bool ShadesLikeShaded(RenderView view) noexcept
+		{
+			return view == RenderView::Probes || view == RenderView::ProbeAge || view == RenderView::WithoutGlobalIllumination;
 		}
 		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines, and the overdraw view,
 		// which counts what they shade).
 		static bool UsesDepthPrepass(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::Wireframe || view == RenderView::Overdraw ||
-				view == RenderView::Probes || GetDebugView(view) != VulkanFrameDebugView::None;
+				ShadesLikeShaded(view) || GetDebugView(view) != VulkanFrameDebugView::None;
 		}
 		// Whether the output pass shows the scene image's values as they are rather than through the camera's look:
 		// the views of material and occlusion values (T14).
@@ -449,7 +456,8 @@ namespace Raven
 		// The views that show GI's parts, which turn them on at any tier (T8).
 		static bool ShowsGlobalIllumination(RenderView view) noexcept
 		{
-			return view == RenderView::Voxels || view == RenderView::Probes || view == RenderView::Reflections;
+			return view == RenderView::Voxels || view == RenderView::Probes || view == RenderView::Reflections ||
+				view == RenderView::Indirect || view == RenderView::ProbeAge;
 		}
 		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or a GI view shows it.
 		bool KeepsVoxels(RenderView view) const noexcept
@@ -462,7 +470,7 @@ namespace Raven
 		{
 			if (!m_Probes.IsAvailable() || !KeepsVoxels(view))
 				return { 0, 0 };
-			if ((view == RenderView::Probes || view == RenderView::Reflections) && m_Quality.ProbeCascades == 0)
+			if (ShowsGlobalIllumination(view) && view != RenderView::Voxels && m_Quality.ProbeCascades == 0)
 				return { RAVEN_PROBE_CASCADES, RAVEN_PROBE_MAX_UPDATES };
 			return { m_Quality.ProbeCascades, m_Quality.ProbeUpdates };
 		}
@@ -470,22 +478,26 @@ namespace Raven
 		// turned into points on the centre ray by unproject.
 		GlobalIlluminationView PlaceGlobalIllumination(const Vec3& camera, const Vec3& forward,
 			const std::function<Vec3(float)>& unproject);
+		// Tells the probes where the frame's light changed since the last (G6): everywhere when the sun or the sky did,
+		// near each local light that appeared, moved, changed or went.
+		void ForgetChangedLight(const FrameUniformData& frameData, std::span<const LocalLight> lights);
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
 		// The passes on the view's surfaces at ambient occlusion's size: the probes' light (G3) and the reflections (G5).
 		void RecordSurfacePass(const VulkanRenderGraph::PassContext& context, VulkanProbes::SurfacePass pass) const;
 		// Whether the frame lights its surfaces from the probes (G3): it keeps probe grids and has the depth prepass the
-		// light pass reads.
+		// light pass reads, unless the view shows the scene without GI.
 		bool LightsFromProbes(RenderView view) const noexcept
 		{
-			return UsesDepthPrepass(view) && GetProbeBudget(view)[0] != 0;
+			return UsesDepthPrepass(view) && view != RenderView::WithoutGlobalIllumination && GetProbeBudget(view)[0] != 0;
 		}
-		// Whether it traces glossy reflections (G5): the tier has them or the reflection view shows them, and the probes
+		// Whether it traces glossy reflections (G5): the tier has them or a view of GI's parts shows them, and the probes
 		// light the surfaces.
 		bool Reflects(RenderView view) const noexcept
 		{
-			return (m_Quality.Reflections || view == RenderView::Reflections) && LightsFromProbes(view);
+			return (m_Quality.Reflections || view == RenderView::Reflections || view == RenderView::Indirect) &&
+				LightsFromProbes(view);
 		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
@@ -541,6 +553,17 @@ namespace Raven
 		float m_GiNearest = 0.0f;
 		float m_GiCentre = 0.0f;
 		float m_GiCentreWeight = 0.0f;
+		// What the last frame's probes were lit by (G6), to find what changed: the sun's direction and light and the sky's
+		// light, and each local light's key and the box it reaches, sorted by key.
+		struct GiLight
+		{
+			std::uint64_t Key = 0;
+			Vec3 Low;
+			Vec3 High;
+		};
+		std::optional<std::array<Vec4, 3>> m_GiSun;
+		std::vector<GiLight> m_GiLights;
+		std::vector<GiLight> m_GiLightsNext;
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;

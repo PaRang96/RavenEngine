@@ -7,6 +7,8 @@
 
 // RAVEN_PROBE_RAYS rays per update, in update order: RGB the light arriving along the ray in cd/m², W how far it went.
 [[vk::binding(RAVEN_PROBE_RAY_BINDING, RAVEN_PROBE_SET)]] RWStructuredBuffer<float4> RavenProbeRays;
+// Each probe's state word (RavenProbeState), by RavenProbeIndex.
+[[vk::binding(RAVEN_PROBE_STATE_BINDING, RAVEN_PROBE_SET)]] StructuredBuffer<uint> RavenProbeStates;
 
 struct RavenProbeUpdateConstants
 {

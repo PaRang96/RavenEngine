@@ -288,7 +288,7 @@ The first editor milestone (the owner's order after M8: editor, global illuminat
 
 **Exit:** Play and Stop leave the edited scene byte-identical; a hundred mixed steps undo and redo exactly; a killed process offers its recovery copy; Korean typed through the IME; edit mode at 60 FPS or more on both showcase scenes at high quality; no player build can open the editor.
 
-### Global illumination · *decided 2026-12-11 (GI-A to GI-E, reflections included); G1 (the voxel copy), G2 (the probes), G3 (shading with them), G4 (local lights in the rays), G5 (glossy reflections) and G5b (wide maps and moving objects) built on the Mac*
+### Global illumination · *decided 2026-12-11 (GI-A to GI-E, reflections included); G1 (the voxel copy), G2 (the probes), G3 (shading with them), G4 (local lights in the rays), G5 (glossy reflections), G5b (wide maps and moving objects) and G6 (tiers, edits and the remaining views) built on the Mac*
 
 The second item of the owner's order after M8. Probe grids updated every frame and traced through a coarse voxel copy of the scene, so one path runs on every GPU, the Mac included, with hardware ray tracing kept as a later accelerator; diffuse bounce first. GI-A to GI-E, the budgets, the Mac's frame-rate guard and its numbers before GI: [GlobalIlluminationDesign.md](docs/GlobalIlluminationDesign.md). Its place against M10 is decided at M9's joint review (ED-B).
 

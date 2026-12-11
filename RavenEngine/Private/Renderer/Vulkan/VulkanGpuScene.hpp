@@ -135,13 +135,15 @@ namespace Raven
 		};
 		// What the planned frame changed, for copies of the world kept on the GPU, such as the voxel copy
 		// (docs/GlobalIlluminationDesign.md, G1): every place an object left or entered, or All when the change is
-		// not one of places (a new world, mesh or material) or too many objects moved to list.
+		// not one of places (a new world, mesh or material: Replaced, which GI's probes start again from, G6) or too many
+		// objects moved to list.
 		struct Changes
 		{
 			bool All = false;
+			bool Replaced = false;
 			std::span<const ChangedBounds> Bounds;
 		};
-		Changes GetChanges() const noexcept { return { m_ChangedAll, m_ChangedBounds }; }
+		Changes GetChanges() const noexcept { return { m_ChangedAll, m_ChangedReplaced, m_ChangedBounds }; }
 		// Beyond this many changed objects in a frame, Changes says All instead of listing them.
 		static constexpr std::size_t MaxListedChanges = 4096;
 
@@ -290,6 +292,7 @@ namespace Raven
 		bool m_BoundsKnown = false;
 		std::vector<ChangedBounds> m_ChangedBounds;
 		bool m_ChangedAll = true;
+		bool m_ChangedReplaced = true;
 		VkDeviceSize m_PlannedBytes = 0;
 
 		// What the GPU holds after the last committed frame.

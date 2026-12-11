@@ -163,6 +163,8 @@ namespace Raven
 		Metallic = 4,
 		// Lit surfaces show the light they reflect (G5).
 		Reflections = 5,
+		// Lit surfaces show only the light they receive from the sky and the probes, diffuse and reflected (G6).
+		Indirect = 6,
 	};
 
 	static_assert(std::is_standard_layout_v<FrameUniformData>);

@@ -25,7 +25,10 @@ namespace Raven
 	// (Raven/Probes.hlsli). Each frame a fixed number of probes, taken in turn from each cascade (half from the finest),
 	// trace RAVEN_PROBE_RAYS rays through the voxel copy (ProbeTrace.comp.hlsl) and blend them into their maps
 	// (ProbeBlend.comp.hlsl). The grids scroll a cell at a time and keep their probes still in the world; a probe whose
-	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags). Two passes at ambient
+	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags). Each probe has a state
+	// word the CPU keeps and uploads each frame (Raven/Probes.hlsli, G6): how many updates it has averaged since a change
+	// reset it, so a probe near a change follows it within a few updates and then settles, and how long ago it was
+	// updated, which the probe age view shows. Two passes at ambient
 	// occlusion's reduced size work on the view's surfaces: one lights them from the probes (ProbeLight.comp.hlsl, G3),
 	// one traces their glossy reflections through the voxel copy (Reflections.comp.hlsl, G5).
 	//
@@ -41,6 +44,16 @@ namespace Raven
 		static constexpr std::uint32_t CascadeScale = RAVEN_PROBE_CASCADE_SCALE;
 		static constexpr std::uint32_t Rays = RAVEN_PROBE_RAYS;
 		static constexpr std::uint32_t MaxUpdates = RAVEN_PROBE_MAX_UPDATES;
+		static constexpr std::uint32_t TotalProbes = Cascades * ProbesPerCascade;
+		// How many of its past updates a probe still counts after a change (G6). Restart: none, so its next update
+		// replaces what it held and the ones after average with it; after a new world, a jump in the sun or sky, or a
+		// change near it that nothing changed in the frames before. Follow: two, so its next updates keep two thirds,
+		// then three quarters, and so on, until RAVEN_PROBE_HYSTERESIS; while the sun or something near it keeps
+		// changing, such as a moving light, which Restart would leave with one update's noise.
+		static constexpr std::uint8_t Restart = 0;
+		static constexpr std::uint8_t Follow = 2;
+		// A change near a probe this many frames or fewer after the last counts as continuing.
+		static constexpr std::uint64_t ContinuingFrames = 8;
 		// Probe tiles across and down each atlas, and each tile's side with its border.
 		static constexpr std::uint32_t TilesAcross = RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Z;
 		static constexpr std::uint32_t TilesDown = RAVEN_PROBE_GRID_Y * RAVEN_PROBE_CASCADES;
@@ -64,11 +77,20 @@ namespace Raven
 		};
 		static_assert(sizeof(UpdateConstants) == 112);
 
-		// ProbeView.frag.hlsl's push constants: from clip space to world space, jitter included.
+		// ProbeView.frag.hlsl's push constants: from clip space to world space, jitter included, and what the spheres show.
+		enum class ViewShows : std::uint32_t
+		{
+			Light,
+			// Frames since each probe's last update (the probe age view, G6).
+			Age,
+		};
 		struct ViewConstants
 		{
 			Mat4 ClipToWorld;
+			ViewShows Shows = ViewShows::Light;
+			std::array<std::uint32_t, 3> Padding{};
 		};
+		static_assert(sizeof(ViewConstants) == 80);
 
 		// The passes on the view's surfaces (ReducedSurface.hlsli): the probes' light on them (G3) and their reflections
 		// (G5).
@@ -145,8 +167,13 @@ namespace Raven
 		// The frame's grids and updates for view (each grid around its anchor): cascades grids, updates probes in all
 		// (at most MaxUpdates).
 		Plan PlanFrame(const GlobalIlluminationView& view, std::uint32_t cascades, std::uint32_t updates) const;
-		// The frame that carries plan was submitted: its grids and turns are where the next frame continues.
+		// The frame that carries plan was submitted: its grids, turns and probes' states are where the next frame continues.
 		void Submitted(const Plan& plan) noexcept;
+		// Something changed the light (G6), as of the grids last submitted. Everywhere: every probe counts at most history
+		// of its past updates (Restart, Follow). In the box from low to high: each probe whose cell lies within a spacing
+		// of it restarts, or follows if a change reached it in the last ContinuingFrames frames.
+		void Forget(std::uint8_t history) noexcept;
+		void Forget(const Vec3& low, const Vec3& high) noexcept;
 		// The atlases' bindless elements: the frame uniform's Probes.
 		std::uint32_t GetIrradianceElement() const noexcept { return m_Irradiance.Element; }
 		std::uint32_t GetDistanceElement() const noexcept { return m_Distance.Element; }
@@ -191,6 +218,8 @@ namespace Raven
 
 		void CreateAtlas(Atlas& atlas, std::uint32_t tile, VkFormat storage, VkFormat sampled, const char* name);
 		void BuildViewPipeline();
+		// Whether plan gives the slot at index of cascade a cell other than the one it held last frame, or clears it.
+		bool TakesNewCell(const Plan& plan, std::uint32_t cascade, std::uint32_t index) const noexcept;
 		// Moves both atlases to the general layout, cleared, the first time a frame uses them.
 		void RecordFirstUse(VkCommandBuffer commands) const;
 		void RecordClear(VkCommandBuffer commands) const;
@@ -210,6 +239,9 @@ namespace Raven
 		Atlas m_Irradiance;
 		Atlas m_Distance;
 		std::unique_ptr<VulkanBuffer> m_Rays;
+		// The probes' state words (RAVEN_PROBE_STATE_BINDING), and the words the frame being recorded uploads.
+		std::unique_ptr<VulkanBuffer> m_States;
+		mutable std::vector<std::uint32_t> m_Words;
 		std::shared_ptr<const Pipelines> m_Pipelines;
 		std::shared_ptr<const ViewPipeline> m_View;
 		// The passes on the view's surfaces, by SurfacePass, and their images' set layout and pool.
@@ -224,6 +256,13 @@ namespace Raven
 		std::array<bool, Cascades> m_Placed{};
 		std::array<std::uint32_t, Cascades> m_Cursors{};
 		std::uint64_t m_Frames = 0;
+		// Per probe (RavenProbeIndex): updates averaged since its last reset, and the frame of its last update (Never for
+		// none since its slot took its cell).
+		static constexpr std::uint64_t Never = ~std::uint64_t{ 0 };
+		std::vector<std::uint8_t> m_History;
+		std::vector<std::uint64_t> m_Updated;
+		// Per probe, the frame a change in a box last reached it (Never for none).
+		std::vector<std::uint64_t> m_Changed;
 		mutable bool m_FirstUse = true;
 	};
 }

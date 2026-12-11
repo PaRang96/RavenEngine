@@ -84,7 +84,8 @@ struct RavenFrameRecord
 	// alone.
 	float4 Probes;
 	// Glossy reflections (G5, Reflections.comp.hlsl): X the reduced image's bindless element (asuint), 0 where the scene
-	// pass reflects the sky alone.
+	// pass reflects the sky alone; Y how many of ambient occlusion's texels along each side one of its texels stands for
+	// (1, or 2 at medium quality, G6).
 	float4 Reflections;
 };
 

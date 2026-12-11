@@ -58,6 +58,38 @@ int3 RavenProbeSlot(uint index)
 		index / (RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Y));
 }
 
+// A probe's place in the state words (RAVEN_PROBE_STATE_BINDING): its cascade's, then its slot's in the order
+// RavenProbeSlot reads.
+uint RavenProbeIndex(uint cascade, int3 slot)
+{
+	return cascade * RavenProbesPerCascade + uint(slot.x + RAVEN_PROBE_GRID_X * (slot.y + RAVEN_PROBE_GRID_Y * slot.z));
+}
+
+// A probe's state word (VulkanProbes, G6), written by the CPU before the frame's update: how many updates it has blended
+// since a change reset it, and how many frames ago it was last updated.
+struct RavenProbeState
+{
+	// Updates averaged since the probe was reset, up to 255.
+	uint History;
+	// Frames since its last update, up to 254; 255 for a probe never updated since its cell came into the grid.
+	uint Age;
+};
+
+RavenProbeState RavenDecodeProbeState(uint word)
+{
+	RavenProbeState state;
+	state.History = word & 0xFFu;
+	state.Age = (word >> 8) & 0xFFu;
+	return state;
+}
+
+// The share of what a probe held that its next update keeps: the mean of its updates since a reset, then the settled
+// share.
+float RavenProbeKeep(RavenProbeState state)
+{
+	return min(RAVEN_PROBE_HYSTERESIS, float(state.History) / float(state.History + 1u));
+}
+
 // The cell a slot holds this frame.
 int3 RavenProbeCell(uint cascade, int3 slot)
 {

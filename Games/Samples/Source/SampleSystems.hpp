@@ -100,4 +100,5 @@ namespace Samples
 	void DemoSystem(SystemContext& context);
 	void TraceSystem(SystemContext& context);
 	void FogOfWarSystem(SystemContext& context);
+	void LightEditSystem(SystemContext& context);
 }

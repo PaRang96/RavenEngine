@@ -56,5 +56,6 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Add({ "Doors", SystemPhase::Update, 22, &DoorSystem });
 	systems.Add({ "Demo", SystemPhase::Update, 30, &DemoSystem });
 	systems.Add({ "FogOfWar", SystemPhase::Update, 40, &FogOfWarSystem });
+	systems.Add({ "LightEdits", SystemPhase::Update, 50, &LightEditSystem });
 	systems.Add({ "Trace", SystemPhase::Update, 100, &TraceSystem });
 }

@@ -1,7 +1,8 @@
 // The probe update's second pass (docs/GlobalIlluminationDesign.md, T2, T3, G2): one group per updated probe. Each texel
 // of its light map averages the rays' light by the cosine to the texel's direction; each texel of its distance map
-// averages the rays' distances, and their squares, by a sharper lobe. Both blend into what the probe held
-// (RAVEN_PROBE_HYSTERESIS), or replace it where the slot held another cell's probe or none. Then each map is written
+// averages the rays' distances, and their squares, by a sharper lobe. Both blend into what the probe held: the mean of
+// its updates since a change reset it, then RAVEN_PROBE_HYSTERESIS (RavenProbeKeep, G6); or replace it where the slot
+// held another cell's probe or none. Then each map is written
 // with its border, the octahedral map's neighbours across its edges, so filtered reads stay inside the tile.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Frame.hlsli"
@@ -57,9 +58,9 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 	const uint2 distanceCorner = tile * RavenDistanceTile;
 	// Distances past two spacings count as two: the visibility test only needs to reach the neighbouring probes.
 	const float limit = 2.0 * RavenFrameData.ProbeCascades[cascade].w;
-	// The slot keeps its light only where it held this cell's probe.
+	// The slot keeps its light only where it held this cell's probe, and keeps less of it after a reset.
 	const bool held = RavenProbeHolds(IrradianceAtlas[irradianceCorner + 1].a, cell);
-	const float keep = held ? RAVEN_PROBE_HYSTERESIS : 0.0;
+	const float keep = held ? RavenProbeKeep(RavenDecodeProbeState(RavenProbeStates[RavenProbeIndex(cascade, slot)])) : 0.0;
 
 	if (thread < RAVEN_PROBE_RAYS)
 	{

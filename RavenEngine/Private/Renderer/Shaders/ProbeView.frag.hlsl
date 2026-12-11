@@ -2,7 +2,8 @@
 // sphere lit by its own map, so each shows the light it holds from every side. Each cascade's spheres are found by
 // walking its grid's cells along the pixel's ray, one probe at each cell's centre; a coarser cascade's probes inside a
 // finer cascade's grid are left out. A probe that holds no light for its cell yet shows dim magenta. The spheres write
-// their depth and are tested against the scene's.
+// their depth and are tested against the scene's. The probe age view (G6) colours the same spheres by how many frames
+// ago each was updated: green just now, through yellow, to red at AgeLimit frames or more.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Common.hlsli"
 #include "Raven/Frame.hlsli"
@@ -11,11 +12,16 @@
 
 #include "Raven/Probes.hlsli"
 
+// Each probe's state word (RavenProbeState), by RavenProbeIndex.
+[[vk::binding(RAVEN_PROBE_STATE_BINDING, RAVEN_PROBE_SET)]] StructuredBuffer<uint> RavenProbeStates;
+
 // VulkanProbes::ViewConstants: from clip space to world space, the inverse of the frame's view-projection, jitter
-// included.
+// included, and what the spheres show: 0 their light, 1 their age.
 struct ProbeViewConstants
 {
 	float4 ClipToWorld[4];
+	uint Shows;
+	uint3 Padding;
 };
 [[vk::push_constant]] ProbeViewConstants Constants;
 
@@ -28,6 +34,9 @@ struct ProbeViewOutput
 
 // A sphere's radius, in its cascade's spacing.
 static const float SphereRadius = 0.12;
+// The age view's red: a probe updated this many frames ago or more, twice the longest turn high quality gives a
+// cascade (16 frames).
+static const float AgeLimit = 32.0;
 
 float3 Unproject(float2 clip, float depth)
 {
@@ -116,6 +125,13 @@ ProbeViewOutput PSMain(float4 position : SV_Position)
 	ProbeViewOutput output;
 	output.Color = RavenProbeHolds(light.a, foundCell) ? float4(light.rgb * RavenFrameData.Exposure.x, 1.0) :
 		float4(0.3, 0.0, 0.3, 1.0);
+	if (Constants.Shows == 1u && RavenProbeHolds(light.a, foundCell))
+	{
+		const RavenProbeState state = RavenDecodeProbeState(
+			RavenProbeStates[RavenProbeIndex(found, RavenWrap(foundCell))]);
+		const float age = saturate(float(state.Age) / AgeLimit);
+		output.Color = float4(saturate(2.0 * age), saturate(2.0 - 2.0 * age), 0.0, 1.0) * 0.8;
+	}
 	output.Motion = RavenCameraMotion;
 	const float4 projected = RavenFrameData.ViewProjection[0] * surface.x + RavenFrameData.ViewProjection[1] * surface.y +
 		RavenFrameData.ViewProjection[2] * surface.z + RavenFrameData.ViewProjection[3];

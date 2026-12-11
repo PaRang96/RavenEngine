@@ -502,7 +502,7 @@ namespace Raven
 		// The probes' light on the same texels, so the scene pass upsamples both by the same depths (G3).
 		m_ProbeLight = graph.AddImage({ "Probe light", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		// And the glossy reflections (G5).
-		m_Reflections = graph.AddImage({ "Reflections", AmbientFormat, {}, m_Quality.AmbientDivisor });
+		m_Reflections = graph.AddImage({ "Reflections", AmbientFormat, {}, m_Quality.AmbientDivisor * m_Quality.ReflectionScale });
 		// Bloom's chain, each level half the size of the one before (V8), as many levels as the tier has (V10).
 		m_BloomLevels.resize(m_Quality.BloomLevels);
 		for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
@@ -885,6 +885,8 @@ namespace Raven
 			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows,
 			reach ? &*reach : nullptr);
 		frameData.Probes.Z = std::bit_cast<float>(listed.Reaching);
+		if (reach)
+			ForgetChangedLight(frameData, queue.LocalLights);
 		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
 		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
 		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
@@ -900,6 +902,7 @@ namespace Raven
 		// And the reflections where that pass traces them (G5).
 		frameData.Reflections.X = std::bit_cast<float>(Reflects(view) ?
 			m_Graph->GetBindlessElement(m_Reflections, m_FrameIndex) : 0u);
+		frameData.Reflections.Y = static_cast<float>(m_Quality.ReflectionScale);
 		if (listed.Count + listed.DecalCount != 0)
 		{
 			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
@@ -1217,7 +1220,7 @@ namespace Raven
 		const auto frameSet = recording.Slot->FrameSet;
 		// The cascade, ambient occlusion, roughness and metallic views shade like the shaded view; the frame uniform asks
 		// for the difference.
-		const auto view = GetDebugView(recording.View) != VulkanFrameDebugView::None || recording.View == RenderView::Probes ?
+		const auto view = GetDebugView(recording.View) != VulkanFrameDebugView::None || ShadesLikeShaded(recording.View) ?
 			RenderView::Shaded : recording.View;
 		// The voxel view replaces the scene's surfaces, sprites and sky with the voxel copy (G1).
 		if (recording.View == RenderView::Voxels)
@@ -1269,11 +1272,13 @@ namespace Raven
 				RecordSky(context);
 			m_Scene.RecordBlended(commands, context.Slot, overdraw ? *sprites.OverdrawBlend : *sprites.Blend, recording.Bindless,
 				frameSet, meshes.GetVertices(), meshes.GetIndices());
-			// The probe view's spheres over the shaded scene (G2).
-			if (recording.View == RenderView::Probes)
+			// The probe views' spheres over the shaded scene (G2, G6).
+			if (recording.View == RenderView::Probes || recording.View == RenderView::ProbeAge)
 			{
 				VulkanProbes::ViewConstants constants;
 				constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
+				constants.Shows = recording.View == RenderView::ProbeAge ? VulkanProbes::ViewShows::Age :
+					VulkanProbes::ViewShows::Light;
 				m_Probes.RecordView(commands, recording.Bindless, frameSet, constants);
 			}
 		}
@@ -1282,6 +1287,66 @@ namespace Raven
 		if (!queue.DebugLines.empty() && view != RenderView::Overdraw)
 			m_Pipelines.DebugLines->Record(commands, frameSet, recording.Slot->Ring.Get(), recording.Offsets->DebugLines,
 				static_cast<std::uint32_t>(queue.DebugLines.size()));
+	}
+
+	void VulkanFrameRenderer::ForgetChangedLight(const FrameUniformData& frameData, std::span<const LocalLight> lights)
+	{
+		// The sun and the sky: a jump (an edit, a new scene's light) starts the probes again; a small change, such as
+		// the time of day moving, makes them follow faster.
+		const std::array<Vec4, 3> sun{ frameData.SunDirection, frameData.SunIlluminance, frameData.SkyLuminance };
+		// The first frame since the renderer was built has nothing to compare with.
+		const bool compared = m_GiSun.has_value();
+		const auto same = [](const Vec4& a, const Vec4& b) { return a.X == b.X && a.Y == b.Y && a.Z == b.Z && a.W == b.W; };
+		if (compared && !(same((*m_GiSun)[0], sun[0]) && same((*m_GiSun)[1], sun[1]) && same((*m_GiSun)[2], sun[2])))
+		{
+			const auto& before = *m_GiSun;
+			const float turn = before[0].X * sun[0].X + before[0].Y * sun[0].Y + before[0].Z * sun[0].Z;
+			const auto jumped = [](const Vec4& a, const Vec4& b)
+			{
+				const float larger = std::max({ a.X, a.Y, a.Z, b.X, b.Y, b.Z });
+				return std::max({ std::abs(a.X - b.X), std::abs(a.Y - b.Y), std::abs(a.Z - b.Z) }) > 0.25f * larger;
+			};
+			// More than 5 degrees, or a quarter of the light, in one frame.
+			const bool jump = turn < 0.9962f || jumped(before[1], sun[1]) || jumped(before[2], sun[2]);
+			m_Probes.Forget(jump ? VulkanProbes::Restart : VulkanProbes::Follow);
+		}
+		m_GiSun = sun;
+		// The local lights, by a key of everything that shapes their light: a key that was not there last frame is a light
+		// that appeared, moved or changed, one that is gone a light that went or changed; both light the box they reach.
+		m_GiLightsNext.clear();
+		for (const auto& light : lights)
+		{
+			std::uint64_t key = 0xcbf29ce484222325ull;
+			const auto mix = [&key](float value)
+			{
+				key = (key ^ std::bit_cast<std::uint32_t>(value)) * 0x100000001b3ull;
+			};
+			for (const auto& vector : { light.Position, light.Forward, light.Right, light.Color })
+			{
+				mix(vector.X);
+				mix(vector.Y);
+				mix(vector.Z);
+			}
+			for (const float value : { light.Lumens, light.Range, light.Radius, light.InnerAngle, light.OuterAngle,
+				light.Width, light.Height, static_cast<float>(light.Shape), light.CastShadows ? 1.0f : 0.0f })
+				mix(value);
+			const float range = light.Range;
+			m_GiLightsNext.push_back({ key, { light.Position.X - range, light.Position.Y - range, light.Position.Z - range },
+				{ light.Position.X + range, light.Position.Y + range, light.Position.Z + range } });
+		}
+		std::ranges::sort(m_GiLightsNext, {}, &GiLight::Key);
+		const auto forgetMissing = [this](const std::vector<GiLight>& from, const std::vector<GiLight>& in)
+		{
+			for (const auto& light : from)
+				if (!std::ranges::binary_search(in, light.Key, {}, &GiLight::Key))
+					m_Probes.Forget(light.Low, light.High);
+		};
+		if (compared)
+		{
+			forgetMissing(m_GiLightsNext, m_GiLights);
+			forgetMissing(m_GiLights, m_GiLightsNext);
+		}
+		m_GiLights.swap(m_GiLightsNext);
 	}
 
 	GlobalIlluminationView VulkanFrameRenderer::PlaceGlobalIllumination(const Vec3& camera, const Vec3& forward,
