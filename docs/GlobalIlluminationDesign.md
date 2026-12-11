@@ -1,0 +1,197 @@
+# Global illumination: design note
+
+Status: **proposed 2026-12-11, waiting for owner decisions GI-A to GI-E.** Nothing is built. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, and section 9 holds the Mac's numbers from before GI, which the owner asked for on 2026-12-11 so that GI does not cost the Mac too much frame rate.
+
+Global illumination is the light that reaches a surface after bouncing off other surfaces: a sunlit floor brightening the ceiling above it, a red wall tinting what stands beside it, a room lit only through its door staying dark in its corners. The renderer's direction has named it since 2026-11-26 (planning decision 17, [FD-26](RenderingContentDesign.md#fd-26--lighting-in-v1)), and M8 built the path up to it ([VisualQualityDesign.md, section 10](VisualQualityDesign.md#10-after-m8-global-illumination)). The owner's order after M8 is the editor, global illumination, then skeletal animation; where this milestone sits against M10, the editor's panels, is decided at M9's joint review (ED-B).
+
+## 1. What exists (checked 2026-12-11, `m9-f8` at `a7aa874`)
+
+- **The frame** is a render graph of 16 passes: Prepare, Lights, Environment, Shadows, Local shadows, Depth, Ambient occlusion, Ambient occlusion blur, Scene, Exposure, Depth range, Outlines, Outline edges, Temporal, Bloom, Output. Ctrl+F7 and the frame trace time each pass.
+- **Direct light:** the sun with four shadow cascades, up to 256 local lights in view with the 8 nearest shadowed (an atlas), all in physical units ([LightingGuide.md](LightingGuide.md)).
+- **Indirect light today is the sky alone.** The Environment pass turns the sky (computed for the sun, or a photograph) into a diffuse map and a reflection map, and `RavenShade` reads them at every surface. The only thing that darkens them is screen-space ambient occlusion, a few decimetres around each pixel. So the sky lights a room's interior as if it stood outdoors, sky reflections shine on indoor floors, a sunlit wall lights nothing near it, and a torch's light stops at the first surface.
+- **Seams kept for GI:** lighting sits behind one function in `Raven/Material.hlsli`, so GI changes it and no material shader; the per-view split (FD-25); HDR with exposure; TAA, which smooths a noisy estimate over frames; the bindless texture array; quality tiers that switch at runtime (V10).
+- **GPUs.** The minimum-spec laptop's RTX 3070 Ti Laptop GPU has hardware ray tracing. The M1 Pro has none through Vulkan: today's driver (KosmicKrisp, Vulkan 1.4) offers no ray queries, no acceleration structures and no geometry shaders (`vulkaninfo`, 2026-12-11). Intel Iris Xe, a verified device, has no ray tracing hardware either.
+
+## 2. What GI must do for the target genres
+
+| Need | RTS | RPG | So GI must |
+| --- | --- | --- | --- |
+| Interiors | Few | Rooms, halls, caves, dungeons | Keep the sky out of places it cannot see, without a baking step |
+| Time of day | Day and night maps | Day and night cycle | Follow the sun as it moves |
+| Many lights | Spells, fires, night battles | Torches, lamps, spells | Let local lights and glowing surfaces bounce |
+| Scale | Wide maps from a high camera, thousands of units | Close camera, dense props | Cover a wide area at low detail and the camera's surroundings at more |
+| Moving things | Units, buildings going up and falling | Doors, characters | Receive bounce light as they move; their own bounce may lag |
+| Iteration | — | — | Show a lighting or scene edit within a second, as everything else reloads (no bake to wait for) |
+
+Glossy reflections of the room (not the sky) are wanted too, but matter less in both genres than diffuse bounce and indoor darkness; GI-C asks how far this milestone goes.
+
+## 3. How other engines do it
+
+- **Baked lightmaps and probes** (Unity's built-in path, Godot's LightmapGI): the best quality for still scenes, computed offline into textures and probes. No time of day, no moving lights, a second UV set for every mesh, and a bake measured in minutes after each edit.
+- **Probe grids updated every frame** (DDGI, "dynamic diffuse global illumination", from NVIDIA's research and used in many games): a grid of points around the camera, each shooting a few rays per frame and keeping a small map of the light arriving from every direction and how far the nearest surface is. Surfaces blend the eight probes around them, ignoring probes behind a wall. Fully dynamic and cheap per pixel; detail finer than the probe spacing comes from ambient occlusion.
+- **Voxel cone tracing** (Godot's VoxelGI, NVIDIA's VXGI): the scene drawn into a 3D texture, then cones traced through it per pixel. Diffuse and glossy, dynamic, but expensive per pixel and in memory, and it leaks through walls thinner than a voxel.
+- **Distance fields with a surface cache** (Unreal's Lumen, Godot's SDFGI in a simpler form): the most complete real-time result, diffuse and glossy over wide areas, with hardware ray tracing as an option. Large: per-mesh distance fields made at import, a cache of lit surface cards, screen traces, and months of work.
+- **Screen-space GI:** traces only what is on screen. Cheap and needs no scene data, but light disappears at the screen's edge and changes as the camera pans, which an RTS camera does constantly.
+
+## 4. Constraints
+
+- **60 FPS at high quality on the laptop at 2560 × 1440** (V-B), and about 120 FPS at medium. Today's GPU frame there (V10, p50): Overlook 3.7 ms, Hall 4.6 ms, the 50k field with 256 lights 9.9 ms, against 16.6 ms.
+- **The Mac stays efficient** (owner, 2026-12-11): GI is measured there before and after, pass by pass, against section 9's numbers.
+- **One look on every platform.** A Mac or Iris Xe build must not lose GI because it lacks ray tracing hardware; hardware ray tracing may make the laptop faster, never different.
+- **Live iteration stays:** shaders, lights, the sky and the scene reload while running, and GI follows within a second, with no bake.
+- **Scale stays:** the 50k benchmark keeps its budget; GI's cost must not grow with the number of objects drawn each frame.
+- **No throwaway, third-party code unchanged, threads studied per part,** as in every milestone.
+
+## 5. Owner decisions
+
+These change what players and designers see, the frame budget, or the milestone's size.
+
+### GI-A — The technique
+
+| Option | What players see | Strengths | Costs |
+| --- | --- | --- | --- |
+| (a) Baked lightmaps and probes | The best still image | Cheapest at run time | No time of day or moving lights; a bake after each edit breaks live iteration; a second UV set per mesh |
+| (b) **Probe grids updated every frame (DDGI-style), recommended** | Bounce light and colour, dark interiors, following the sun and lights | Fully dynamic, no bake; a fixed cost per frame, set by the number of probes and rays, not by the objects drawn; the usual choice for this class of engine | Diffuse only by itself; light changes take a fraction of a second to settle; probe spacing limits detail (AO covers the rest) |
+| (c) Screen-space GI only | Some bounce near what is on screen | Smallest work and cost | Light vanishes at the screen's edge and shifts as the camera pans; no indoor darkening off screen |
+| (d) Voxel cone tracing | Diffuse and glossy bounce | Dynamic | Per-pixel cost and memory well above (b); leaks through thin walls; voxelizing 50k objects every frame |
+| (e) Distance fields and a surface cache (Lumen-like) | The fullest result | Diffuse and glossy over wide areas | Several milestones of work; per-mesh distance fields added to the import pipeline |
+
+**Recommendation: (b).** It meets every need in section 2 at a fixed cost, and the later steps (glossy reflections, screen-space detail, hardware tracing) add to it rather than replace it.
+
+### GI-B — How the probes see the scene
+
+Each probe ray must find the first surface it hits and that surface's light. The choice is what it searches.
+
+| Option | Platforms | Strengths | Costs |
+| --- | --- | --- | --- |
+| (i) Hardware ray tracing only | Windows RTX only | Exact geometry; simplest tracing code | The Mac and Iris Xe get no GI, which breaks one look on every platform; cannot be built or checked on the Mac |
+| (ii) **A coarse voxel copy of the scene around the camera, traced in compute, recommended** | Every GPU | One path everywhere, buildable and measurable on the Mac first; the voxel copy is built from the render world on the GPU, so its cost follows the voxels changed, not the objects drawn | Coarse: 0.25 m near the camera, coarser further out, so walls thinner than that need care (section 10); voxelizing on the GPU without geometry shaders, which the M1 lacks |
+| (iii) Distance fields per mesh | Every GPU | Sharper, fewer leaks | A generation step at import and its memory; more work than (ii) |
+| (iv) (ii) everywhere, hardware ray tracing added later on GPUs that have it | Every GPU | (ii)'s single look, with the laptop faster later | The second path is built only if the laptop misses the budget |
+
+**Recommendation: (ii), with (iv) as the trigger** if the Windows measurement misses GI-D's budget.
+
+### GI-C — What this milestone covers
+
+| Option | Contents | Strengths | Costs |
+| --- | --- | --- | --- |
+| (a) **Diffuse GI, recommended** | Bounce from the sun, the sky, local lights and glowing surfaces; dark interiors; sky reflections dimmed where the probes see no sky | The largest visible change; reflections stop shining indoors at almost no cost | Glossy surfaces still reflect the sky, only dimmed, not the room |
+| (b) (a) plus glossy reflections | (a), and rough reflections of the room from the probes or the voxels | Polished floors and metals look right indoors | About half again the work; more GPU time |
+| (c) (a) plus screen-space detail | (a), and a short screen-space pass for bounce finer than the probes | Contact bounce under furniture and units | A second technique to tune; fades at the screen's edge |
+
+**Recommendation: (a)**, with (b) and (c) as later steps whose triggers are a game's need.
+
+### GI-D — The frame budget
+
+GI's own passes on the laptop at 2560 × 1440, on slow frames (p95), inside V-B's 16.6 ms frame:
+
+| Option | High | Medium | Low | Strengths | Costs |
+| --- | --- | --- | --- | --- | --- |
+| (a) **2.0 ms / 1.0 ms / off, recommended** | 2.0 ms | 1.0 ms | Off (today's look) | The same share as the shadows' budget; the 50k field stays near 12 ms | Fewer probes or rays at medium, so slower settling |
+| (b) 1.0 ms / 0.5 ms / off | 1.0 ms | 0.5 ms | Off | More room for later features | Visibly coarser or slower to follow changes |
+| (c) 3.0 ms / 1.5 ms / off | 3.0 ms | 1.5 ms | Off | Finer probes, faster settling | Less room for what comes after |
+
+**The Mac's guard (proposed with (a)):** on the M1 Pro, in Release at high quality and 2560 × 1440, both showcase scenes keep at least 85% of section 9's frame rate, so GI adds at most about 18% to the GPU frame there (2.7 ms in Overlook, 3.5 ms in Hall). It is not an acceptance budget (planning decision 19), but it is checked at every GI step on the Mac, so a step that costs too much is caught before Windows measures it. It is read from the whole frame's GPU time, because the Mac's driver gives compute passes no time of their own (section 9).
+
+Section 9 shows the M1 Pro running these scenes about four times slower than the laptop. A GI that costs 2.0 ms on the laptop would cost about 8 ms here and take a quarter of Overlook's frame rate, so the guard holds only if GI's work per frame follows a time budget per device rather than a fixed number of rays (T3). Then the Mac traces fewer rays per frame than the laptop and settles more slowly after a change, while a settled image looks the same on both.
+
+### GI-E — Build mode
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) **Built directly, Mac first, one joint review at the end, recommended** | As M9; the Mac checks each step against its guard, Windows measures through each pull request | The owner sees GI on screen only at the review, unless asked earlier |
+| (b) A review after the first visible result (G3) | The owner judges the look before the remaining steps | One more stop |
+
+## 6. Delegated technical choices (recorded for confirmation)
+
+These follow from the recommendations above and are the engineer's to decide; they are listed so the joint review can check them.
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| T1 | Probe cascades around the camera: three grids of 16 × 8 × 16 probes, 1 m, 4 m and 16 m apart, scrolling with the camera | An RPG camera needs detail near it; an RTS camera sees a wide area from above. Scrolling keeps the probes still in the world, so lighting does not crawl as the camera moves |
+| T2 | Per probe, a small octahedral map of irradiance (8 × 8, RGB 11-11-10 float) and one of distance and its square (16 × 16, two 16-bit floats) | The published DDGI layout: the distance map is what keeps light from passing through walls |
+| T3 | A budget of GPU time per frame for probe updates, held by the frame's own timing, not a fixed number of rays: probes near the camera and probes that changed are updated first, the rest in turn; each update blends into the last (97% kept) | A fixed cost whatever the scene, and the same settled look on a slower GPU (the Mac's guard, GI-D), which only settles more slowly |
+| T4 | The voxel copy: a clipmap of four levels of 64³ voxels (0.25 m to 2 m), each voxel holding coverage, colour and emitted light, filled by compute from the render world's meshes, only where objects moved or changed | Compute, because the M1 has no geometry shaders; per-change updates, so 50k still objects cost nothing per frame |
+| T5 | Light at a ray's hit: the sun through its shadow cascades, local lights through the existing light list, glowing surfaces from the voxel, and the probes' own previous light for further bounces; rays that leave the scene see the sky | Reuses M8's lighting, and gives many bounces for the cost of one |
+| T6 | Shading: the sky's diffuse term is replaced by the probes' irradiance, still multiplied by ambient occlusion; the sky's reflection is scaled by how much sky the probes see | One change in `Material.hlsli`; material shaders unchanged |
+| T7 | Quality tiers: low is today's look; medium has two cascades and half the rays; high is T1 to T5 | Low stays the safe fallback on any GPU |
+| T8 | Debug views: probes drawn as spheres with their light, the voxel copy, indirect light alone, GI off; Ctrl+F7 times the new passes | Each part has a debug view (M8's exit rule) |
+| T9 | A scene or lighting reload resets the probes near the change; shader reloads as any other | GI follows edits within a second (section 8) |
+| T10 | GPU only; the CPU picks the probes to update (a few hundred indices per frame) | Nothing for the job system; no effect on the simulation or its determinism |
+
+## 7. Step order
+
+| Step | Contents | Shown by |
+| --- | --- | --- |
+| G0 | This note, the owner's decisions | — |
+| G1 | The voxel copy: compute voxelization of the render world, updates on change, its debug view | The voxel view of Hall and the 50k field; its time on the Mac |
+| G2 | Probes: the cascades, ray tracing through the voxels, irradiance and distance maps, the probe view | Probes lit by the sun and the sky in Overlook |
+| G3 | Shading with GI; sky reflections dimmed indoors | Hall's interior darker where the sky cannot reach, with colour from its walls |
+| G4 | Local lights and glowing surfaces in the rays; time of day | A torch's bounce; a moving sun's bounce following it |
+| G5 | Scrolling cascades for wide maps; moving objects | An RTS-height camera panning across the 50k field with no crawling light |
+| G6 | Quality tiers, reload behaviour, the remaining debug views | Each tier switched at run time; an edit showing within a second |
+| G7 | Measurements: the Mac against its guard, then Windows against GI-D | Section 9's table repeated |
+| G8 | The exit check | Section 8 |
+
+## 8. Budgets and exit checklist (Windows, minimum-spec laptop, 2560 × 1440, Release)
+
+| # | Measurement | Target (with GI-D (a)) |
+| --- | --- | --- |
+| 1 | GI passes, both showcase scenes and the 50k field, high | ≤ 2.0 ms on slow frames |
+| 2 | The same at medium | ≤ 1.0 ms on slow frames |
+| 3 | The whole frame at high, showcase scenes and the 50k field | ≤ 16.6 ms on slow frames (V-B, unchanged) |
+| 4 | An edit to a light, the sky or the scene | GI visibly follows within 1 s |
+| 5 | CPU preparation, 50k field | No regression against M8 (V10's 2.64 / 3.05 ms) |
+| 6 | The Mac's guard (section 5, GI-D) | ≥ 85% of section 9's frame rate; GI ≤ 20% of the GPU frame |
+
+**Exit checklist:**
+
+1. Hall's interior is darker where the sky cannot reach and takes colour from its walls; Overlook's sunlit ground lights the undersides near it.
+2. A moving sun, a moving local light and a glowing surface each change the bounce light within a second.
+3. No light passes through a 0.25 m wall in the test room; no visible crawl while an RTS-height camera pans.
+4. Every measurement above recorded and inside its target.
+5. Each GI part has a debug view; validation clean; the captures rebaselined, with the new reference images reviewed by the owner.
+6. The lighting guide explains GI's settings and limits for designers.
+
+## 9. The Mac before GI (2026-12-11)
+
+The reference every GI step on the Mac is compared with. M1 Pro (KosmicKrisp, Vulkan 1.4), Release from `a7aa874` plus the F9 close-out kit (no renderer change), high quality unless marked, TAA with sharpening 0.5, the editor closed unless marked. Each case ran twice for 6 s, the order reversed in the second trial; the two trials agree within 0.8 ms. The display is 3840 × 2160 at 60 Hz: the native cases fill it with vsync on, so their frame rate cannot pass 60; the 2560 × 1440 cases (the laptop's resolution) run in a window without vsync. Evidence: `Benchmark3D.py`'s showcase profile, now with each pass's time in its result.
+
+| Scene | Case | FPS | GPU frame, typical / slow (ms) | CPU preparation, slow (ms) |
+| --- | --- | --- | --- | --- |
+| Overlook | 3840 × 2160, high | 34.2 | 28.8 / 29.9 | 2.35 |
+| Overlook | 2560 × 1440, high | 62.8 | 15.2 / 16.7 | 2.31 |
+| Overlook | 2560 × 1440, high, edit mode | 69.2 | 13.8 / 15.3 | 2.50 |
+| Overlook | 2560 × 1440, medium | 68.1 | 14.0 / 15.4 | 2.26 |
+| Hall | 3840 × 2160, high | 23.4 | 42.0 / 43.9 | 0.36 |
+| Hall | 2560 × 1440, high | 49.3 | 20.0 / 21.0 | 1.43 |
+| Hall | 2560 × 1440, high, edit mode | 49.2 | 20.0 / 21.1 | 1.84 |
+| Hall | 2560 × 1440, medium | 55.7 | 17.8 / 18.7 | 2.44 |
+
+Passes at 2560 × 1440, high, typical frame (ms):
+
+| Scene | Shadows | Local shadows | Depth | Scene | Outlines | Temporal | Output | Whole frame |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Overlook | 1.00 | 0.07 | 1.63 | 8.04 | 0.76 | 2.18 | 0.84 | 15.2 |
+| Hall | 0.25 | 0.35 | 2.15 | 13.13 | 0.18 | 2.43 | 0.65 | 20.0 |
+
+What this shows:
+
+- **The M1 Pro is about four times slower than the laptop** on these scenes (Overlook 15.2 against 3.7 ms, Hall 20.0 against 4.6 ms in V10), so its numbers guard GI's cost here and never stand in for the laptop's.
+- **The Mac is under 60 FPS before GI** in Hall at 2560 × 1440 (49 FPS) and in both scenes at its native 4K (34 and 23 FPS). The Scene pass takes most of it (8.0 and 13.1 ms). That is not GI's to fix; a lighter Scene pass on Apple's GPUs would be its own work, if the owner wants the Mac at 60 FPS.
+- **Compute passes show no time here.** Ambient occlusion, its blur, Exposure, Depth range, Outline edges and Bloom read 0.00 ms; their time lands in the whole frame (the named passes sum to 14.5 of Overlook's 15.2 ms). Apple's GPUs time work at encoder boundaries, and the driver reports equal timestamps around a compute dispatch. GI's passes are mostly compute, so on the Mac the guard reads the whole frame (GI-D); Windows times each pass as before.
+- **Edit mode costs nothing more.** Hall is the same; Overlook is faster, its Scene pass 6.8 against 8.0 ms although the editor camera sees more meshes (3,463 against 2,859). The cause is not traced; the game's systems, Overlook's fog of war among them, do not run while editing. This is the Mac's reading of M9's measurement 2, which Windows takes with `Benchmark3D.py showcase <label> --edit`.
+
+## 10. Risks
+
+| Risk | Effect | Answer |
+| --- | --- | --- |
+| Light through thin walls | Bright seams indoors | The probes' distance maps (T2), probes moved out of walls, and a test room with 0.25 m walls in the exit check |
+| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does |
+| Slow settling | Light lags a fast change by a few frames | Changed areas first (T3); the debug view shows probe age |
+| The M1's compute throughput | The Mac's guard missed | Medium's settings on the Mac, decided by measurement at G2, recorded, and never applied on Windows |
+| Voxelizing without geometry shaders | Slow or holey voxel copies | Compute voxelization of triangles; measured at G1 before probes are built on it |
+
+## 11. Implementation record
+
+Nothing is built yet.

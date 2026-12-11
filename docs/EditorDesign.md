@@ -666,3 +666,25 @@ The exit checklist and the measurements of section 8, as far as the Mac can take
 | 1, 2, 6 | Editor UI time, edit-mode frame rate, 50k steady state | Section 8 | Windows only |
 
 **Open, for the Windows run:** measurements 1 to 6 on the minimum-spec laptop; the hand checks of F5 to F8; CI on Windows with the fix; then the joint review (S1 to S7 against the delegated choices) and the milestone's close. Linux's `FillRandomBytes` is the one known CI failure left.
+
+### F9 — the close-out kit (2026-12-11)
+
+What the Windows run needs to close M9 in one sitting, built and run on the Mac.
+
+- **`scripts/Test-Editor.py`** drives the editor through `RavenHost` on Windows and macOS and replaces the F5–F8 hand runs and the Mac part's scratch scripts. It builds a source snapshot with the generated 100k scene (as the benchmarks do), so the scenes it saves are the snapshot's, then runs seven checks and writes `out/editor-check-*/summary.md`: Play and Stop byte-identical in Samples, Arena and the 100k scene with measurement 3 (exit 1); the editing keys, a click selection, a handle drag with undo, redo and Esc, the selection kept through Play and Stop, a save with no self-reload and a reopened save of the same bytes (F5–F8, exit 1, measurement 4); a killed process's copy recovered and, in a second round, discarded (exit 4); an outside change reloading, then waiting behind unsaved edits, kept and loaded (F8); Ctrl+F8 opening the editor from a running game (F5); the 100k scene's save and undo times (measurements 4 and 5); and a built Arena player ignoring every editor option and key (exit 6). The window is 1280 × 720 pixels in every run, so the scene's entities fall on the same pixels on every display; handle positions follow the display scale the driver reports.
+- **`--user-settings <folder>`** (development builds only) puts the user's own Raven folder somewhere else for one run. Windows reads that folder from the system, not from the environment, so without it a test's keys and recovery copies would land in the developer's own.
+- **The drivers** gain held modifiers, drags and pointer moves, and the display scale: `MacTestDriver.m` with `mods`, `mouse` and `scale`; the Windows driver posts the modifier keys, mouse moves and buttons with their flags, and reads the window's DPI. The tracked Mac driver now does what the scratch one did in F5–F8. *The Windows side is written, not yet run.*
+- **`Benchmark3D.py showcase --edit`** measures in edit mode (measurement 2), and every showcase result now holds each pass's GPU time by name.
+- **Linux's `FillRandomBytes`** (`Platform/Linux/LinuxRandom.cpp`, `getrandom`), the one link error in CI's Linux job.
+
+**Checks (Mac, Release).** A run from a fresh snapshot passed all 21 results: Play and Stop byte-identical in the three scenes (Arena's game changed 12 sections); measurement 3 at 447 ms (copy 426 ms, Stop 247 ms); every F5–F8 item; the reopened save `e271593ec461`, the same bytes as the hand run; measurement 4 at 0.01 ms (small scene) and 0.02 ms (100k); measurement 5 held 59.1 ms for the capture while the job wrote 27,697,507 bytes in 107 ms; the player check. Measurement 2's Mac reading is in [GlobalIlluminationDesign.md, section 9](GlobalIlluminationDesign.md#9-the-mac-before-gi-2026-12-11): edit mode costs nothing over play.
+
+**The Windows run, in order:**
+
+```powershell
+python scripts/Test-Editor.py --preset x64-release
+python scripts/Benchmark3D.py showcase m9-edit --edit
+python scripts/Benchmark3D.py scale m9-50k --meshes 50000 --layout field --animation all --lights 256 --shadowed 8
+```
+
+Then by hand: Korean through the IME in the `--ui-probe` fields (exit 5), Control+Z with a rebound key in a second game, and clicks at 150 % and 200 % display scale. The 50k case's options are V10's lit field; compare with its record for measurement 6. Measurement 1 stands from F4 unless the widget screen changed.

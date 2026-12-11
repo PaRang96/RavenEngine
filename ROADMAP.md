@@ -72,7 +72,7 @@ Verified on Windows only, on the minimum-spec RTX 3070 Ti Laptop (presentation a
 
 - **Platform:** Win32 window, input with focus state, key repeat and stable HID key IDs, DPI awareness, frame clock and pacing, files/paths, atomic files, directory watch. Audio plays through the engine mixer over the private `AudioDevice` interface, with miniaudio as the backend (M6C C8, 2026-11-25). Device selection prefers a discrete GPU.
   - macOS (Cocoa, Apple silicon) has every platform backend and runs the games, reload paths, crash reports and players (2026-12-06, [MacOSBuild.md](docs/MacOSBuild.md)). Its audio device opens through miniaudio; nobody has listened yet. Frame times on an M1 Pro are recorded (2026-12-07, no budget, planning decision 19).
-  - Linux (XCB) has its window and input merged, but no random-byte hook, native watcher or native verification yet (M4); the shared Posix process and module backends compile there with their capabilities off.
+  - Linux (XCB) has its window and input merged, and its random-byte hook since 2026-12-11 (built by CI, not run), but no native watcher or native verification yet (M4); the shared Posix process and module backends compile there with their capabilities off.
 - **Vulkan (M2, M3 done):** Vulkan 1.2 with dynamic rendering, synchronization2 and timeline retirement, plus persistent per-frame rings and a frame uniform.
   - Lit meshes come from a host-owned render world, are culled on the GPU into fixed-count indirect draws, and use bindless textures behind `Raven/Material.hlsli`.
   - 50k lit meshes with 20% animated ran at 126.5 FPS ([GpuDrivenDesign.md](docs/GpuDrivenDesign.md)).
@@ -162,7 +162,7 @@ Captures match M2, and Debug validation is clean at 50k. See [the exit record](d
 
 Run the same engine on Linux and macOS. Platform contributors own native implementation and verification and can start now. M4 ports against the public contract as it stands at the end of M6B, and it closes every stage's platform exit (planning decision 9): the list below collects what each stage still owes on macOS and Linux.
 
-- [ ] macOS/Linux: random-byte hook for `AssetId::Generate`. *macOS done 2026-12-06.*
+- [ ] macOS/Linux: random-byte hook for `AssetId::Generate`. *macOS done 2026-12-06; Linux written 2026-12-11 (`getrandom`), built by CI, its native check open.*
 - [ ] macOS/Linux: native game-module load/unload/replace (`dlopen`), with build-toolchain capture for game-only builds. *macOS done 2026-12-06 (`Platform/Posix/`).*
 - [ ] macOS/Linux: native directory watching (FSEvents/inotify), or a confirmed polling fallback. *macOS done 2026-12-06 (FSEvents).*
 - [ ] macOS/Linux: native verification of audio through the shared miniaudio device layer, added in M6C on 2026-11-25 (planning decision 6). No native audio backend is written.
@@ -284,9 +284,13 @@ The first editor milestone (the owner's order after M8: editor, global illuminat
 - [x] F1–F2: edit and play worlds with Play and Stop; one recorded path for every change (undo, redo, the unsaved mark).
 - [ ] F3–F4: typed text and IME, clipboard, caret; the general widgets, display hints and string tables in one UI contract change.
 - [x] F5–F7: commands and rebindable keys with user and game settings; the viewport (view rectangle, editor camera, selection, hide and lock); the move, rotate and scale handles. *F5 done 2026-12-10 on macOS; F6 and F7 done 2026-12-11 on macOS; the Windows checks are open.*
-- [ ] F8–F9: saving without self-reload, recovery copies; the exit check. *F8 done 2026-12-11 on macOS; F9's Mac part done the same day; the Windows measurements and checks are open.*
+- [ ] F8–F9: saving without self-reload, recovery copies; the exit check. *F8 done 2026-12-11 on macOS; F9's Mac part and the close-out kit (`scripts/Test-Editor.py`) done the same day; the Windows run and the joint review are open.*
 
 **Exit:** Play and Stop leave the edited scene byte-identical; a hundred mixed steps undo and redo exactly; a killed process offers its recovery copy; Korean typed through the IME; edit mode at 60 FPS or more on both showcase scenes at high quality; no player build can open the editor.
+
+### Global illumination · *design note proposed 2026-12-11; waiting for owner decisions*
+
+The second item of the owner's order after M8. Probe grids updated every frame and traced through a coarse voxel copy of the scene, so one path runs on every GPU, the Mac included, with hardware ray tracing kept as a later accelerator; diffuse bounce first. GI-A to GI-E, the budgets, the Mac's frame-rate guard and its numbers before GI: [GlobalIlluminationDesign.md](docs/GlobalIlluminationDesign.md). Its place against M10 is decided at M9's joint review (ED-B).
 
 ## Out of scope for v1
 

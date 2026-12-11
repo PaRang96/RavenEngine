@@ -125,7 +125,7 @@ The smoke, live-reload and benchmark scripts run on Windows and macOS with the s
 `scripts/RavenHost.py` holds every OS difference: presets, file names, the window driver, displays, process CPU
 time and the frame trace's clock. On macOS it builds `scripts/MacTestDriver.m` into `out/test-driver/` and loads
 it into the engine with `DYLD_INSERT_LIBRARIES`; the driver finds the engine window and sends it keys, clicks,
-resizes and the close request on its main thread, as Windows posts window messages, so it needs no
+drags, held modifiers, resizes and the close request on its main thread, and reports the display scale, as Windows posts window messages, so it needs no
 accessibility permission. Renamed on 2026-12-07 (older records use the old names): `Test-Windows3D.ps1` is now
 `Test-Smoke3D.py`, `Test-Windows3DLive.py` is `Test-Live3D.py`, `Benchmark-Windows3D.py` is `Benchmark3D.py`,
 `Windows3DSmoke.cpp` is `Smoke3D.cpp`, and `Windows3DHighRefresh.py` moved into `RavenHost.py` and `Benchmark3D.py`.
@@ -134,6 +134,7 @@ accessibility permission. Renamed on 2026-12-07 (older records use the old names
 python3 scripts/Test-Smoke3D.py macos-debug
 python3 scripts/Test-Live3D.py macos-release
 python3 scripts/Benchmark3D.py measure current
+python3 scripts/Test-Editor.py
 ```
 
 - The live check passes through the Materials and Sponza scenes, which need the glTF test models
