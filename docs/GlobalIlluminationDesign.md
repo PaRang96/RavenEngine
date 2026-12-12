@@ -435,3 +435,35 @@ What G6 leaves for later: T3's time budget for the updates, which needs per-pass
 
   The showcase scenes keep medium's 1.5 ms (GI-D 1.0 and GI-F 0.5 ms). The field, where all 50,000 objects move, goes over it. Its voxel pass reads 0.28–0.66 ms by run, the same at both tiers, depending on which levels a run refills.
 - **For G7: the probe update does not scale with its count.** Medium updates 256 probes over two cascades and high 512 over three, yet medium's update costs 0.41–0.46 ms in the showcase scenes against high's 0.46–0.48 ms, and 0.67–0.78 against 0.72–0.73 ms in the field. Whatever dominates is not the number of probes. T3's time budget, and medium's place inside its 1.0 ms, start from finding what it is.
+
+### G7 — Measurements on Windows (2026-12-12, in progress)
+
+Release on the test laptop at 2560 × 1440 with TAA, `Benchmark3D.py` with each pass's GPU time, three runs a case. "Slow frames" are the 95th percentile of the passes' sum per frame, from `frames.csv`, as GI-D reads it. The laptop ran warmer through the day than in the morning's G1–G6 records, so each comparison below is between runs of the same batch.
+
+**What the probe update's time is.** With the update count overridden for a test, the pass costs 0.44–0.49 ms at 64, 256 and 512 probes a frame in the showcase scenes, 0.58–1.06 ms at 1,024 and 1.59–1.71 ms at 2,048. Up to about 512, all groups fit on the GPU at once, so the pass lasts as long as its slowest ray. Without any walk the pass takes 0.05 ms; without the walk toward the sun at a hit it loses 0.23 ms in Overlook and 0.08 in Hall; without the walks toward local lights, 0.08 in Hall; as a cone, 0.08–0.15. The time is the voxel walks, a voxel at a time. So T3's budget by count cannot lower the cost below that floor, and medium's half count saved nothing.
+
+**Two changes (abdc8b3):**
+
+- **Fills bounded per frame (`VoxelFillParts`).** With every object moving, each frame refilled a whole voxel level, from 0.45 ms (the finest) to 1.08 ms (the coarsest, which covers most objects). At medium a change reaching more than a quarter of a level is now filled a slab a frame across its box, along the ground first; later changes wait for the next sweep. In the moving field medium's voxel pass is 0.34 / 0.45 ms (typical / slow) against 0.62 / 1.08. Moving objects reach the copy over 16 frames instead of 4, about 0.2 s there. High keeps whole fills.
+- **Empty blocks skipped.** Each level keeps one word per 4 × 4 × 4 voxels, marked atomically by the surface that first covers a voxel and cleared with the fill's box, which now covers whole blocks (the levels' 8-voxel steps keep blocks on the world grid). The walk crosses an empty block in one step. At medium the probe update falls from 0.46 to 0.24–0.27 ms in Overlook and from 0.68–0.80 to 0.59–0.60 ms in the field; Hall's walls fill most blocks (0.42 → 0.39). Checked by capturing Hall's reflection and indirect light views with skipping, with the plain walk (the shader edited live), and again with each: skipping differs from the plain walk no more than two captures of the same walk differ (0.50–0.53 mean difference in 255 for indirect light, 1.43–1.60 for reflections). Both builds, CPU tests, the live check with all fifteen views and its validated runs pass.
+
+**Against GI-D and GI-F** (ms, slow frames, typical in brackets):
+
+| Budget | Overlook | Hall | 50k field, every object moving |
+| --- | --- | --- | --- |
+| High, diffuse ≤ 2.0 | 0.79–0.93 (0.43–0.45) | 1.03–1.09 (0.62–0.66) | 1.65–1.97 (1.12–1.31) |
+| High, reflections ≤ 1.0 | **1.02–1.09** (0.61–0.63) | **1.28–1.40** (0.85–0.91) | 0.62–0.76 (0.55–0.56) |
+| Medium, diffuse ≤ 1.0 | 0.43–0.67 (0.33–0.52) | 0.83–0.86 (0.52–0.54) | **1.32–1.35** (0.98–1.01) |
+| Medium, reflections ≤ 0.5 | 0.19–0.20 (0.17–0.18) | **0.62–0.65** (0.25–0.26) | 0.22 (0.19) |
+| High, whole frame ≤ 16.6 | 6.13–6.86 | 7.22–8.20 | 12.61–12.96 |
+
+Every typical frame is inside its budget. Four slow-frame readings are not: the reflections in Hall at both tiers and in Overlook at high, and medium's diffuse GI in the moving field.
+
+**Same build, GI off and on** (`Benchmark3D.py --gi`, added for this step; GI off keeps the voxel copy): the field runs at 77 FPS with GI against 88–90 without, 12.2–12.9 against 10.5–11.1 ms typical; Overlook 5.9–6.5 against 4.7–5.2 ms, Hall 7.4–7.7 against 5.7–5.9 ms (one batch, the laptop warm).
+
+**Two open questions from earlier steps, answered:**
+
+- **The field's Lights pass (G5's +0.3 ms) is not GI.** The same build with GI off reads 0.54 ms in one run and 0.22–0.23 in the others; with GI on it reads 0.22–0.26. It switches between two speeds whatever GI does.
+- **Every third frame is slower in Hall, before GI too.** Before GI, Hall's Scene pass averages 3.29 ms on one frame in three against 2.67–3.05 on the others; with GI the reflections average 1.16 against 0.86–0.89 on the same phase, and Probes and Scene with them. Three frames at about 124 FPS span four refreshes of the 165 Hz display, which points at work outside the engine landing on the GPU at a fixed time; small passes show it too (Probe light, 0.08–0.13 ms of work, reads 0.36–0.49 ms on slow frames). It explains part of the reflections' slow frames, not all: their fast phases alone still reach 1.30–1.36 ms in Hall at high.
+
+**Tried and dropped:** holding the probe update's closing barrier until the first pass that reads the maps, so the depth pass could run during the trace. The update and the frame's total did not change in timed runs.
