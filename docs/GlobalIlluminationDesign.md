@@ -225,6 +225,23 @@ The 50k field (`Benchmark3D.py`'s stress scene, field layout, 256 lights) was me
 
 What G1 leaves for later: moving objects make their level lag by up to four frames, one level a frame (G5b revisits this with the cascades); a voxel holds one colour, so a thin wall's two sides share it (the probes' distance maps, T2, keep light from crossing).
 
+**On Windows (2026-12-12, the test laptop, G1's own commit against its parent, PR 9's tip).**
+
+- **Built and checked:** x64-release and x64-debug build with warnings as errors; CPU tests 13/13 in both. `Test-Live3D.py x64-debug` passes: every reload case, all ten views including *voxels*, and both validated runs (TAA, SMAA) under synchronization validation with no message. The RTX 3070 Ti Laptop GPU has `fragmentStoresAndAtomics`; the voxel view shows the Puzzle's spheres, gate and floor as 0.25 m blocks in their base colours.
+- **Device features:** G1 added `fragmentStoresAndAtomics` to the three hand-kept feature lists. CQ2-RRES-13 step 1 was due "before the next device feature", so it landed on Windows before G2's checks: one `VulkanFeature` table drives selection, the rejection message and the create chain.
+- **The first live runs timed out at the material reload.** The cause was not G1. The worktrees were checked out with `core.autocrlf=true`, and `.gitattributes` kept LF only for levels and projects, so materials, sound events and asset sidecars arrived with CRLF. The check edits `Paint.ravenmaterial` by its LF bytes, so the edit changed nothing. Those formats are now pinned to LF.
+
+**Measured on Windows** (Release, 2560 × 1440, high, TAA; `Benchmark3D.py`, three trials a run). The laptop's speed drifted during the session (other programs, the Razer Cortex power plan), so builds were run back to back, both orders, and the last round on a quiet machine is the reading:
+
+| Scene | Before G1: FPS, GPU typical / slow (ms) | With G1 | Voxels pass, typical / slow (ms) |
+| --- | --- | --- | --- |
+| Overlook | 161–165, 3.63–3.76 / 4.02–4.24 | 163–165, 3.73–3.80 / 4.16–4.32 | 0.00 (nothing is filled) |
+| Hall | 146–165, 4.43–4.63 / 4.87–5.44 | 138–152, 4.66–4.70 / 5.40–5.50 | 0.00 |
+| 50k field, every object animated, 256 lights, 8 shadowed | 94–97, 9.63–10.08 / 10.61–10.79 | 96–100, 9.34–9.84 / 10.61–10.93 | 0.01 / 0.50 |
+
+- **The 50k field fills one level a frame, in turn.** The three fine levels near the camera hold few objects and take 0.01 ms. The 2 m level spans 128 m of the field and takes about 0.5 ms, so the pass costs 0.5 ms one frame in four (0.13 ms a frame on average, about 1.0 ms at most). CPU preparation is unchanged: 2.7–3.0 ms typical against 2.7–2.9.
+- **Hall's Scene pass reads about 0.1 ms more with G1** (2.87–2.96 against 2.71–2.86 ms typical, G1 run first). An earlier round with G1 second showed 0.24 ms, most of it the laptop warming. G1 draws the same scene pipelines, so the remainder is not explained. It is inside GI-D and is checked again at G7, where per-pass times are the measurement.
+
 ### G2 — The probes (2026-12-11, built on macOS)
 
 `VulkanProbes` owns the grids and their atlases; `Raven/Probes.hlsli` is their layout and the light they give a point, `ProbeUpdate.hlsli` what the two update passes share.
