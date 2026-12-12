@@ -269,6 +269,19 @@ Seen in Overlook: probes in the open air above it see the sky over their top hal
 
 What G2 leaves for later: probes inside walls are not yet moved out or switched off (section 10; G3 shows whether they need it); a changed area is not updated first (T3), only in turn; the probes are traced but nothing is shaded with them until G3.
 
+**On Windows (2026-12-12, G2's own commit against PR 9's tip, the build before GI).**
+
+- **Built and checked:** both builds with warnings as errors, CPU tests 13/13 in both; `Test-Live3D.py x64-debug` passes with all eleven views, *probes* included, and both validated runs clean. The probe view shows the Puzzle's grids lit by the sky above and the ground below.
+- **The probe passes cost less here than the Mac's whole-frame reading suggested.** Windows times them: 0.33–0.35 ms typical in Overlook and Hall, and 0.42 ms typical (0.80 ms in a slow frame) in the 50k field, for 512 probes a frame on high. With G1's pass that is about a quarter of high's 2.0 ms (GI-D).
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1 and G2 | Probes pass, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 163–165, 3.65–4.00 / 4.03–4.49 | 149–165, 3.95–4.26 / 4.43–4.80 | 0.35 |
+| Hall | 144–164, 4.36–4.77 / 4.86–5.63 | 137–165, 4.59–4.87 / 5.04–5.71 | 0.33 |
+| 50k field, every object animated | 95–99, 9.48–9.89 / 10.44–10.75 | 91–92, 10.23–10.35 / 11.13–11.48 | 0.42 |
+
+- **CPU preparation in the 50k field read 0.5–0.9 ms higher with G2, in both orders of running.** The extra time was in world transforms and scene gathering, which G2 does not touch. With both builds capped at 75 FPS so they pace alike, G2's first trial was faster than every trial before GI (0.84 against 1.05–1.10 ms of world transforms) and its next two slower (1.35–1.37). The same build moves between the two, so this is the laptop placing the job workers on its efficiency or performance cores, not a cost of G2. At the cap the GPU frame is 0.5 ms longer (8.25–8.40 against 8.74–8.82 ms), which is the probes' time.
+
 ### G3 — Shading with the probes (2026-12-11, built on macOS)
 
 - **Diffuse light (T6).** Where the probes hold light, it replaces the sky's diffuse light, still under ambient occlusion; where they hold none (outside the grids, missing probes), the sky as before. `RavenProbeIrradiance` now returns the light, the sky's share and how much of it came from probes held. Each cascade is faded into the next within one cell of its edge, and the share its missing probes cannot give passes to the coarser cascades, so neither a grid's edge nor a missing probe shows a seam.
