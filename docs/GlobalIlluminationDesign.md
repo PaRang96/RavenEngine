@@ -419,3 +419,19 @@ High costs what it did: the state words, 24 KB uploaded each frame, and their bo
 GI settles within about 8 frames of the edit: 0.2 s at the 35–43 FPS the Mac draws these scenes at 2560 × 1440, 0.13 s at 60 FPS, inside section 8's second. The frames are counted from the first that shows a change, which the first updates after the key bring. A first version capped every change's history at two updates, as continuing changes now do: Hall's torches then took about 8 frames to halfway and 80 to 90%, since the old light kept counting as two of the updates averaged; at G4's settled 90% alone, halfway took about a second.
 
 What G6 leaves for later: T3's time budget for the updates, which needs per-pass GPU times the Mac cannot give (section 9), with Windows' measurement (G7); a new sky photograph is not counted as a change (its light follows at the settled rate); an edit made in the editor's inspector reaches GI the same way (objects, lights, the sun) but is not separately timed; the Windows build and its timings.
+
+**On Windows (2026-12-12, `gi-windows`: G6 with the line-ending and device-feature fixes, against PR 9's tip).**
+
+- **Built and checked:** both builds with warnings as errors, CPU tests 13/13 in both, the GPU determinism check, and `Test-Live3D.py x64-debug` with all fifteen views and both validated runs clean.
+- **Each tier at run time:** scripted in Hall under validation with its synchronization checks (Debug). Shift+F7 went high → low → medium → high, as the log's "Graphics quality" lines confirm, then F7 through all fifteen views, then the same three tier changes with the indirect light view showing. No validation message and no warning.
+- **High** costs what G5b did: 5.32–5.48 ms typical GPU in Overlook, 5.73–6.17 in Hall and 11.68–11.77 in the 50k field, against 3.65–3.94, 4.51–4.74 and 9.59–9.81 before GI.
+- **Medium** (Release, 2560 × 1440, TAA), G6 against the build before GI at the same tier:
+
+| Scene | Before GI: FPS, GPU typical / slow (ms) | G6 | Added to the typical frame (ms) | Probes / Probe light / Reflections (ms) |
+| --- | --- | --- | --- | --- |
+| Overlook | 165, 3.43–3.51 / 3.82–3.85 | 145–165, 4.29–4.60 / 4.84–5.22 | 0.8–1.2 | 0.46 / 0.08 / 0.16 |
+| Hall | 164–165, 3.81–4.18 / 4.21–4.96 | 134–139, 4.72–4.89 / 5.35–5.80 | 0.5–1.1 | 0.41 / 0.12 / 0.22 |
+| 50k field, every object animated | 101–105, 8.89–9.29 / 9.71–10.17 | 88–90, 10.61–11.08 / 11.47–11.90 | 1.3–2.2 | 0.67–0.78 / 0.08 / 0.23 |
+
+  The showcase scenes keep medium's 1.5 ms (GI-D 1.0 and GI-F 0.5 ms). The field, where all 50,000 objects move, goes over it. Its voxel pass reads 0.28–0.66 ms by run, the same at both tiers, depending on which levels a run refills.
+- **For G7: the probe update does not scale with its count.** Medium updates 256 probes over two cascades and high 512 over three, yet medium's update costs 0.41–0.46 ms in the showcase scenes against high's 0.46–0.48 ms, and 0.67–0.78 against 0.72–0.73 ms in the field. Whatever dominates is not the number of probes. T3's time budget, and medium's place inside its 1.0 ms, start from finding what it is.
