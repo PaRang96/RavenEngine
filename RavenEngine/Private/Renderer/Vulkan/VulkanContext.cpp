@@ -320,8 +320,8 @@ namespace Raven
 		  m_Bloom(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::BloomDown),
 			  m_Shaders.Get(ShaderProgram::BloomUp)),
 		  m_Outlines(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(), m_Shaders.Get(ShaderProgram::OutlineEdges)),
-		  m_Voxels(m_Device, m_Timeline, m_PhysicalDevice.FragmentStoresAndAtomics, m_TextureDescriptors.GetBindlessLayout(),
-			  m_FrameLayout.Get(), m_GpuScene.GetLayout(), { m_Shaders.Get(ShaderProgram::VoxelizeVertex),
+		  m_Voxels(m_Device, m_Timeline, m_PhysicalDevice.Has(VulkanFeature::FragmentStoresAndAtomics),
+			  m_TextureDescriptors.GetBindlessLayout(), m_FrameLayout.Get(), m_GpuScene.GetLayout(), { m_Shaders.Get(ShaderProgram::VoxelizeVertex),
 			  m_Shaders.Get(ShaderProgram::VoxelizeFragment), m_Shaders.Get(ShaderProgram::ToneMapVertex),
 			  m_Shaders.Get(ShaderProgram::VoxelViewFragment) }),
 		  m_Probes(m_Device, m_Timeline, m_TextureDescriptors, m_Voxels.IsAvailable(), m_FrameLayout.Get(), m_Voxels.GetLayout(),
@@ -346,7 +346,7 @@ namespace Raven
 				: "Portability subset lacks: " + gaps);
 		}
 		// F7 skips the view (IsRenderViewAvailable); the line says why.
-		if (!m_PhysicalDevice.FillModeNonSolid)
+		if (!m_PhysicalDevice.Has(VulkanFeature::FillModeNonSolid))
 			Log(LogLevel::Info, "Wireframe view unavailable: the device lacks fillModeNonSolid");
 		if (!m_Voxels.IsAvailable())
 			Log(LogLevel::Info, "Voxel copy, probes and their views unavailable: the device lacks fragmentStoresAndAtomics");
@@ -963,8 +963,9 @@ namespace Raven
 		const auto drawn = m_Renderer->GetDrawnDepthRange();
 		const auto temporal = NextTemporalView(extent, cameraView->Cut);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
-			m_PhysicalDevice.DepthClamp, drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) :
-			std::nullopt, temporal, seconds, delta);
+			m_PhysicalDevice.Has(VulkanFeature::DepthClamp),
+			drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) : std::nullopt,
+			temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
 		m_DrawQueue.Sharpening = m_Config.Graphics.Smoothing == AntiAliasing::Temporal ? m_Config.Graphics.Sharpening : 0.0f;
 		m_DrawQueue.DebugLines = debugLines;
@@ -1228,7 +1229,7 @@ namespace Raven
 		if (view == RenderView::Probes || view == RenderView::Reflections || view == RenderView::Indirect ||
 			view == RenderView::WithoutGlobalIllumination || view == RenderView::ProbeAge)
 			return m_Impl->m_Probes.IsAvailable();
-		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.FillModeNonSolid;
+		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.Has(VulkanFeature::FillModeNonSolid);
 	}
 
 	bool VulkanContext::SetRenderView(RenderView view)

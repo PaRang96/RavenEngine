@@ -209,7 +209,8 @@ namespace Raven
 	VulkanFrameRenderer::LitPipelineFactory VulkanFrameRenderer::GetLitPipelineFactory() const
 	{
 		return { m_DeviceOwner, SceneColorFormat, m_DepthFormat, m_Bindless.GetBindlessLayout(), m_FrameLayout,
-			m_Scene.GetLayout(), m_PhysicalDevice.FillModeNonSolid, m_PhysicalDevice.DepthClamp };
+			m_Scene.GetLayout(), m_PhysicalDevice.Has(VulkanFeature::FillModeNonSolid),
+			m_PhysicalDevice.Has(VulkanFeature::DepthClamp) };
 	}
 
 	VulkanFrameRenderer::Pipelines VulkanFrameRenderer::GetPipelines() const

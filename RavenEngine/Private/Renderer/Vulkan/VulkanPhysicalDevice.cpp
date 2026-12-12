@@ -4,7 +4,9 @@
 
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -19,66 +21,67 @@ namespace Raven
 			"VK_KHR_portability_subset";
 
 
-		struct FeatureSupport
+		// One row per VulkanFeature, in its order: where its bit sits in the chain, and, for a required feature,
+		// its name in the rejection message (rows with one name are one requirement).
+		struct FeatureRow
 		{
-			bool TimelineSemaphore = false;
-			bool DynamicRendering = false;
-			bool Synchronization2 = false;
-			bool DescriptorIndexing = false;
-			bool MultiDrawIndirect = false;
-			bool DrawIndirectFirstInstance = false;
-			bool FillModeNonSolid = false;
-			bool SamplerAnisotropy = false;
-			bool DepthClamp = false;
-			bool IndependentBlend = false;
-			bool FragmentStoresAndAtomics = false;
+			VulkanFeature Feature;
+			const char* Required;
+			VkBool32& (*Bit)(VulkanFeatureChain&);
 		};
 
-		// Extension feature structures are chained only when the extension is present.
-		FeatureSupport QueryFeatures(VkPhysicalDevice device, bool dynamicRenderingExtension,
-			bool synchronization2Extension)
+		constexpr FeatureRow Features[]
 		{
-			VkPhysicalDeviceSynchronization2FeaturesKHR synchronization2{};
-			synchronization2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
-			VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRendering{};
-			dynamicRendering.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
-			VkPhysicalDeviceVulkan12Features vulkan12{};
-			vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-			void* chain = nullptr;
-			if (synchronization2Extension)
-			{
-				synchronization2.pNext = chain;
-				chain = &synchronization2;
-			}
-			if (dynamicRenderingExtension)
-			{
-				dynamicRendering.pNext = chain;
-				chain = &dynamicRendering;
-			}
-			vulkan12.pNext = chain;
-			VkPhysicalDeviceFeatures2 features{};
-			features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-			features.pNext = &vulkan12;
-			vkGetPhysicalDeviceFeatures2(device, &features);
-			return {
-				vulkan12.timelineSemaphore == VK_TRUE,
-				dynamicRendering.dynamicRendering == VK_TRUE,
-				synchronization2.synchronization2 == VK_TRUE,
-				// The bindless texture array (docs/GpuDrivenDesign.md, G4).
-				vulkan12.descriptorIndexing == VK_TRUE && vulkan12.runtimeDescriptorArray == VK_TRUE &&
-					vulkan12.descriptorBindingPartiallyBound == VK_TRUE &&
-					vulkan12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE &&
-					vulkan12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
-					vulkan12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE,
-				// One fixed-count indirect draw whose commands start at their mesh's region (G5).
-				features.features.multiDrawIndirect == VK_TRUE,
-				features.features.drawIndirectFirstInstance == VK_TRUE,
-				features.features.fillModeNonSolid == VK_TRUE,
-				features.features.samplerAnisotropy == VK_TRUE,
-				features.features.depthClamp == VK_TRUE,
-				features.features.independentBlend == VK_TRUE,
-				features.features.fragmentStoresAndAtomics == VK_TRUE,
-			};
+			{ VulkanFeature::TimelineSemaphore, "timelineSemaphore",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Vulkan12.timelineSemaphore; } },
+			{ VulkanFeature::DynamicRendering, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.DynamicRendering.dynamicRendering; } },
+			{ VulkanFeature::Synchronization2, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Synchronization2.synchronization2; } },
+			{ VulkanFeature::DescriptorIndexing, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Vulkan12.descriptorIndexing; } },
+			{ VulkanFeature::RuntimeDescriptorArray, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Vulkan12.runtimeDescriptorArray; } },
+			{ VulkanFeature::DescriptorBindingPartiallyBound, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Vulkan12.descriptorBindingPartiallyBound; } },
+			{ VulkanFeature::SampledImageArrayNonUniformIndexing, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32&
+				{ return chain.Vulkan12.shaderSampledImageArrayNonUniformIndexing; } },
+			{ VulkanFeature::SampledImageUpdateAfterBind, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32&
+				{ return chain.Vulkan12.descriptorBindingSampledImageUpdateAfterBind; } },
+			{ VulkanFeature::UpdateUnusedWhilePending, "descriptor indexing for bindless textures",
+				[](VulkanFeatureChain& chain) -> VkBool32&
+				{ return chain.Vulkan12.descriptorBindingUpdateUnusedWhilePending; } },
+			{ VulkanFeature::MultiDrawIndirect, "multiDrawIndirect",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.multiDrawIndirect; } },
+			{ VulkanFeature::DrawIndirectFirstInstance, "drawIndirectFirstInstance",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.drawIndirectFirstInstance; } },
+			{ VulkanFeature::IndependentBlend, "independentBlend",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.independentBlend; } },
+			{ VulkanFeature::FillModeNonSolid, nullptr,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.fillModeNonSolid; } },
+			{ VulkanFeature::SamplerAnisotropy, nullptr,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.samplerAnisotropy; } },
+			{ VulkanFeature::DepthClamp, nullptr,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.depthClamp; } },
+			{ VulkanFeature::FragmentStoresAndAtomics, nullptr,
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.fragmentStoresAndAtomics; } },
+		};
+
+		constexpr bool RowsInOrder()
+		{
+			for (std::size_t index = 0; index < std::size(Features); ++index)
+				if (static_cast<std::size_t>(Features[index].Feature) != index)
+					return false;
+			return std::size(Features) == static_cast<std::size_t>(VulkanFeature::Count);
+		}
+		static_assert(RowsInOrder(), "Features needs one row per VulkanFeature, in its order");
+		static_assert(static_cast<std::size_t>(VulkanFeature::Count) <= 32, "VulkanPhysicalDevice::Features is 32 bits");
+
+		constexpr std::uint32_t FeatureBit(VulkanFeature feature)
+		{
+			return 1u << static_cast<std::uint32_t>(feature);
 		}
 
 		// The portability subset's features the device lacks, by name.
@@ -114,6 +117,34 @@ namespace Raven
 					gaps.emplace_back(name);
 			return gaps;
 		}
+	}
+
+	VulkanFeatureChain::VulkanFeatureChain(bool dynamicRenderingExtension, bool synchronization2Extension)
+	{
+		Core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		Vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+		DynamicRendering.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+		Synchronization2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
+		void* next = nullptr;
+		if (synchronization2Extension)
+		{
+			Synchronization2.pNext = next;
+			next = &Synchronization2;
+		}
+		if (dynamicRenderingExtension)
+		{
+			DynamicRendering.pNext = next;
+			next = &DynamicRendering;
+		}
+		Vulkan12.pNext = next;
+		Core.pNext = &Vulkan12;
+	}
+
+	void EnableVulkanFeatures(VulkanFeatureChain& chain, std::uint32_t features)
+	{
+		for (const auto& row : Features)
+			if ((features & FeatureBit(row.Feature)) != 0)
+				row.Bit(chain) = VK_TRUE;
 	}
 
 	VulkanPhysicalDevice SelectVulkanPhysicalDevice(
@@ -228,17 +259,18 @@ namespace Raven
 					std::to_string(VK_API_VERSION_MINOR(selected.Properties.apiVersion)));
 				continue;
 			}
-			const auto support = QueryFeatures(device, hasDynamicRendering, hasSynchronization2);
+			// An extension's structure is chained only when the device has the extension, so its features read
+			// as missing without it.
+			VulkanFeatureChain support(hasDynamicRendering, hasSynchronization2);
+			vkGetPhysicalDeviceFeatures2(device, &support.Core);
 			std::string missing;
-			const auto require = [&missing](bool present, const char* feature)
+			for (const auto& row : Features)
 			{
-				if (!present)
-					missing += (missing.empty() ? "" : ", ") + std::string(feature);
-			};
-			require(support.TimelineSemaphore, "timelineSemaphore");
-			require(hasDynamicRendering && support.DynamicRendering, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-			require(hasSynchronization2 && support.Synchronization2, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
-			require(support.DescriptorIndexing, "descriptor indexing for bindless textures");
+				if (row.Bit(support) == VK_TRUE)
+					selected.Features |= FeatureBit(row.Feature);
+				else if (row.Required && missing.find(row.Required) == std::string::npos)
+					missing += (missing.empty() ? "" : ", ") + std::string(row.Required);
+			}
 			// The bindless array's capacity must fit the update-after-bind limits, or the set layout
 			// fails at startup with no reason given (B0 contract 8).
 			{
@@ -262,11 +294,6 @@ namespace Raven
 						std::to_string(BindlessTextureCapacity) + " bindless textures (the limit is " +
 						std::to_string(images) + ")";
 			}
-			require(support.MultiDrawIndirect, "multiDrawIndirect");
-			require(support.DrawIndirectFirstInstance, "drawIndirectFirstInstance");
-			// The scene's motion target is written by some pipelines and not others (docs/VisualQualityDesign.md,
-			// V-C).
-			require(support.IndependentBlend, "independentBlend");
 			if (!missing.empty())
 			{
 				rejected.push_back(name + " lacks " + missing);
@@ -282,10 +309,7 @@ namespace Raven
 				selected.PortabilitySubset = true;
 				selected.PortabilityGaps = QueryPortabilityGaps(device);
 			}
-			selected.FillModeNonSolid = support.FillModeNonSolid;
-			selected.DepthClamp = support.DepthClamp;
-			selected.FragmentStoresAndAtomics = support.FragmentStoresAndAtomics;
-			selected.MaxAnisotropy = support.SamplerAnisotropy ?
+			selected.MaxAnisotropy = selected.Has(VulkanFeature::SamplerAnisotropy) ?
 				std::min(16.0f, selected.Properties.limits.maxSamplerAnisotropy) : 0.0f;
 
 			if (!best || rank(selected) > rank(*best))

@@ -51,39 +51,14 @@ namespace Raven
 			queueInfos[i].pQueuePriorities = &priority;
 		}
 
-		// Features required at selection (docs/RendererDesign.md, R1).
-		VkPhysicalDeviceSynchronization2FeaturesKHR synchronization2{};
-		synchronization2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
-		synchronization2.synchronization2 = VK_TRUE;
-		VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRendering{};
-		dynamicRendering.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
-		dynamicRendering.pNext = &synchronization2;
-		dynamicRendering.dynamicRendering = VK_TRUE;
-		VkPhysicalDeviceVulkan12Features vulkan12{};
-		vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-		vulkan12.pNext = &dynamicRendering;
-		vulkan12.timelineSemaphore = VK_TRUE;
-		// Bindless textures and GPU-driven draws (docs/GpuDrivenDesign.md, G4/G5), required at selection.
-		vulkan12.descriptorIndexing = VK_TRUE;
-		vulkan12.runtimeDescriptorArray = VK_TRUE;
-		vulkan12.descriptorBindingPartiallyBound = VK_TRUE;
-		vulkan12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
-		vulkan12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-		vulkan12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
-		VkPhysicalDeviceFeatures2 core{};
-		core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-		core.pNext = &vulkan12;
-		core.features.multiDrawIndirect = VK_TRUE;
-		core.features.drawIndirectFirstInstance = VK_TRUE;
-		core.features.independentBlend = VK_TRUE;
-		core.features.fillModeNonSolid = physicalDevice.FillModeNonSolid ? VK_TRUE : VK_FALSE;
-		core.features.samplerAnisotropy = physicalDevice.MaxAnisotropy > 0.0f ? VK_TRUE : VK_FALSE;
-		core.features.depthClamp = physicalDevice.DepthClamp ? VK_TRUE : VK_FALSE;
-		core.features.fragmentStoresAndAtomics = physicalDevice.FragmentStoresAndAtomics ? VK_TRUE : VK_FALSE;
+		// Exactly the features selection found (VulkanPhysicalDevice.cpp's table). Selection requires the
+		// dynamic rendering and synchronization2 extensions, so both structures are chained.
+		VulkanFeatureChain features;
+		EnableVulkanFeatures(features, physicalDevice.Features);
 
 		VkDeviceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-		createInfo.pNext = &core;
+		createInfo.pNext = &features.Core;
 		createInfo.queueCreateInfoCount = queueInfoCount;
 		createInfo.pQueueCreateInfos = queueInfos.data();
 		createInfo.enabledExtensionCount =
