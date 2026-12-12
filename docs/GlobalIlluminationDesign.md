@@ -339,6 +339,17 @@ Seen: Hall's floor reflects its lit pillars and lamps instead of the night sky; 
 
 What G5 leaves for later: medium runs at ambient occlusion's half resolution, not GI-F's quarter (the scene pass's upsampling is shared with ambient occlusion's size); normal maps; moving objects reflect their voxels' lag (G5b); the scene pass's read where a surface turns out rough; the Windows build and its timings.
 
+**On Windows (2026-12-12, 0386369, against PR 9's tip).** Both builds with warnings as errors, CPU tests 13/13 in both, and `Test-Live3D.py x64-debug` with all twelve views and both validated runs clean. The Reflections pass takes 0.42 ms typical in Overlook, 0.81 ms in Hall and 0.38 ms in the 50k field, inside GI-F's 1.0 ms on high.
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1–G5 | Reflections pass, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 165, 3.67–3.88 / 4.07–4.56 | 138–144, 5.16–5.22 / 5.81–6.03 | 0.42 |
+| Hall | 151–165, 4.42–4.65 / 4.93–5.42 | 124–125, 5.96–6.40 / 7.00–7.35 | 0.81 |
+| 50k field, every object animated | 97–98, 9.65–9.69 / 10.48–10.72 | 83–86, 11.29–11.40 / 12.21–12.33 | 0.38 |
+
+- **GI and reflections together now add 1.3–1.5 ms to Overlook's typical GPU frame, 1.3–2.0 ms to Hall's and 1.6–1.8 ms to the field's,** against high's 3.0 ms for both (GI-D 2.0 and GI-F 1.0 ms).
+- **Two neighbouring passes grew with G5.** The Scene pass reads the reflections (0.1–0.2 ms more), as planned. The Lights pass, which G5 does not change, reads 0.53 ms in the field against 0.22 ms with G4, and the showcase scenes' does not move. The frame totals agree with the pass times, so the time is real. The likeliest cause is the reflections' read of the previous frame's lit image, the first read that ties one frame to the one before; tracing it needs a GPU profile or G7's comparison with GI off in the same build.
+
 ### G5b — Wide maps and moving objects (2026-12-11, built on macOS)
 
 - **Placement for high cameras.** Until G5b each voxel level and probe grid was centred a quarter of its width ahead of the camera. Overlook's camera stands 58 m up, so its three finer voxel levels and its two finer probe grids held only air, and its ground was lit through 2 m voxels and probes 16 m apart. `GlobalIlluminationView` now places both: a box half H metres wide still sits H/2 ahead of the camera, but moves toward the surface at the view's centre once the nearest surface drawn is more than H away along the view, fully at 2H. An RPG camera, whose nearest surface is a few metres off, keeps the old placement; an RTS camera's finer boxes sit on the ground it looks at, and its coarsest stay around the camera, from where they reach the ground. The depth range pass (T8) now also reads back the depth at the image's centre (its centre 32 × 32 texels); both depths are followed a tenth of the way each frame, so a unit crossing the centre does not throw the grids about.
