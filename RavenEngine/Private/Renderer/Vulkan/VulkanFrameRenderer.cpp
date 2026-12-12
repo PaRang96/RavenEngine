@@ -868,7 +868,7 @@ namespace Raven
 			const Vec3 forward = TryNormalize(Vec3{ beyond.X - front.X, beyond.Y - front.Y, beyond.Z - front.Z })
 				.value_or(Vec3{ 0.0f, 0.0f, -1.0f });
 			const auto giView = PlaceGlobalIllumination(viewer, forward, unproject);
-			voxelized = m_Voxels.Select(giView);
+			voxelized = m_Voxels.Select(giView, m_Quality.VoxelFillParts);
 			const auto levels = m_Voxels.GetLevels(voxelized);
 			std::copy(levels.begin(), levels.end(), std::begin(frameData.VoxelLevels));
 			const auto [cascades, updates] = GetProbeBudget(view);

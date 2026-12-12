@@ -26,6 +26,9 @@ namespace Raven
 		// Whether the voxel copy GI traces through is kept (docs/GlobalIlluminationDesign.md, T7, G1): low quality is
 		// today's look. The voxel view keeps it at any tier while it is shown.
 		bool Voxels = true;
+		// The share of a level one frame's fill may take (G7): a change reaching more of it is filled a slab a frame,
+		// which bounds the voxel pass when much of the scene moves. High fills a whole level at once; medium a quarter.
+		std::uint32_t VoxelFillParts = 1;
 		// The probe grids kept (T1, T7, G2), 0 with the voxel copy off, and how many probes trace each frame (T3), at most
 		// RAVEN_PROBE_MAX_UPDATES. Medium keeps two grids and traces half as many. The probe view keeps them at any tier.
 		std::uint32_t ProbeCascades = RAVEN_PROBE_CASCADES;
@@ -65,6 +68,7 @@ namespace Raven
 			tier.ProbeCascades = 2;
 			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 			tier.ReflectionScale = 2;
+			tier.VoxelFillParts = 4;
 			break;
 		case GraphicsQuality::High:
 			break;

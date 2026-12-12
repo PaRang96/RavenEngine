@@ -90,6 +90,8 @@ namespace Raven
 				Move,
 				// The box the frame's changes reached.
 				Change,
+				// One slab of a change too large for one frame's fill.
+				Sweep,
 			};
 			std::uint32_t Level = 0;
 			Vec3 Origin;
@@ -109,6 +111,8 @@ namespace Raven
 		VkDescriptorSet GetSet() const noexcept { return m_Set; }
 		// What reloaded programs must match (docs/HotReloadDesign.md, H2).
 		static ShaderInterface GetVoxelizeVertexInterface();
+		// Every image of the set (RAVEN_VOXEL_SET), for the interfaces of the programs that bind it.
+		static std::vector<ShaderImageBinding> GetSetImages();
 		static ShaderInterface GetVoxelizeFragmentInterface();
 		static ShaderInterface GetViewFragmentInterface();
 		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
@@ -119,8 +123,9 @@ namespace Raven
 
 		// Marks the levels this frame's changes reach; called after every GPU scene plan, drawn or not.
 		void MarkChanges(const VulkanGpuScene::Changes& changes);
-		// The fill this frame for view, if any level needs one.
-		std::optional<Selection> Select(const GlobalIlluminationView& view);
+		// The fill this frame for view, if any level needs one. A change reaching more than one part in fillParts of a
+		// level is filled a slab a frame (the tier's VoxelFillParts, G7).
+		std::optional<Selection> Select(const GlobalIlluminationView& view, std::uint32_t fillParts);
 		// The frame that fills selection was submitted: the level holds what it drew.
 		void Submitted(const Selection& selection) noexcept;
 		// The selected cells' box as culling planes (x, y, z, w), inside where dot + w >= 0.
@@ -153,6 +158,8 @@ namespace Raven
 		{
 			Image Albedo;
 			Image Emission;
+			// One word per block of voxels (RAVEN_VOXEL_BLOCK³, G7): non-zero where any is covered.
+			Image Blocks;
 			// Where the level's lowest corner is: the place its cells hold.
 			Vec3 Origin;
 			bool Filled = false;
@@ -164,6 +171,14 @@ namespace Raven
 			bool ChangedAll = false;
 			Vec3 ChangedMin;
 			Vec3 ChangedMax;
+			// A change too large for one frame (G7), filled a slab a frame along SweepAxis from SweepNext, a world
+			// coordinate, across its box; changes after it wait in ChangedSince for the next.
+			bool Sweeping = false;
+			std::uint64_t SweepSince = 0;
+			Vec3 SweepMin;
+			Vec3 SweepMax;
+			std::uint32_t SweepAxis = 0;
+			float SweepNext = 0.0f;
 		};
 		struct Pipelines
 		{
@@ -179,7 +194,11 @@ namespace Raven
 		// The fills that move level toward target, or fill its changes.
 		Selection MoveFill(std::uint32_t level, const Vec3& target) const noexcept;
 		std::optional<Selection> ChangeFill(std::uint32_t level) const noexcept;
-		void CreateImage(Image& image, VkFormat format, const char* name);
+		// The cells of a world box, widened by one on each side, inside the level; none when it misses them.
+		std::optional<Selection> BoxFill(std::uint32_t level, const Vec3& low, const Vec3& high) const noexcept;
+		// The running sweep's next slab, at most cells in size; none once it has passed its box.
+		std::optional<Selection> SweepFill(std::uint32_t level, std::uint32_t cells) const noexcept;
+		void CreateImage(Image& image, VkFormat format, std::uint32_t extent, const char* name);
 		void BuildViewPipeline();
 		// Moves every image to the general layout, cleared, the first time a frame uses them.
 		void RecordFirstUse(VkCommandBuffer commands) const;

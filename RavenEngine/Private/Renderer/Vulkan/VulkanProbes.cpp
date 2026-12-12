@@ -31,11 +31,10 @@ namespace Raven
 				images.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_DISTANCE_BINDING, Kind::StorageImage, 1, Format::R32ui });
 			}
 			else
-				for (std::uint32_t level = 0; level < VulkanVoxels::Levels; ++level)
-				{
-					images.push_back({ RAVEN_VOXEL_SET, RAVEN_VOXEL_ALBEDO + level, Kind::StorageVolume, 1, Format::R32ui });
-					images.push_back({ RAVEN_VOXEL_SET, RAVEN_VOXEL_EMISSION + level, Kind::StorageVolume, 1, Format::R32ui });
-				}
+			{
+				const auto voxels = VulkanVoxels::GetSetImages();
+				images.insert(images.end(), voxels.begin(), voxels.end());
+			}
 			return images;
 		}
 

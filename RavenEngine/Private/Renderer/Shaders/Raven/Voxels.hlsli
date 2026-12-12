@@ -23,6 +23,10 @@
 [[vk::binding(RAVEN_VOXEL_EMISSION + 1, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelEmission1;
 [[vk::binding(RAVEN_VOXEL_EMISSION + 2, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelEmission2;
 [[vk::binding(RAVEN_VOXEL_EMISSION + 3, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelEmission3;
+[[vk::binding(RAVEN_VOXEL_BLOCKS + 0, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelBlocks0;
+[[vk::binding(RAVEN_VOXEL_BLOCKS + 1, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelBlocks1;
+[[vk::binding(RAVEN_VOXEL_BLOCKS + 2, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelBlocks2;
+[[vk::binding(RAVEN_VOXEL_BLOCKS + 3, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelBlocks3;
 
 // Colour in the low three bytes, the count of surfaces in the top one.
 uint RavenPackVoxel(float3 color, uint count)
@@ -86,6 +90,32 @@ uint RavenLoadVoxelWord(uint level, int3 worldCell)
 	}
 }
 
+// The block word of a world cell's block (G7): non-zero where any voxel in the block is covered. Blocks wrap as voxels
+// do; the shift rounds negative cells down.
+uint RavenLoadVoxelBlock(uint level, int3 worldCell)
+{
+	const int3 block = (worldCell >> RAVEN_VOXEL_BLOCK_SHIFT) & (RAVEN_VOXEL_RESOLUTION / RAVEN_VOXEL_BLOCK - 1);
+	switch (level)
+	{
+	case 0: return RavenVoxelBlocks0[block];
+	case 1: return RavenVoxelBlocks1[block];
+	case 2: return RavenVoxelBlocks2[block];
+	default: return RavenVoxelBlocks3[block];
+	}
+}
+// Marks a world cell's block covered. Writes from different draws must be atomic to be ordered without a barrier, so
+// only the surface that first covers a voxel marks its block.
+void RavenMarkVoxelBlock(uint level, int3 worldCell)
+{
+	const int3 block = (worldCell >> RAVEN_VOXEL_BLOCK_SHIFT) & (RAVEN_VOXEL_RESOLUTION / RAVEN_VOXEL_BLOCK - 1);
+	switch (level)
+	{
+	case 0: InterlockedOr(RavenVoxelBlocks0[block], 1u); break;
+	case 1: InterlockedOr(RavenVoxelBlocks1[block], 1u); break;
+	case 2: InterlockedOr(RavenVoxelBlocks2[block], 1u); break;
+	default: InterlockedOr(RavenVoxelBlocks3[block], 1u); break;
+	}
+}
 // A voxel's colour, and its coverage in alpha.
 float4 RavenLoadVoxel(uint level, int3 cell)
 {
@@ -130,7 +160,12 @@ void RavenStoreVoxel(uint level, int3 worldCell, float3 color, float3 emission)
 		uint original;
 		RavenSwapVoxel(level, cell, expected, value, original);
 		if (original == expected)
+		{
+			// The voxel's first surface marks its block.
+			if (original == 0u)
+				RavenMarkVoxelBlock(level, worldCell);
 			break;
+		}
 		const uint count = original >> 24;
 		if (count >= 255)
 			break;
@@ -182,10 +217,12 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 	result.Level = 0;
 	result.Cell = int3(0, 0, 0);
 	result.Normal = -direction;
-	// Axes the ray does not move along never reach their next boundary.
+	// Axes the ray does not move along never reach their next boundary: a tiny component keeps its sign, so the step
+	// and the boundary ahead agree.
 	float3 inverse;
 	[unroll] for (uint component = 0; component < 3; ++component)
-		inverse[component] = 1.0 / (abs(direction[component]) > 1.0e-6 ? direction[component] : 1.0e-6);
+		inverse[component] = 1.0 / (abs(direction[component]) > 1.0e-6 ? direction[component] :
+			(direction[component] < 0.0 ? -1.0e-6 : 1.0e-6));
 	const int3 step = int3(direction.x < 0.0 ? -1 : 1, direction.y < 0.0 ? -1 : 1, direction.z < 0.0 ? -1 : 1);
 	const float extent = float(RAVEN_VOXEL_RESOLUTION);
 	float t = 0.0;
@@ -241,10 +278,30 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 		const float3 start = (origin + direction * t - corner) / size;
 		int3 cell = clamp(int3(floor(start)), 0, RAVEN_VOXEL_RESOLUTION - 1);
 		const float3 delta = abs(inverse) * size;
+		const float segmentStart = t;
 		float3 next = t + ((float3(cell) + float3(step > 0) - start) * size) * inverse;
 		uint axis = entryAxis;
 		for (uint walk = 0; walk < 3 * RAVEN_VOXEL_RESOLUTION; ++walk)
 		{
+			// An empty block (G7) is crossed in one step, to the cell the ray enters past the face it leaves by; on the
+			// other axes the cell stays inside the block it left, which the ray has not crossed there.
+			if (RavenLoadVoxelBlock(level, base + cell) == 0u)
+			{
+				const int3 low = cell & ~(RAVEN_VOXEL_BLOCK - 1);
+				const float3 bound = float3(low) + float3(step > 0) * float(RAVEN_VOXEL_BLOCK);
+				const float3 leave = segmentStart + ((bound - start) * size) * inverse;
+				axis = leave.x < leave.y ? (leave.x < leave.z ? 0u : 2u) : (leave.y < leave.z ? 1u : 2u);
+				t = leave[axis];
+				if (t >= end)
+					break;
+				const float3 at = start + direction * ((t - segmentStart) / size);
+				cell = clamp(int3(floor(at)), low, low + (RAVEN_VOXEL_BLOCK - 1));
+				cell[axis] = step[axis] > 0 ? low[axis] + RAVEN_VOXEL_BLOCK : low[axis] - 1;
+				if (cell[axis] < 0 || cell[axis] >= RAVEN_VOXEL_RESOLUTION)
+					break;
+				next = segmentStart + ((float3(cell) + float3(step > 0) - start) * size) * inverse;
+				continue;
+			}
 			const float3 centre = corner + (float3(cell) + 0.5) * size;
 			const bool repeated = skipFiner && all(centre > finerLow) && all(centre < finerHigh);
 			if (!repeated && RavenLoadVoxelWord(level, base + cell) != 0)

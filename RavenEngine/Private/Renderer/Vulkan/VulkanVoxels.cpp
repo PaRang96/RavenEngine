@@ -22,20 +22,6 @@ namespace Raven
 				{ 13, 3, true } };
 		}
 
-		// Every level's two images at set 3 (Raven/Voxels.hlsli).
-		std::vector<ShaderImageBinding> VoxelImages()
-		{
-			using Kind = ShaderImageBinding::Kind;
-			using Format = ShaderImageBinding::Format;
-			std::vector<ShaderImageBinding> images;
-			for (std::uint32_t level = 0; level < VulkanVoxels::Levels; ++level)
-			{
-				images.push_back({ RAVEN_VOXEL_SET, RAVEN_VOXEL_ALBEDO + level, Kind::StorageVolume, 1, Format::R32ui });
-				images.push_back({ RAVEN_VOXEL_SET, RAVEN_VOXEL_EMISSION + level, Kind::StorageVolume, 1, Format::R32ui });
-			}
-			return images;
-		}
-
 		std::span<const ShaderStageVariable> VoxelizeVertexInputs()
 		{
 			static const auto inputs = VulkanVoxels::GetVoxelizeVertexInterface().Inputs;
@@ -74,18 +60,23 @@ namespace Raven
 		  m_BindlessLayout(bindlessLayout), m_FrameLayout(frameLayout), m_SceneLayout(sceneLayout)
 	{
 		static_assert(RAVEN_VOXEL_EMISSION >= RAVEN_VOXEL_ALBEDO + Levels, "each level has its own albedo binding");
+		static_assert(RAVEN_VOXEL_BLOCKS >= RAVEN_VOXEL_EMISSION + Levels, "each level has its own emission binding");
+		static_assert(RAVEN_VOXEL_STEP % RAVEN_VOXEL_BLOCK == 0 && Resolution % RAVEN_VOXEL_BLOCK == 0 &&
+			(1u << RAVEN_VOXEL_BLOCK_SHIFT) == RAVEN_VOXEL_BLOCK, "a level's steps and fills keep whole blocks");
 		if (!m_Available)
 			return;
 		try
 		{
-			// Each level's colour, then each level's emitted light, as storage images for the fragment and compute
-			// stages: the voxelize pass writes them, the view and GI's passes read them.
-			std::array<VkDescriptorSetLayoutBinding, Levels * 2> bindings{};
+			// Each level's colour, then each level's emitted light, then each level's blocks, as storage images for the
+			// fragment and compute stages: the voxelize pass writes them, the view and GI's passes read them.
+			std::array<VkDescriptorSetLayoutBinding, Levels * 3> bindings{};
 			for (std::uint32_t level = 0; level < Levels; ++level)
 			{
 				bindings[level] = { RAVEN_VOXEL_ALBEDO + level, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
 					VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
 				bindings[Levels + level] = { RAVEN_VOXEL_EMISSION + level, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+					VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+				bindings[2 * Levels + level] = { RAVEN_VOXEL_BLOCKS + level, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
 					VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
 			}
 			VkDescriptorSetLayoutCreateInfo layout{};
@@ -111,15 +102,17 @@ namespace Raven
 			CheckVulkanResult(vkAllocateDescriptorSets(m_Device, &allocation, &m_Set), "vkAllocateDescriptorSets (voxels)");
 
 			// One set for every frame: the images never move, and frames on the one queue use them in order.
-			std::array<VkDescriptorImageInfo, Levels * 2> infos{};
-			std::array<VkWriteDescriptorSet, Levels * 2> writes{};
+			std::array<VkDescriptorImageInfo, Levels * 3> infos{};
+			std::array<VkWriteDescriptorSet, Levels * 3> writes{};
 			for (std::uint32_t level = 0; level < Levels; ++level)
 			{
 				auto& images = m_Levels[level];
-				CreateImage(images.Albedo, AlbedoFormat, "voxel colour");
-				CreateImage(images.Emission, EmissionFormat, "voxel light");
+				CreateImage(images.Albedo, AlbedoFormat, Resolution, "voxel colour");
+				CreateImage(images.Emission, EmissionFormat, Resolution, "voxel light");
+				CreateImage(images.Blocks, AlbedoFormat, Resolution / RAVEN_VOXEL_BLOCK, "voxel blocks");
 				infos[level] = { VK_NULL_HANDLE, images.Albedo.View, VK_IMAGE_LAYOUT_GENERAL };
 				infos[Levels + level] = { VK_NULL_HANDLE, images.Emission.View, VK_IMAGE_LAYOUT_GENERAL };
+				infos[2 * Levels + level] = { VK_NULL_HANDLE, images.Blocks.View, VK_IMAGE_LAYOUT_GENERAL };
 			}
 			for (std::size_t index = 0; index < writes.size(); ++index)
 			{
@@ -155,7 +148,7 @@ namespace Raven
 		m_Zeros.reset();
 		const auto& memory = m_DeviceOwner.GetMemory();
 		for (auto& level : m_Levels)
-			for (auto* image : { &level.Albedo, &level.Emission })
+			for (auto* image : { &level.Albedo, &level.Emission, &level.Blocks })
 			{
 				if (image->View != VK_NULL_HANDLE)
 					vkDestroyImageView(m_Device, image->View, nullptr);
@@ -172,13 +165,13 @@ namespace Raven
 		m_Set = VK_NULL_HANDLE;
 	}
 
-	void VulkanVoxels::CreateImage(Image& image, VkFormat format, const char* name)
+	void VulkanVoxels::CreateImage(Image& image, VkFormat format, std::uint32_t extent, const char* name)
 	{
 		VkImageCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 		info.imageType = VK_IMAGE_TYPE_3D;
 		info.format = format;
-		info.extent = { Resolution, Resolution, Resolution };
+		info.extent = { extent, extent, extent };
 		info.mipLevels = 1;
 		info.arrayLayers = 1;
 		info.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -197,6 +190,17 @@ namespace Raven
 			(std::string("vkCreateImageView (") + name + ")").c_str());
 	}
 
+	std::vector<ShaderImageBinding> VulkanVoxels::GetSetImages()
+	{
+		using Kind = ShaderImageBinding::Kind;
+		using Format = ShaderImageBinding::Format;
+		std::vector<ShaderImageBinding> images;
+		for (std::uint32_t level = 0; level < Levels; ++level)
+			for (const std::uint32_t first : { RAVEN_VOXEL_ALBEDO, RAVEN_VOXEL_EMISSION, RAVEN_VOXEL_BLOCKS })
+				images.push_back({ RAVEN_VOXEL_SET, first + level, Kind::StorageVolume, 1, Format::R32ui });
+		return images;
+	}
+
 	ShaderInterface VulkanVoxels::GetVoxelizeVertexInterface()
 	{
 		auto result = LitVertexInterface();
@@ -212,7 +216,7 @@ namespace Raven
 		auto result = LitFragmentInterface();
 		result.Inputs = VoxelizeStageVariables();
 		result.Outputs.clear();
-		for (auto& image : VoxelImages())
+		for (auto& image : GetSetImages())
 			result.Images.push_back(image);
 		return result;
 	}
@@ -223,7 +227,7 @@ namespace Raven
 		result.Kind = ShaderInterface::Stage::Fragment;
 		result.Outputs = { { 0, 4 }, { 1, 2 } };
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
-		result.Images = VoxelImages();
+		result.Images = GetSetImages();
 		result.PushConstantOffsets = { offsetof(ViewConstants, ClipToWorld) };
 		return result;
 	}
@@ -392,28 +396,67 @@ namespace Raven
 	std::optional<VulkanVoxels::Selection> VulkanVoxels::ChangeFill(std::uint32_t index) const noexcept
 	{
 		const auto& level = m_Levels[index];
-		Selection fill{ index, level.Origin, {}, { Resolution, Resolution, Resolution }, Selection::Kind::Change };
 		if (level.ChangedAll)
-			return fill;
-		// The changes' box widened to whole cells and one more on each side, which a surface on a cell's face can reach.
+			return Selection{ index, level.Origin, {}, { Resolution, Resolution, Resolution }, Selection::Kind::Change };
+		return BoxFill(index, level.ChangedMin, level.ChangedMax);
+	}
+
+	std::optional<VulkanVoxels::Selection> VulkanVoxels::BoxFill(std::uint32_t index, const Vec3& low, const Vec3& high) const
+		noexcept
+	{
+		const auto& level = m_Levels[index];
+		Selection fill{ index, level.Origin, {}, { Resolution, Resolution, Resolution }, Selection::Kind::Change };
+		// The box widened to whole cells and one more on each side, which a surface on a cell's face can reach, then to
+		// whole blocks (G7), which the level's corner keeps on the world's block grid.
 		const float size = VoxelSize(index);
+		const float block = static_cast<float>(RAVEN_VOXEL_BLOCK);
 		for (std::size_t axis = 0; axis < 3; ++axis)
 		{
-			const float low = std::floor((Axis(level.ChangedMin, axis) - Axis(level.Origin, axis)) / size) - 1.0f;
-			const float high = std::ceil((Axis(level.ChangedMax, axis) - Axis(level.Origin, axis)) / size) + 1.0f;
+			const float first = std::floor((std::floor((Axis(low, axis) - Axis(level.Origin, axis)) / size) - 1.0f) / block) * block;
+			const float last = std::ceil((std::ceil((Axis(high, axis) - Axis(level.Origin, axis)) / size) + 1.0f) / block) * block;
 			const float limit = static_cast<float>(Resolution);
-			fill.Low[axis] = static_cast<std::uint32_t>(std::clamp(low, 0.0f, limit));
-			fill.High[axis] = static_cast<std::uint32_t>(std::clamp(high, 0.0f, limit));
+			fill.Low[axis] = static_cast<std::uint32_t>(std::clamp(first, 0.0f, limit));
+			fill.High[axis] = static_cast<std::uint32_t>(std::clamp(last, 0.0f, limit));
 			if (fill.Low[axis] >= fill.High[axis])
 				return std::nullopt;
 		}
 		return fill;
 	}
 
-	std::optional<VulkanVoxels::Selection> VulkanVoxels::Select(const GlobalIlluminationView& view)
+	std::optional<VulkanVoxels::Selection> VulkanVoxels::SweepFill(std::uint32_t index, std::uint32_t cells) const noexcept
+	{
+		const auto& level = m_Levels[index];
+		auto fill = BoxFill(index, level.SweepMin, level.SweepMax);
+		if (!fill)
+			return std::nullopt;
+		const std::size_t axis = level.SweepAxis;
+		// SweepNext lies on a cell boundary once a slab is filled; rounding keeps float error from repeating a layer.
+		const float next = std::round((level.SweepNext - Axis(level.Origin, axis)) / VoxelSize(index));
+		const auto from = std::max(fill->Low[axis],
+			static_cast<std::uint32_t>(std::clamp(next, 0.0f, static_cast<float>(Resolution)))) / RAVEN_VOXEL_BLOCK *
+			RAVEN_VOXEL_BLOCK;
+		if (from >= fill->High[axis])
+			return std::nullopt;
+		// As many layers across the other two axes as the share allows, in whole blocks, at least one block.
+		std::uint32_t across = 1;
+		for (std::size_t other = 0; other < 3; ++other)
+			if (other != axis)
+				across *= fill->High[other] - fill->Low[other];
+		const std::uint32_t layers = std::max<std::uint32_t>(RAVEN_VOXEL_BLOCK,
+			cells / std::max(1u, across) / RAVEN_VOXEL_BLOCK * RAVEN_VOXEL_BLOCK);
+		fill->Low[axis] = from;
+		fill->High[axis] = std::min(fill->High[axis], from + layers);
+		fill->Fill = Selection::Kind::Sweep;
+		return fill;
+	}
+
+	std::optional<VulkanVoxels::Selection> VulkanVoxels::Select(const GlobalIlluminationView& view, std::uint32_t fillParts)
 	{
 		if (!m_Available)
 			return std::nullopt;
+		// The most cells one frame's fill takes; a whole level when the tier does not divide it.
+		constexpr std::uint32_t levelCells = Resolution * Resolution * Resolution;
+		const std::uint32_t fillCells = fillParts > 1 ? levelCells / fillParts : levelCells;
 		// The fill waiting longest goes first; among equals, the finest level's, and its move before its changes.
 		std::optional<Selection> chosen;
 		std::uint64_t oldest = 0;
@@ -435,11 +478,22 @@ namespace Raven
 			if (moved)
 			{
 				const auto fill = MoveFill(index, target);
-				// A whole fill takes the changes too.
-				consider(fill.Fill == Selection::Kind::Whole && level.ChangedSince != 0 ?
-					std::min(level.MoveSince, level.ChangedSince) : level.MoveSince, fill);
+				// A whole fill takes the changes and any sweep too.
+				std::uint64_t since = level.MoveSince;
+				if (fill.Fill == Selection::Kind::Whole && level.ChangedSince != 0)
+					since = std::min(since, level.ChangedSince);
+				if (fill.Fill == Selection::Kind::Whole && level.Sweeping)
+					since = std::min(since, level.SweepSince);
+				consider(since, fill);
 				if (fill.Fill == Selection::Kind::Whole)
 					continue;
+			}
+			if (level.Sweeping)
+			{
+				const auto slab = SweepFill(index, fillCells);
+				// Past its box, or the level moved off it.
+				level.Sweeping = slab.has_value();
+				consider(level.SweepSince, slab);
 			}
 			if (level.ChangedSince != 0)
 			{
@@ -450,7 +504,31 @@ namespace Raven
 					level.ChangedSince = 0;
 					continue;
 				}
-				consider(level.ChangedSince, fill);
+				const std::uint32_t cells = (fill->High[0] - fill->Low[0]) * (fill->High[1] - fill->Low[1]) *
+					(fill->High[2] - fill->Low[2]);
+				if (cells <= fillCells)
+					consider(level.ChangedSince, fill);
+				else if (!level.Sweeping)
+				{
+					// Too large for one frame: the changes become a sweep across their box, along its longest axis,
+					// across the ground first (X, then Z), where a flat scene's objects spread.
+					const float extent = static_cast<float>(Resolution) * VoxelSize(index);
+					level.Sweeping = true;
+					level.SweepSince = level.ChangedSince;
+					level.SweepMin = level.ChangedAll ? level.Origin : level.ChangedMin;
+					level.SweepMax = level.ChangedAll ? Vec3{ level.Origin.X + extent, level.Origin.Y + extent,
+						level.Origin.Z + extent } : level.ChangedMax;
+					std::uint32_t axis = 0;
+					for (const std::uint32_t candidate : { 2u, 1u })
+						if (fill->High[candidate] - fill->Low[candidate] > fill->High[axis] - fill->Low[axis])
+							axis = candidate;
+					level.SweepAxis = axis;
+					level.SweepNext = Axis(level.SweepMin, axis) - VoxelSize(index);
+					level.ChangedSince = 0;
+					level.ChangedAll = false;
+					consider(level.SweepSince, SweepFill(index, fillCells));
+				}
+				// Otherwise they wait for the running sweep to finish.
 			}
 		}
 		return chosen;
@@ -461,6 +539,16 @@ namespace Raven
 		auto& level = m_Levels.at(selection.Level);
 		level.Origin = selection.Origin;
 		level.Filled = true;
+		if (selection.Fill == Selection::Kind::Sweep)
+		{
+			// The next slab starts where this one ended.
+			level.SweepNext = Axis(selection.Origin, level.SweepAxis) +
+				static_cast<float>(selection.High[level.SweepAxis]) * VoxelSize(selection.Level);
+			return;
+		}
+		// A whole fill covers any sweep.
+		if (selection.Fill == Selection::Kind::Whole)
+			level.Sweeping = false;
 		if (selection.Fill != Selection::Kind::Move)
 		{
 			level.ChangedSince = 0;
@@ -510,11 +598,11 @@ namespace Raven
 			return;
 		m_FirstUse = false;
 		const auto& vk = m_DeviceOwner.GetCommands();
-		std::array<VkImageMemoryBarrier2KHR, Levels * 2> barriers{};
+		std::array<VkImageMemoryBarrier2KHR, Levels * 3> barriers{};
 		for (std::uint32_t level = 0; level < Levels; ++level)
-			for (std::uint32_t kind = 0; kind < 2; ++kind)
+			for (std::uint32_t kind = 0; kind < 3; ++kind)
 			{
-				auto& barrier = barriers[level * 2 + kind];
+				auto& barrier = barriers[level * 3 + kind];
 				barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2_KHR;
 				barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR;
 				barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR;
@@ -522,7 +610,8 @@ namespace Raven
 				barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
 				barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 				barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-				barrier.image = kind == 0 ? m_Levels[level].Albedo.Handle : m_Levels[level].Emission.Handle;
+				const auto& images = m_Levels[level];
+				barrier.image = kind == 0 ? images.Albedo.Handle : kind == 1 ? images.Emission.Handle : images.Blocks.Handle;
 				barrier.subresourceRange = ColorRange;
 			}
 		VkDependencyInfoKHR dependency{};
@@ -553,35 +642,41 @@ namespace Raven
 			VK_ACCESS_2_SHADER_STORAGE_READ_BIT_KHR | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 		// The selected cells' texels, wrapped (Raven/Voxels.hlsli): along each axis one run, or two where the cells cross
-		// the image's end.
+		// the image's end; for the blocks, the same in units of a block, which the selection covers whole (G7).
 		const float size = VoxelSize(selection.Level);
-		std::array<std::array<std::array<std::uint32_t, 2>, 2>, 3> runs{};
-		std::array<std::size_t, 3> runCounts{};
-		for (std::size_t axis = 0; axis < 3; ++axis)
+		const auto clear = [&](VkImage image, std::uint32_t unit)
 		{
-			const auto base = static_cast<std::int64_t>(std::llround(Axis(selection.Origin, axis) / size));
-			const auto first = static_cast<std::uint32_t>(((base + selection.Low[axis]) % Resolution + Resolution) % Resolution);
-			const std::uint32_t count = selection.High[axis] - selection.Low[axis];
-			const std::uint32_t before = std::min(count, Resolution - first);
-			runs[axis][0] = { first, before };
-			runs[axis][1] = { 0, count - before };
-			runCounts[axis] = count > before ? 2 : 1;
-		}
-		std::vector<VkBufferImageCopy> copies;
-		for (std::size_t x = 0; x < runCounts[0]; ++x)
-			for (std::size_t y = 0; y < runCounts[1]; ++y)
-				for (std::size_t z = 0; z < runCounts[2]; ++z)
-				{
-					VkBufferImageCopy copy{};
-					copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-					copy.imageOffset = { static_cast<std::int32_t>(runs[0][x][0]), static_cast<std::int32_t>(runs[1][y][0]),
-						static_cast<std::int32_t>(runs[2][z][0]) };
-					copy.imageExtent = { runs[0][x][1], runs[1][y][1], runs[2][z][1] };
-					copies.push_back(copy);
-				}
-		for (const auto image : { level.Albedo.Handle, level.Emission.Handle })
-			vkCmdCopyBufferToImage(commands, m_Zeros->Get(), image, VK_IMAGE_LAYOUT_GENERAL,
-				static_cast<std::uint32_t>(copies.size()), copies.data());
+			const std::uint32_t extent = Resolution / unit;
+			std::array<std::array<std::array<std::uint32_t, 2>, 2>, 3> runs{};
+			std::array<std::size_t, 3> runCounts{};
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				const auto base = static_cast<std::int64_t>(std::llround(Axis(selection.Origin, axis) / size));
+				const std::int64_t low = (base + selection.Low[axis]) / unit;
+				const auto first = static_cast<std::uint32_t>((low % extent + extent) % extent);
+				const std::uint32_t count = (selection.High[axis] - selection.Low[axis]) / unit;
+				const std::uint32_t before = std::min(count, extent - first);
+				runs[axis][0] = { first, before };
+				runs[axis][1] = { 0, count - before };
+				runCounts[axis] = count > before ? 2 : 1;
+			}
+			std::array<VkBufferImageCopy, 8> copies{};
+			std::uint32_t copyCount = 0;
+			for (std::size_t x = 0; x < runCounts[0]; ++x)
+				for (std::size_t y = 0; y < runCounts[1]; ++y)
+					for (std::size_t z = 0; z < runCounts[2]; ++z)
+					{
+						auto& copy = copies[copyCount++];
+						copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+						copy.imageOffset = { static_cast<std::int32_t>(runs[0][x][0]), static_cast<std::int32_t>(runs[1][y][0]),
+							static_cast<std::int32_t>(runs[2][z][0]) };
+						copy.imageExtent = { runs[0][x][1], runs[1][y][1], runs[2][z][1] };
+					}
+			vkCmdCopyBufferToImage(commands, m_Zeros->Get(), image, VK_IMAGE_LAYOUT_GENERAL, copyCount, copies.data());
+		};
+		clear(level.Albedo.Handle, 1);
+		clear(level.Emission.Handle, 1);
+		clear(level.Blocks.Handle, RAVEN_VOXEL_BLOCK);
 		// The voxelize program's atomics read and write.
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
