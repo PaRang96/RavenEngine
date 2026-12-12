@@ -399,6 +399,9 @@ def parse_arguments():
                        help="The engine's --quality tier (docs/VisualQualityDesign.md, T15)")
     scale.add_argument("--sharpening", default="0.5",
                        help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
+    scale.add_argument("--gi", choices=("on", "off"),
+                       help="The engine's --gi switch: off measures the same build without GI (docs/GlobalIlluminationDesign.md, G7); "
+                       "passed only when given, so builds from before GI still run")
     scale.add_argument("--lights", type=int, default=0,
                        help="Stress scenes: point lights over the near part of the grid (docs/VisualQualityDesign.md, V6)")
     scale.add_argument("--shadowed", type=int, default=0,
@@ -421,6 +424,9 @@ def parse_arguments():
                           help="Measure in the editor's edit mode (docs/EditorDesign.md, measurement 2)")
     showcase.add_argument("--sharpening", default="0.5",
                           help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
+    showcase.add_argument("--gi", choices=("on", "off"),
+                          help="The engine's --gi switch: off measures the same build without GI (docs/GlobalIlluminationDesign.md, G7); "
+                          "passed only when given, so builds from before GI still run")
     sprites = modes.add_parser("sprites", help="The 10k-sprite budget scene against its control (M6B B1)")
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
@@ -468,7 +474,8 @@ def run_showcase(args, report):
             for case, options, place in cases(display, ["auto-fifo"], trial):
                 row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
-                                                  "--sharpening", args.sharpening, *(["--edit"] if args.edit else [])])
+                                                  "--sharpening", args.sharpening, *(["--gi", args.gi] if args.gi else []),
+                                                  *(["--edit"] if args.edit else [])])
                 log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
                 check("Swapchain created: {} x {},".format(*display.pixels) in log,
                       "The renderer did not use the selected display resolution")
@@ -497,7 +504,8 @@ def run_scale(args, report):
         for name, options, place in cases(display, selected, trial):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
-            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening]
+            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening,
+                        *(["--gi", args.gi] if args.gi else [])]
             row = profile(host.executable(runtime(source), "RavenEngine"), report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")
