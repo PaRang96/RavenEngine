@@ -377,6 +377,16 @@ Overlook's cost is its reflections: with reflections off, G5b runs it at 52.6 FP
 
 What G5b leaves for later: probes near a change are not updated first (T3, with G6's reloads); the far field's darkening under dense small objects (thin geometry against coarse voxels, section 10); a moving camera seen as a video rather than as still frames; the Windows build and its timings.
 
+**On Windows (2026-12-12, 6e4ff45, against PR 9's tip).** Both builds with warnings as errors, CPU tests 13/13 in both, and `Test-Live3D.py x64-debug` with all twelve views and both validated runs clean.
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1–G5b | Voxels / Probes / Probe light / Reflections, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 165, 3.67–3.89 / 4.04–4.54 | 131–139, 5.41–5.58 / 6.07–6.49 | 0.00 / 0.49 / 0.12 / 0.58 |
+| Hall | 153–165, 4.30–4.64 / 4.76–5.31 | 125–127, 5.79–6.06 / 6.78–7.05 | 0.00 / 0.45 / 0.12 / 0.73 |
+| 50k field, every object animated | 96–98, 9.69–10.41 / 10.43–11.18 | 81–83, 11.48–11.80 / 12.40–12.57 | 0.37 / 0.72 / 0.12 / 0.51 |
+
+GI and reflections together add 1.5–1.9 ms to Overlook's typical GPU frame, 1.2–1.8 ms to Hall's and 1.1–2.1 ms to the field's, against high's 3.0 ms. With moving objects kept in the copy, the field's voxel pass now works every frame (0.37 ms typical, against 0.01 ms with G1's one level a frame) and its probes update more (0.72 against 0.52 ms). The field's Lights pass stays 0.3 ms above G4's, as at G5.
+
 ### G6 — Tiers, edits and the remaining views (2026-12-11, built on macOS)
 
 - **Medium's reflections at a quarter (GI-F).** The reflections now have their own size: ambient occlusion's divided by the tier's `ReflectionScale`, 2 at medium, so medium traces them at a quarter of the output's size and high at half as before. The scene pass weighs their texels by ambient occlusion's depths at the texels they stand for (`RavenUpsampleReduced`'s scale), so they need no depth of their own.
