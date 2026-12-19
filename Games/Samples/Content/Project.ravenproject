@@ -12,6 +12,7 @@ scene 72c6c544-fcf5-44fd-8e87-09e507df67d8  # Levels/Collection.ravenscene
 scene e28e2f44-752b-4474-9ce4-0677d5177af2  # Levels/Physics.ravenscene
 scene 4a40e415-d516-4327-b91a-e9929d85f293  # Levels/Overlook.ravenscene
 scene 3c98e81c-66cb-472d-96a2-cf97d1bf1e36  # Levels/Hall.ravenscene
+scene e86cdb2f-93c2-45f0-ad91-dc280b57c9d4  # Levels/TestRoom.ravenscene
 scene 0f9134f7-ed21-4273-9366-bf969afe65ab  # Levels/Materials.ravenscene (needs scripts/FetchTestModels.py)
 scene 4c850e8c-2913-4bf5-a585-787b5aa8858f  # Levels/Sponza.ravenscene (needs scripts/FetchTestModels.py)
 scene 5f708ee7-8927-4b46-9434-20a5392eb2c4  # Levels/Benchmark-100.ravenscene

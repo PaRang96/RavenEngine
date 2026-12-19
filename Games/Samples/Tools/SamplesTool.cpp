@@ -70,6 +70,7 @@ namespace
 	const AssetId RugMaterial = AssetId::Parse("e1bb2756-9029-471b-8ffc-577ecb2e1dae");
 	const AssetId RoofMaterial = AssetId::Parse("73676185-3fd3-451a-97d5-537c43de2cc2");
 	const AssetId CourtyardMaterial = AssetId::Parse("e47fce16-2c02-4ce3-b7a6-8c2eea266101");
+	const AssetId GlowMaterial = AssetId::Parse("cc4fddb6-0c74-44ee-92e1-5b43c3b07d4e");
 	const AssetId RoadLongMaterial = AssetId::Parse("08f46502-494d-4857-9605-572637c70e5e");
 	const AssetId RoadCrossMaterial = AssetId::Parse("e811e9cf-7e62-465c-97a4-a571659645aa");
 	const AssetId BuildingBrickMaterial = AssetId::Parse("48b698a7-5d1f-43c2-a59d-196f44de0f53");
@@ -876,6 +877,48 @@ namespace
 		return sun;
 	}
 
+	// The GI test room (docs/GlobalIlluminationDesign.md, G8, exit checklist item 3): two closed rooms in the midday sun
+	// sharing a 0.25 m wall, with every wall and the roof 0.25 m thick. The west room's only light is a deep orange lamp
+	// half a metre from the shared wall. The east room, where the camera stands, is lit only by a glowing green panel
+	// (Materials/Glow.ravenmaterial). With the panel's emissive-luminance set to 0, the east room must look black in
+	// the indirect light view: any light left there came through a wall or the roof.
+	SceneFile CreateTestRoom()
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		const auto paint = Material(true);
+		constexpr Vec4 white{ .8f, .8f, .8f, 1 };
+		constexpr float thick = .25f, height = 3.0f;
+		// Each room is 5 m by 6 m inside and 3 m high; the shared wall stands at x = 0, where a probe plane lies.
+		constexpr float inner = 5.0f + thick / 2, outer = inner + thick / 2, side = 3.0f + thick / 2;
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -thick / 2 }, { 40, 40, thick }), white, paint);
+		scene.Mesh("wall-shared", Cube, Pose({ 0, 0, height / 2 }, { thick, 6, height }), white, paint);
+		scene.Mesh("wall-west", Cube, Pose({ -inner - thick / 2, 0, height / 2 }, { thick, 2 * side + thick, height }), white, paint);
+		scene.Mesh("wall-east", Cube, Pose({ inner + thick / 2, 0, height / 2 }, { thick, 2 * side + thick, height }), white, paint);
+		scene.Mesh("wall-south", Cube, Pose({ 0, -side, height / 2 }, { 2 * outer, thick, height }), white, paint);
+		scene.Mesh("wall-north", Cube, Pose({ 0, side, height / 2 }, { 2 * outer, thick, height }), white, paint);
+		scene.Mesh("roof", Cube, Pose({ 0, 0, height + thick / 2 }, { 2 * outer, 2 * side + thick, thick }), white, paint);
+		ECS::LocalLightComponent lamp;
+		lamp.Shape = ECS::LocalLightShape::Sphere;
+		lamp.Radius = .1f;
+		lamp.Lumens = 1500.0f;
+		lamp.Temperature = 1000.0f;
+		lamp.Range = 8.0f;
+		lamp.CastShadows = true;
+		scene.Light("west-lamp", Pose({ -thick / 2 - .5f, 0, 1.5f }), lamp);
+		scene.Mesh("east-panel", Cube, Pose({ 2.6f, 3.0f - .01f, 1.5f }, { 1.2f, .02f, 1.2f }), { 1, 1, 1, 1 },
+			FileMaterial(GlowMaterial), ECS::MeshShadows::Off);
+		ECS::CameraComponent lens;
+		lens.FarPlane = 60.0f;
+		lens.ExposureEv100 = 3.5f;
+		// From the east room's south-east corner toward the shared wall and the panel.
+		scene.Camera("main", Pose({ 4.6f, -2.5f, 1.6f }, { 1, 1, 1 }, { -.10f, 0, .80f }), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
 	// Materials: three glTF test models on a stone floor in daylight, the reference for physically based
 	// materials (metals and dielectrics over the whole roughness range, leather, glass, fabric).
 	SceneFile CreateMaterialsScene(const std::filesystem::path& contentRoot)
@@ -966,6 +1009,7 @@ namespace
 		{ "create-physics", "e28e2f44-752b-4474-9ce4-0677d5177af2", CreatePhysics },
 		{ "create-overlook", "4a40e415-d516-4327-b91a-e9929d85f293", [](const std::filesystem::path&) { return CreateOverlook(); } },
 		{ "create-hall", "3c98e81c-66cb-472d-96a2-cf97d1bf1e36", [](const std::filesystem::path&) { return CreateHall(); } },
+		{ "create-test-room", "e86cdb2f-93c2-45f0-ad91-dc280b57c9d4", [](const std::filesystem::path&) { return CreateTestRoom(); } },
 		{ "create-materials", "0f9134f7-ed21-4273-9366-bf969afe65ab", CreateMaterialsScene, "   (needs scripts/FetchTestModels.py)" },
 		{ "create-sponza", "4c850e8c-2913-4bf5-a585-787b5aa8858f", CreateSponza, "   (needs scripts/FetchTestModels.py)" },
 	};

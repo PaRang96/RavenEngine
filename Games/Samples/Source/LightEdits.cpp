@@ -1,11 +1,13 @@
-// Light edits for checking that global illumination follows them (docs/GlobalIlluminationDesign.md, G6): in free
-// flight, L switches every local light off and on, and K turns the sun 30 degrees about the vertical. Each stands for
-// a designer's edit made while the game runs, and scripts/Benchmark3D.py's gi-edits profile times the light's response.
+// Light edits for checking that global illumination follows them (docs/GlobalIlluminationDesign.md, G6 and G8): in
+// free flight, L switches every local light off and on, J moves every local light 1 m along +Y (Shift+J moves them
+// back), and K turns the sun 30 degrees about the vertical. Each stands for a designer's edit made while the game runs,
+// and scripts/Benchmark3D.py's gi-edits mode times the light's response.
 
 #include "SampleSystems.hpp"
 
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
+#include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
 
 #include <cmath>
@@ -29,6 +31,16 @@ namespace Samples
 				on = on || light.Lumens > 0.0f;
 			});
 			Log(LogLevel::Info, on ? "Local lights on" : "Local lights off");
+		}
+		if (input.WasKeyPressed(Key::J))
+		{
+			const bool back = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
+			scene.View<const ECS::LocalLightComponent, ECS::TransformComponent>().Each(
+				[&](ECS::Entity, const ECS::LocalLightComponent&, ECS::TransformComponent& transform)
+			{
+				transform.Position.Y += back ? -1.0f : 1.0f;
+			});
+			Log(LogLevel::Info, back ? "Local lights moved back 1 m" : "Local lights moved 1 m");
 		}
 		if (input.WasKeyPressed(Key::K))
 			if (auto* lighting = scene.Single<ECS::LightingComponent>())
