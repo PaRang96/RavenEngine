@@ -436,7 +436,7 @@ What G6 leaves for later: T3's time budget for the updates, which needs per-pass
   The showcase scenes keep medium's 1.5 ms (GI-D 1.0 and GI-F 0.5 ms). The field, where all 50,000 objects move, goes over it. Its voxel pass reads 0.28–0.66 ms by run, the same at both tiers, depending on which levels a run refills.
 - **For G7: the probe update does not scale with its count.** Medium updates 256 probes over two cascades and high 512 over three, yet medium's update costs 0.41–0.46 ms in the showcase scenes against high's 0.46–0.48 ms, and 0.67–0.78 against 0.72–0.73 ms in the field. Whatever dominates is not the number of probes. T3's time budget, and medium's place inside its 1.0 ms, start from finding what it is.
 
-### G7 — Measurements on Windows (2026-12-12, in progress)
+### G7 — Measurements on Windows (2026-12-12 to 2026-12-19)
 
 Release on the test laptop at 2560 × 1440 with TAA, `Benchmark3D.py` with each pass's GPU time, three runs a case. "Slow frames" are the 95th percentile of the passes' sum per frame, from `frames.csv`, as GI-D reads it. The laptop ran warmer through the day than in the morning's G1–G6 records, so each comparison below is between runs of the same batch.
 
@@ -447,7 +447,7 @@ Release on the test laptop at 2560 × 1440 with TAA, `Benchmark3D.py` with each 
 - **Fills bounded per frame (`VoxelFillParts`).** With every object moving, each frame refilled a whole voxel level, from 0.45 ms (the finest) to 1.08 ms (the coarsest, which covers most objects). At medium a change reaching more than a quarter of a level is now filled a slab a frame across its box, along the ground first; later changes wait for the next sweep. In the moving field medium's voxel pass is 0.34 / 0.45 ms (typical / slow) against 0.62 / 1.08. Moving objects reach the copy over 16 frames instead of 4, about 0.2 s there. High keeps whole fills.
 - **Empty blocks skipped.** Each level keeps one word per 4 × 4 × 4 voxels, marked atomically by the surface that first covers a voxel and cleared with the fill's box, which now covers whole blocks (the levels' 8-voxel steps keep blocks on the world grid). The walk crosses an empty block in one step. At medium the probe update falls from 0.46 to 0.24–0.27 ms in Overlook and from 0.68–0.80 to 0.59–0.60 ms in the field; Hall's walls fill most blocks (0.42 → 0.39). Checked by capturing Hall's reflection and indirect light views with skipping, with the plain walk (the shader edited live), and again with each: skipping differs from the plain walk no more than two captures of the same walk differ (0.50–0.53 mean difference in 255 for indirect light, 1.43–1.60 for reflections). Both builds, CPU tests, the live check with all fifteen views and its validated runs pass.
 
-**Against GI-D and GI-F** (ms, slow frames, typical in brackets):
+**First reading against GI-D and GI-F** (ms, slow frames, typical in brackets; other programs open on the desktop, which section "Other programs on the GPU" below shows matters):
 
 | Budget | Overlook | Hall | 50k field, every object moving |
 | --- | --- | --- | --- |
@@ -467,3 +467,37 @@ Every typical frame is inside its budget. Four slow-frame readings are not: the 
 - **Every third frame is slower in Hall, before GI too.** Before GI, Hall's Scene pass averages 3.29 ms on one frame in three against 2.67–3.05 on the others; with GI the reflections average 1.16 against 0.86–0.89 on the same phase, and Probes and Scene with them. Three frames at about 124 FPS span four refreshes of the 165 Hz display, which points at work outside the engine landing on the GPU at a fixed time; small passes show it too (Probe light, 0.08–0.13 ms of work, reads 0.36–0.49 ms on slow frames). It explains part of the reflections' slow frames, not all: their fast phases alone still reach 1.30–1.36 ms in Hall at high.
 
 **Tried and dropped:** holding the probe update's closing barrier until the first pass that reads the maps, so the depth pass could run during the trace. The update and the frame's total did not change in timed runs.
+
+**Owner decision (2026-12-12):** fix medium's diffuse GI in the moving field; accept the reflections' slow frames as measured (GI-F: a smaller cost is welcome, but no extra work goes into shrinking it).
+
+**Medium in the moving field: what else was tried.** Each was timed against the unchanged code in the same batch, three runs a case, and dropped:
+
+- **Smaller fill shares** (an eighth and a sixteenth of a level a frame instead of a quarter): the slow frames did not move. The voxel pass is not what makes them.
+- **Probes taken a column at a time** instead of a row of a height layer at a time, so every frame's updates hold every height: the update's typical frame rose from 0.60 to 0.75 ms. Probes updated together in a row walk the same voxels and share the GPU's caches; a column spreads them apart.
+- **Shorter rays (32 m), cone rays, no sun walk at a hit:** none reliably below the unchanged code's slow frames; the cone saved about 0.1 ms, a softer look.
+- **The same ray rotation every frame, and a cap on each ray's fine steps** (further walks continue in the next coarser level): the slow frames stayed. They do not come from the rays' directions or lengths.
+
+The unchanged code's slow frames themselves ranged from 1.28 to 1.71 ms between batches, more than any variant saved. On the slow frames only the probe update is slower; every other pass runs at its usual speed.
+
+**Other programs on the GPU (Nsight Systems).** Windows' own GPU trace cannot answer this: with hardware-accelerated GPU scheduling (on, as is Windows' default here) it logs when the engine's work is queued and finished, not when it starts. NVIDIA Nsight Systems 2026.6.1 (installed 2026-12-19 with the owner's yes) reads the GPU's own context switches. One medium-field run with Chrome, Discord and the desktop compositor (dwm) open, 490 frames, lined up with the benchmark's per-pass times exactly (correlation 1.000):
+
+| Frames | Another program on the GPU during the probe update |
+| --- | --- |
+| The 26 slowest (95th percentile) | 20 |
+| The other 464 | 4 |
+
+Chrome's GPU process held the GPU for 52 ms of the 12-second run, dwm 46 ms, Discord 7 ms. Each visit takes 0.1–0.2 ms, yet the update comes out 0.4–0.7 ms slower: switching out a compute pass with about 16,000 threads in flight saves and restores them, and the caches are cold afterwards (inferred from the timings; the trace shows the switches, not the save and restore). This is also the work landing on the GPU at a fixed time behind Hall's every-third-frame phase above. Measurements of GI's budgets are taken with other GPU-using programs closed from here on; dwm stays, as it does for players.
+
+**On a quiet desktop (2026-12-19), the G7 result** (Chrome, Discord and Steam closed; ms, slow frames, typical in brackets):
+
+| Budget | Overlook | Hall | 50k field, every object moving |
+| --- | --- | --- | --- |
+| High, diffuse ≤ 2.0 | 0.76–0.78 (0.41–0.43) | 0.90–1.01 (0.55–0.61) | 1.50–1.51 (1.10–1.13) |
+| High, reflections ≤ 1.0 | 0.99 (0.58–0.60) | **1.16–1.21** (0.80–0.83) | 0.61–0.68 (0.54–0.56) |
+| Medium, diffuse ≤ 1.0 | 0.60 (0.33–0.57) | 0.82 (0.49–0.52) | **1.17–1.19** (0.96–0.98) |
+| Medium, reflections ≤ 0.5 | 0.19–0.43 (0.17) | **0.61–0.62** (0.25–0.26) | 0.21–0.22 (0.19) |
+| High, whole frame ≤ 16.6 | 5.67–6.07 | 6.69–6.85 | 11.93–12.18 |
+
+The field runs at 82–85 FPS at high and 94–96 FPS at medium. Every typical frame is inside its budget. Of the slow frames, Hall's reflections at both tiers stay over (accepted above), and so does medium's diffuse GI in the moving field, by 0.17–0.19 ms. That remainder is GI's own: the probe update runs a 16-frame cycle (its share of the finest grid; 4 frames cost 0.36–0.43 ms, 12 cost about 0.6) and the voxel sweep another (four levels' slabs, 0.25–0.42 ms), and on the 4 frames where both are at their costly point the passes sum to 1.08–1.11 ms. Keeping the two apart would depend on which probes are near the ground, which moves with the camera, so it was not built.
+
+**Owner decision (2026-12-19):** accept medium's slow frames in the moving 50k field as measured: typical frames inside 1.0 ms, slow frames 0.17–0.19 ms over, in the worst case of every object moving every frame. G7 is complete; G8 follows.
