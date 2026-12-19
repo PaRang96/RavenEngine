@@ -102,8 +102,8 @@ if SYSTEM == "windows":
 
     # Virtual key and scan code of each key the scripts press.
     KEYS = {"F4": (0x73, 0x3E), "F7": (0x76, 0x41), "F8": (0x77, 0x42), "Space": (0x20, 0x39), "Escape": (0x1B, 0x01),
-            **{letter: (ord(letter), scan) for letter, scan in (("D", 0x20), ("F", 0x21), ("H", 0x23), ("K", 0x25), ("L", 0x26),
-                                                               ("R", 0x13), ("S", 0x1F), ("W", 0x11), ("Z", 0x2C))}}
+            **{letter: (ord(letter), scan) for letter, scan in (("D", 0x20), ("F", 0x21), ("H", 0x23), ("J", 0x24), ("K", 0x25),
+                                                               ("L", 0x26), ("R", 0x13), ("S", 0x1F), ("W", 0x11), ("Z", 0x2C))}}
     # The modifiers mods() holds: t Control, s Shift, a Alt (Command has no Windows key), with their key and
     # their bit in a mouse message's wParam.
     MODIFIERS = {"t": ((0x11, 0x1D), 0x08), "s": ((0x10, 0x2A), 0x04), "a": ((0x12, 0x38), 0)}
@@ -255,7 +255,7 @@ if SYSTEM == "windows":
 
 elif SYSTEM == "macos":
     # Virtual key codes from Carbon's Events.h.
-    KEYS = {"F4": 0x76, "F7": 0x62, "F8": 0x64, "Space": 0x31, "Escape": 0x35, "D": 0x02, "F": 0x03, "H": 0x04, "K": 0x28,
+    KEYS = {"F4": 0x76, "F7": 0x62, "F8": 0x64, "Space": 0x31, "Escape": 0x35, "D": 0x02, "F": 0x03, "H": 0x04, "J": 0x26, "K": 0x28,
             "L": 0x25, "R": 0x0F, "S": 0x01, "W": 0x0D, "Z": 0x06}
     DRIVER_SOURCE = ROOT / "scripts/MacTestDriver.m"
 

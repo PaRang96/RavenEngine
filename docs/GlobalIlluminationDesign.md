@@ -196,7 +196,7 @@ What this shows:
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | Light through thin walls | Bright seams indoors | The probes' distance maps (T2), probes moved out of walls, and a test room with 0.25 m walls in the exit check |
-| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does |
+| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does (switching off built in G8: a probe whose own voxel is covered) |
 | Slow settling | Light lags a fast change by a few frames | Changed areas first (T3); the debug view shows probe age |
 | The M1's compute throughput | The Mac's guard missed | Medium's settings on the Mac, decided by measurement at G2, recorded, and never applied on Windows |
 | Voxelizing without geometry shaders | Slow or holey voxel copies | Each triangle rasterized along all three axes (T4); measured at G1 before probes are built on it |
@@ -501,3 +501,17 @@ Chrome's GPU process held the GPU for 52 ms of the 12-second run, dwm 46 ms, Dis
 The field runs at 82–85 FPS at high and 94–96 FPS at medium. Every typical frame is inside its budget. Of the slow frames, Hall's reflections at both tiers stay over (accepted above), and so does medium's diffuse GI in the moving field, by 0.17–0.19 ms. That remainder is GI's own: the probe update runs a 16-frame cycle (its share of the finest grid; 4 frames cost 0.36–0.43 ms, 12 cost about 0.6) and the voxel sweep another (four levels' slabs, 0.25–0.42 ms), and on the 4 frames where both are at their costly point the passes sum to 1.08–1.11 ms. Keeping the two apart would depend on which probes are near the ground, which moves with the camera, so it was not built.
 
 **Owner decision (2026-12-19):** accept medium's slow frames in the moving 50k field as measured: typical frames inside 1.0 ms, slow frames 0.17–0.19 ms over, in the worst case of every object moving every frame. G7 is complete; G8 follows.
+
+### G8 — The exit check (from 2026-12-19, Windows)
+
+**The test room.** `SamplesTool create-test-room` writes `Levels/TestRoom.ravenscene`: two closed 5 m rooms with 0.25 m walls, floor and roof under a midday sun. The west room has a 1500 lm lamp; the east room, where the camera stands, has only a glowing green panel (`Materials/Glow.ravenmaterial`, 150 cd/m²). The camera's exposure is EV 7, a brightly lit interior (`docs/LightingGuide.md`). With the lamp off (L) and the panel's `emissive-luminance` set to 0, the east room must be black: any light there came through a wall. J moves the local lights 1 m (Shift+J back), and `scripts/Benchmark3D.py gi-edits` times how fast GI follows each kind of edit.
+
+**The leak, and its fix (2026-12-20).** As built through G7, the closed room was lit by the daylight outside: its indirect light averaged 201 of 255 with every light inside off, with bright spots on a 1 m grid on the floor and ceiling. Two causes, both promised in section 10 and never built:
+- *Probes inside geometry.* Probes sit at whole metres, and a surface on a whole metre (the floor's top at 0 m, the roof's underside at 3 m) puts the probe inside a covered voxel. Every ray then starts inside the wall and comes back with meaningless light. Now the probe trace marks such a probe (its own voxel, in the finest level holding it, is covered), skips its rays' lighting, and the blend writes it switched off at once: a mean square distance below zero (`RavenProbeOffMoments`), which no traced distances give; one that comes back on starts its maps afresh. Readers leave a switched-off probe out and share its part among the cascade's other probes; only where all eight are off does the coarser cascade take over.
+- *Hidden probes still counted.* A probe whose distance map says the point is hidden kept at least 5% of its weight, which a thin wall's many hidden probes add up past. Now the weight has no floor, and below 0.2 it falls off with its cube, as DDGI's does.
+
+The empty-block skip (G7) was suspected too, from live shader edits whose readings came before the probes settled: a shader reload keeps the probes' history. A CPU copy of the walk gave the same hits with and without the skip on 200,000 rays, including probes on voxel faces, so it was left unchanged.
+
+One run checked the fix, each reading taken once two captures 3 s apart agreed: the test room with its lights off averages 0.0 (from 201.5); moved 0.5 m on every axis, so no surface lies on a probe plane, 2.5 (from 152.9), all of it a thin bright line along the wall bases; with the panel on, its green bounce lights the walls and floor. Hall and Overlook look the same (3.3% and 1.5% of pixels change by more than 2 of 255). The change adds no GPU work (a probe inside geometry now skips its rays' lighting), so its cost was not measured.
+
+What remains: the seam along the wall bases of the moved room. Its light comes from probes under the 0.25 m ground slab, which has open sky beneath it: their distance maps mix the slab's underside with rays that leave under it, and Chebyshev's bound lets the point through. Moving probes out of walls and away from surfaces (section 10) is the answer for it.

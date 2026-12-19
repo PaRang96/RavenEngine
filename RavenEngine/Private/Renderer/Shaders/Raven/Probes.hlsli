@@ -90,6 +90,34 @@ float RavenProbeKeep(RavenProbeState state)
 	return min(RAVEN_PROBE_HYSTERESIS, float(state.History) / float(state.History + 1u));
 }
 
+// The distance moments of a probe switched off because it lies inside geometry (G8): a mean square below zero, which no
+// traced distances give. Every texel of its map holds them, so a filtered read returns them unchanged.
+static const float2 RavenProbeOffMoments = float2(0.0, -1.0);
+
+bool RavenProbeOff(float2 moments)
+{
+	return moments.y < 0.0;
+}
+
+// Whether a point lies inside a covered voxel of the finest level holding it: a probe there sees only that voxel.
+// Include after Raven/Voxels.hlsli.
+#ifdef RAVEN_VOXELS_HLSLI
+bool RavenProbeInside(float3 position)
+{
+	for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
+	{
+		const float4 placement = RavenFrameData.VoxelLevels[level];
+		if (placement.w <= 0.0)
+			continue;
+		const float3 local = (position - placement.xyz) / placement.w;
+		if (any(local < 0.0) || any(local >= float(RAVEN_VOXEL_RESOLUTION)))
+			continue;
+		return RavenLoadVoxelWord(level, RavenVoxelBase(placement) + int3(floor(local))) != 0u;
+	}
+	return false;
+}
+#endif
+
 // The cell a slot holds this frame.
 int3 RavenProbeCell(uint cascade, int3 slot)
 {
@@ -172,7 +200,8 @@ struct RavenProbeLight
 
 // One cascade's light at a point already moved off its surface (RavenProbeIrradiance): its eight probes around the
 // point, each weighted by where the point lies between them, by whether the surface faces it, and by whether it can
-// see the point (its distances, Chebyshev's bound as in DDGI). The point must lie inside the cascade's grid.
+// see the point (its distances, Chebyshev's bound as in DDGI). Probes inside geometry are left out (G8). The point must
+// lie inside the cascade's grid.
 RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 normal)
 {
 	const float spacing = RavenFrameData.ProbeCascades[cascade].w;
@@ -200,24 +229,35 @@ RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 norma
 		const float3 toProbe = float3(cell) * spacing - biased;
 		const float distance = length(toProbe);
 		const float3 direction = toProbe / max(distance, 1.0e-4);
-		// Probes behind the surface count little; a wrapped cosine keeps some light at grazing angles.
-		const float facing = (dot(direction, normal) + 1.0) * 0.5;
-		float weight = facing * facing + 0.2;
 		// The probe's mean distance and its square toward the point: past them, the point is likely hidden.
 		const float2 moments = RavenSampleProbeTile(distances, tile, RavenDistanceTile, RAVEN_PROBE_DISTANCE,
 			-direction).xy;
+		result.Covered += share;
+		// A probe inside geometry gives nothing (G8); the cascade's other probes share its part.
+		if (RavenProbeOff(moments))
+			continue;
+		// Probes behind the surface count little; a wrapped cosine keeps some light at grazing angles.
+		const float facing = (dot(direction, normal) + 1.0) * 0.5;
+		float weight = facing * facing + 0.2;
 		if (distance > moments.x)
 		{
 			const float variance = abs(moments.y - moments.x * moments.x);
 			const float gap = distance - moments.x;
 			const float visible = variance / (variance + gap * gap);
-			weight *= max(visible * visible * visible, 0.05);
+			weight *= visible * visible * visible;
 		}
-		weight = max(weight, 1.0e-6) * share;
+		// Below 0.2 a weight falls steeply, as DDGI's do (G8): a probe the point is hidden from counts for almost nothing
+		// beside one that sees it, where a floor would let light through a thin wall.
+		weight = max(weight, 1.0e-6);
+		if (weight < 0.2)
+			weight *= weight * weight / 0.04;
+		weight *= share;
 		sum += float4(light.rgb, RavenProbeSky(light.a, cell)) * weight;
 		weights += weight;
-		result.Covered += share;
 	}
+	// Where every probe around the point is switched off, the coarser cascades give the light instead.
+	if (weights <= 0.0)
+		result.Covered = 0.0;
 	const float4 mean = weights > 0.0 ? sum / weights : float4(0.0, 0.0, 0.0, 0.0);
 	result.Irradiance = mean.rgb;
 	result.Sky = mean.a;

@@ -3,7 +3,9 @@
 // averages the rays' distances, and their squares, by a sharper lobe. Both blend into what the probe held: the mean of
 // its updates since a change reset it, then RAVEN_PROBE_HYSTERESIS (RavenProbeKeep, G6); or replace it where the slot
 // held another cell's probe or none. Then each map is written
-// with its border, the octahedral map's neighbours across its edges, so filtered reads stay inside the tile.
+// with its border, the octahedral map's neighbours across its edges, so filtered reads stay inside the tile. A probe
+// inside geometry (G8) is written switched off instead, at once: being inside is a fact about the voxel copy, not a
+// noisy estimate to average.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Frame.hlsli"
 
@@ -58,8 +60,11 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 	const uint2 distanceCorner = tile * RavenDistanceTile;
 	// Distances past two spacings count as two: the visibility test only needs to reach the neighbouring probes.
 	const float limit = 2.0 * RavenFrameData.ProbeCascades[cascade].w;
-	// The slot keeps its light only where it held this cell's probe, and keeps less of it after a reset.
-	const bool held = RavenProbeHolds(IrradianceAtlas[irradianceCorner + 1].a, cell);
+	// The slot keeps its light only where it held this cell's probe, switched on, and keeps less of it after a reset. A
+	// probe switched off until now starts again (G8).
+	const uint firstDistance = DistanceAtlas[distanceCorner + 1];
+	const bool wasOff = RavenProbeOff(float2(f16tof32(firstDistance), f16tof32(firstDistance >> 16)));
+	const bool held = RavenProbeHolds(IrradianceAtlas[irradianceCorner + 1].a, cell) && !wasOff;
 	const float keep = held ? RavenProbeKeep(RavenDecodeProbeState(RavenProbeStates[RavenProbeIndex(cascade, slot)])) : 0.0;
 
 	if (thread < RAVEN_PROBE_RAYS)
@@ -68,7 +73,16 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 		RayDirection[thread] = RavenProbeRayDirection(thread, RavenProbeUpdate.Rotation);
 	}
 	GroupMemoryBarrierWithGroupSync();
+	// Every ray of a probe starts at the probe, so the first ray's mark stands for all of them (ProbeTrace.comp.hlsl).
+	const bool inside = RayLight[0].w < 0.0;
 
+	if (inside)
+	{
+		Distance[thread] = RavenProbeOffMoments;
+		if (thread < RAVEN_PROBE_IRRADIANCE * RAVEN_PROBE_IRRADIANCE)
+			Irradiance[thread] = float4(0.0, 0.0, 0.0, tag);
+	}
+	else
 	{
 		const float3 direction = TexelDirection(thread, RAVEN_PROBE_DISTANCE);
 		float2 sum = 0.0;
@@ -86,7 +100,7 @@ void CSMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 		const float2 traced = weights > 1.0e-4 ? sum / weights : before;
 		Distance[thread] = held ? lerp(traced, before, keep) : (weights > 1.0e-4 ? traced : float2(limit, limit * limit));
 	}
-	if (thread < RAVEN_PROBE_IRRADIANCE * RAVEN_PROBE_IRRADIANCE)
+	if (!inside && thread < RAVEN_PROBE_IRRADIANCE * RAVEN_PROBE_IRRADIANCE)
 	{
 		const float3 direction = TexelDirection(thread, RAVEN_PROBE_IRRADIANCE);
 		// The light, and the share of rays that left the copy and saw the sky (G3).

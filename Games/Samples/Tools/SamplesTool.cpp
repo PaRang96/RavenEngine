@@ -910,7 +910,9 @@ namespace
 			FileMaterial(GlowMaterial), ECS::MeshShadows::Off);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 60.0f;
-		lens.ExposureEv100 = 3.5f;
+		// A brightly lit interior (docs/LightingGuide.md): the panel's light, bounced between white walls, stays below white,
+		// and light from outside shows once it reaches about a thousandth of the sky's.
+		lens.ExposureEv100 = 7.0f;
 		// From the east room's south-east corner toward the shared wall and the panel.
 		scene.Camera("main", Pose({ 4.6f, -2.5f, 1.6f }, { 1, 1, 1 }, { -.10f, 0, .80f }), lens, {});
 		auto sun = Daylight({ .5f, .6f, -.62f });

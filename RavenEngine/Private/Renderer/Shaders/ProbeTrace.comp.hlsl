@@ -22,6 +22,13 @@ void CSMain(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
 	const float3 origin = float3(RavenProbeCell(cascade, slot)) * RavenFrameData.ProbeCascades[cascade].w;
 	const float3 direction = RavenProbeRayDirection(ray, RavenProbeUpdate.Rotation);
 	const RavenVoxelHit hit = RavenTraceVoxels(origin, direction, RAVEN_VOXEL_TRACE_LIMIT, RavenFrameData.VoxelLevels);
+	// A probe inside a covered voxel (G8) sees nothing but that voxel's inside: every ray stops where it starts. The blend
+	// switches it off (RavenProbeOff) from this mark instead of lighting it.
+	if (hit.Hit && hit.Distance <= 0.0 && RavenProbeInside(origin))
+	{
+		RavenProbeRays[group.x * RAVEN_PROBE_RAYS + ray] = float4(0.0, 0.0, 0.0, -1.0);
+		return;
+	}
 	// The sky blurred about as much as one ray of an update stands for.
 	const float3 radiance = hit.Hit ? RavenVoxelHitLight(origin, direction, hit) : RavenVoxelSky(direction, 0.6);
 	RavenProbeRays[group.x * RAVEN_PROBE_RAYS + ray] = float4(radiance, hit.Distance);
