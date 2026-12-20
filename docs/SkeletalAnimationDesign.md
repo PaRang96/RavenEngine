@@ -1,0 +1,181 @@
+# Skeletal animation: design note
+
+Status: **decided 2026-12-20** (owner: "Approve the recommendations"): AN-A (b), skinned characters with blending, root motion, events and attachments; AN-B (b), skinning once per frame in compute before culling; AN-C (b), ozz-animation as the runtime; AN-D (b), RPG and RTS scale with level of detail, with the proposed budgets to be confirmed by measurement; AN-E (b), a text animation-graph asset; AN-F (b), procedural test characters plus a few free (CC0) rigged characters; AN-G (a), built directly, Mac first, one joint review. Skeletal animation is in v1 from this decision (planning decision 10 amended). The downloads AN-C and AN-F need are still asked for one by one, with source and size, when their step comes. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, as for every milestone.
+
+Skeletal animation moves a mesh by a skeleton: each vertex follows a few joints (bones), each joint's movement comes from clips made in a modelling tool (walk, run, attack, idle), and clips blend into one another as a character changes what it does. Both target genres need it: an RTS's units march, fight and fall; an RPG's characters walk, talk and swing a sword ([VisualQualityDesign.md, section 2](VisualQualityDesign.md), "Characters"). Planning decision 10 put it after v1, keeping a designed route open ([ROADMAP, Not in v1](../ROADMAP.md#not-in-v1-2026-11-26)); its trigger, "a game needs animated characters", is what the target genres say, and the owner's order after M8 puts it after the editor and global illumination. **The owner's approval on 2026-12-20 moved skeletal animation into v1, amending decision 10.**
+
+## 1. What exists (checked 2026-12-20, `master` at `744ef55`)
+
+- **No animation code.** No joints, weights, skins, clips or poses anywhere in the engine, its shaders or its tools.
+- **Import.** FBX through ufbx 0.23.1 and glTF through cgltf 1.15, both unchanged in `ThirdParty`. The FBX importer turns animation off (`ignore_animation`) and rejects a mesh with a skin ("expected a static mesh", `Assets/FbxMesh.cpp`); the glTF importer reads no joints or weights. ufbx already reads what is needed: skin deformers with per-vertex weights and bind matrices, bind poses, animation stacks, and baking them to sampled keys (`ufbx_bake_anim`). There is no cooked mesh format: players decode FBX and glTF at load.
+- **Assets.** `Skeleton` and `Animation` are reserved asset kinds with no data, loader or file extension (`AssetKinds.hpp`). A model file's sidecar already lists sub-assets with their own IDs (its parts, M6B's B7), the pattern skeletons and clips can follow.
+- **Vertices and draws.** One vertex pool and one index pool (R6) hold every mesh; `ColorVertex` is 60 bytes (position, colour, normal, UV, tangent). The pools cannot be written by compute today (no storage-buffer use). The GPU scene keeps a 128-byte record per object with no spare bytes, and groups draws **by mesh**: every instance of a mesh shares its vertex range and one indirect command, culled on the GPU per view (camera, four sun cascades, shadowed local lights, outlines, voxel levels).
+- **Motion vectors** come from the object's previous transform applied to the same vertex (`Color.vert.hlsl`), so only rigid motion is tracked. The material vertex-offset hook (`RavenOffset`) moves vertices in the lit vertex program, with a bound added to culling.
+- **Passes that draw meshes:** the depth prepass, the scene, the sun's cascades and the local lights' shadows (their own vertex program, `Shadow.vert.hlsl`), outlines, and GI's voxel copy (`Voxelize.vert.hlsl`). Each transforms the pool's vertices by the object's record.
+- **Runtime.** Components are plain trivially copyable data owned by the host, so the game module reloads (no vectors in a component; a pose cannot live in one). Transforms have parents. Gameplay runs at a fixed 60 Hz tick and drawing interpolates between ticks (`TransformInterpolator`). The job system's `ParallelFor` serves engine work; game code runs on the frame thread only.
+- **Physics.** Jolt 5.7.0. Kinematic colliders may follow a parent; joints and constraints are not exposed, so there are no ragdolls. Jolt's own skeleton, skeletal animation and ragdoll sources are vendored but unused.
+- **Scale today.** The 50k field (50,000 meshes, 20% moving, 60 FPS) and Overlook's ten formations of 300 static units. No docs give a target for animated characters; the character mover was sized for "tens to a few hundred characters" (GameServicesDesign.md).
+
+## 2. What animation must do for the target genres
+
+| Need | RTS | RPG | So animation must |
+| --- | --- | --- | --- |
+| Count | Hundreds to thousands of units on screen | A few to tens of characters near the camera | Scale by level of detail: far units cheap, near characters full |
+| Detail | Small on screen, read by silhouette | Close camera: faces, hands, cloth folds | Carry 60 to 150 joints near the camera, 20 to 40 far away |
+| Blending | Walk, attack, die; formations in step | Locomotion that follows speed and direction, upper body doing something else | Crossfade, blend by parameters (speed, direction), layer with masks |
+| Gameplay | Attack hits on a frame, units turning in place | Root motion for steps and dodges, weapon hits, footsteps | Send events at marked times; move the character by its clip when asked; stay deterministic for replays and lockstep |
+| Attachments | Weapons, banners, riders | Weapons, shields, held items | Let an entity follow a joint, with its colliders |
+| Iteration | — | — | Reload a changed model, clip or animation setup while running, as everything else reloads |
+| Rendering | Shadows, GI, outlines on units | Shadows, GI, TAA without smearing | Draw a skinned character in every pass a static mesh is drawn in, with correct motion vectors |
+
+## 3. How other engines do it
+
+- **Unreal:** skeletal meshes, animation blueprints (state machines and blend graphs), montages, control rig and IK. Skinning in the vertex shader, or once per frame in compute (the GPU skin cache), whose output every pass then reads; the cache is what makes ray tracing and many passes affordable. Animation budget and update-rate optimisation reduce far characters' cost.
+- **Unity:** `SkinnedMeshRenderer` with GPU (compute) skinning, Mecanim state machines and blend trees, and the Playables graph underneath. Crowds commonly use baked vertex-animation textures instead of skeletons.
+- **Godot:** `Skeleton3D` with skinning in compute since Godot 4, `AnimationPlayer` for clips and `AnimationTree` for state machines and blend spaces, edited in the editor.
+- **ozz-animation** (MIT, used by several engines and tools): a runtime library only. Skeletons, compressed clips, sampling, blending with joint masks, local-to-model conversion and two-bone and aim IK, written as data-oriented jobs over structure-of-arrays SIMD data; rendering and asset formats are the engine's.
+- **RTS crowds:** far units share poses (a few phases per clip, skinned once, drawn as many instances), update less often, or switch to vertex-animation textures with no skeleton at all.
+
+What they share: compute skinning once per frame when many passes draw the character, state machines over blend spaces, an animation update spread over threads, and level of detail for crowds.
+
+## 4. Constraints
+
+- **60 FPS at high quality on the laptop at 2560 × 1440** (V-B), with GI on; animation adds to M8's and GI's frame, which leaves little room.
+- **Scale stays:** the 50k field and Overlook keep their budgets; animation's cost grows with the animated characters, never with the static meshes.
+- **The 128-byte object record does not grow, and the lit vertex interface stays** (B0 contract 3, FD-19): material shaders and their vertex programs keep working unchanged.
+- **Determinism:** gameplay is deterministic per tick (seeded random streams, per-tick input records), which keeps replays and lockstep open. Animation that changes gameplay (root motion, events, joint-attached colliders) must be too.
+- **Hot reload:** the game module reloads with its components; models, clips and the animation setup reload while running, keeping the last good version on error.
+- **The Mac stays efficient:** each step is measured there before and after (as GI's guard), and tiers are not lowered to fit it (owner, 2026-12-11).
+- **No throwaway, third-party code unchanged, threads studied per part,** as in every milestone. A new third-party library needs the owner's approval to download.
+
+## 5. Owner decisions
+
+These change what players and designers see, the frame budget, the milestone's size or its dependencies.
+
+### AN-A — What this milestone covers · *decided 2026-12-20: (b)*
+
+| Option | What it gives | Costs |
+| --- | --- | --- |
+| (a) Skinned meshes and clip playback | Characters play one clip at a time, crossfading when it changes | Locomotion pops between speeds; no upper-body actions while walking; game code does all the logic |
+| (b) **(a) plus blending, root motion, events and attachments, recommended** | Blend spaces by parameters (speed, direction), layers with joint masks (upper body), additive clips, state machines, root motion, events at marked times, entities following joints | The usual set for both genres; IK and ragdolls wait |
+| (c) (b) plus inverse kinematics and ragdolls | Feet on slopes, hands on objects, look-at; bodies falling physically | Adds Jolt's joints and constraints to Raven's physics, which today exposes none; a milestone's worth on its own |
+
+**Recommendation: (b).** It covers what both genres need on screen; IK and ragdolls build on it without rework (section 7's last row).
+
+### AN-B — Where skinning runs · *decided 2026-12-20: (b)*
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) In the vertex programs | No new pass or memory | Every pass skins again: depth, scene, four cascades, shadowed local lights, outlines and GI's voxel levels, up to about ten times a frame per character; joints and weights join the lit vertex interface, changing every material's vertex program and the shadow and voxel programs; motion vectors need last frame's pose in each |
+| (b) **Once per frame in compute, before culling, recommended** (the route recorded in B0 and AA2-RND-09) | Each character's skinned vertices go to its own range of the vertex pool, which every pass then draws as an ordinary mesh: shadows, GI, outlines and material shaders need no change; motion vectors read last frame's skinned positions; the record and the lit vertex interface stay | Memory per character: its vertices (60 bytes each) plus last frame's positions (12 bytes); the vertex pool gains compute writes; one indirect command per skinned range |
+
+**Recommendation: (b).** It is what the engine's contracts were kept for, and the many passes make it cheaper than (a) at any count.
+
+### AN-C — The animation runtime · *decided 2026-12-20: (b)*
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) Raven's own | No dependency; shaped to Raven's data | Sampling, compression, blending, masks and IK written and tuned from scratch: months, and the hardest part to make fast for thousands of units |
+| (b) **ozz-animation, recommended** | MIT; a runtime library only, data-oriented and SIMD, with compression, sampling, blending with masks, local-to-model and IK jobs; the engine keeps import (ufbx, cgltf), assets, threads and rendering | A new third-party library (download needs the owner's approval); its offline builder turns ufbx's and cgltf's data into its runtime format |
+| (c) Jolt's skeleton and animation (already vendored) | No new dependency; maps poses to ragdolls later | Built for ragdolls: plain keyframes, no compression, no blending graph or masks, not built for thousands of units |
+
+**Recommendation: (b).** It is the part where an established library saves the most, and it leaves everything Raven-specific in Raven.
+
+### AN-D — Scale and budget (laptop, 2560 × 1440, high, GI on) · *decided 2026-12-20: (b)*
+
+| Option | Targets |
+| --- | --- |
+| (a) RPG scale | 50 characters of up to 150 joints and 30k vertices, all at full rate |
+| (b) **RPG and RTS scale with level of detail, recommended** | (a), plus 2,000 RTS units of about 40 joints and 2k vertices: near units at full rate, far units at a lower rate and sharing poses (a few phases per clip, skinned once, drawn as many instances) |
+| (c) (b) plus crowds without skeletons | Over 10,000 units through vertex-animation textures; a later step on (b)'s data |
+
+Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for the 2,000-unit scene (spread over the job system's workers, measured as the frame thread's wait); skinning ≤ 0.5 ms of GPU time; skinned vertices ≤ 256 MB; the whole frame ≤ 16.6 ms in both scenes (V-B, unchanged). Measured at A6 and A7 (section 7) and confirmed there, as GI-D was.
+
+### AN-E — How designers set up animation · *decided 2026-12-20: (b)*
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) Game code only | Smallest: systems pick clips and weights | Every game rewrites state machines; designers need a programmer for each change |
+| (b) **A text animation-graph asset, recommended** | States, transitions, blend spaces, layers and parameters in a text file that reloads while running; game code sets parameters ("speed", "attacking"); diffs and merges like the other text assets | No graph editor until the editor's panels exist (M10) |
+| (c) (b) plus a graph editor panel now | Visual editing | Depends on M10's panels and look, which wait for the agency |
+
+### AN-F — Content for building and review · *decided 2026-12-20: (b)*
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) Procedural test characters only | Generated by `SamplesTool` like the test room, deterministic, no download | Blocky figures; nothing like real art for the look review |
+| (b) **(a) plus a few free (CC0) rigged characters with clips, recommended** | (a) for tests and captures; real rigs, weights and clips from common tools for the import checks and the owner's look review | A download (needs the owner's approval of the source) |
+| (c) Characters the owner supplies | The game's own art style | Waits for them |
+
+### AN-G — Build mode · *decided 2026-12-20: (a)*
+
+| Option | Strengths | Costs |
+| --- | --- | --- |
+| (a) **Built directly, Mac first, one joint review at the end, recommended** | As M9 and GI | The owner sees characters move only at the review, unless asked earlier |
+| (b) A review after characters first move on screen (A3) | The owner judges the look before blending and scale | One more stop |
+
+## 6. Delegated technical choices (recorded for confirmation)
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| T1 | Skeletons and clips are sub-assets of a model file, with IDs in its sidecar (`skeleton <id>`, `clip "<stack name>" <id>`), as parts are; `Skeleton` and `Animation` become scene-dependency kinds, staged for players with their model | One source file per character, as artists export it; the parts pattern already handles IDs, renames and staging |
+| T2 | Import: up to 4 weights per vertex (the largest kept, renormalized), up to 256 joints per skeleton; clips baked by ufbx (or read from glTF) at 30 Hz, then compressed by the runtime at load | The common limits of real-time engines; one sampling rate keeps the runtime simple, and compression keeps thousands of units in cache |
+| T3 | No cooked format yet: models, skeletons and clips decode at load, as meshes do; a cache is added only if load times say so | Matches today's pipeline; measured at A1 |
+| T4 | A skin stream beside the vertex pool: four joint indices and four weights per source vertex (8 bytes); `ColorVertex` unchanged | Only skinned meshes pay for it |
+| T5 | Each visible skinned character gets a range of the vertex pool for this frame's skinned vertices and a buffer of last frame's positions; it is a mesh of its own in the GPU scene's mesh table, so it has its own indirect command, sharing its source mesh's indices. Pose-sharing units share one range and draw as instances | The per-mesh grouping then serves skinned characters unchanged; the record does not grow (B0 contract 3) |
+| T6 | Motion vectors: a mesh-table entry may name last frame's positions; the lit vertex program reads them for such meshes instead of applying the previous transform | Correct TAA on moving limbs; the lit vertex interface (its inputs) is unchanged |
+| T7 | Bounds: each clip's bounds computed at import; a character's bounds are its playing clips' union, used by culling, shadows and GI's moved-object changes (G5b) | Conservative and cheap; no per-frame readback |
+| T8 | Linear blend skinning with joint matrices, normals and tangents by the same matrices; dual-quaternion skinning later if shoulders and wrists need it | The standard, cheapest form; content shows whether more is needed |
+| T9 | The animator's state (states, times, parameters) is a plain component, advanced on the fixed tick by an engine system, so root motion, events and joint-attached colliders are deterministic; poses are sampled each frame at the interpolated time into a host-side pose store, not a component | Gameplay stays deterministic and reloadable; drawing stays smooth at any frame rate |
+| T10 | Pose sampling, blending and the joint matrices run on the job system's workers (`ParallelFor` over characters); the frame thread uploads the matrices into the frame's ring | The CPU cost spreads over cores; no game code on workers (FutureDecisions §11) |
+| T11 | Level of detail: by size on screen, update every frame, every second or every fourth; far units snap to shared poses; characters outside every view keep their state but are neither sampled nor skinned | Keeps the RTS scene inside AN-D's budget |
+| T12 | Attachments: a component makes an entity follow a joint; it moves on the tick for gameplay (kinematic colliders) and on the frame for drawing | Weapons, shields and riders without new physics |
+| T13 | Reload: a changed model keeps its characters' state times (clamped to the new clips); a changed graph keeps the current state when it still exists | Edits show while running without resetting a scene |
+| T14 | Debug views: joints as lines, the skinned bounds, the level of detail per character; the frame trace times sampling, the skinning pass and the upload | Each part has a debug view (M8's exit rule) |
+
+## 7. Step order
+
+| Step | Contents | Shown by |
+| --- | --- | --- |
+| A0 | This note, the owner's decisions (done 2026-12-20) | — |
+| A1 | Import: skeletons, skins and clips from FBX and glTF as sub-assets (T1–T3); the procedural test characters; the joint view in the bind pose | A test character's and a real character's skeletons drawn over their meshes |
+| A2 | The runtime: the animator component, clip playback and crossfades on the tick, the pose store, sampling on the workers (T9, T10) | Joint lines walking in place |
+| A3 | Compute skinning: the skin stream, per-character ranges, last frame's positions, bounds, every pass drawing skinned characters (T4–T8) | Characters walking with shadows, GI, outlines and clean TAA |
+| A4 | Blending: blend spaces, layers and masks, additive clips, root motion, events, the animation-graph asset and its reload (AN-E) | A character steering by speed and direction while swinging a sword |
+| A5 | Attachments and joint colliders; the editor playing animation in edit mode; the remaining debug views | A sword following a hand and hitting on its event |
+| A6 | Scale: level of detail and pose sharing, a 2,000-unit RTS scene and an RPG close-up scene; the Mac's measurements | The RTS scene's frame and animation times |
+| A7 | Measurements on Windows against AN-D | Section 8's table |
+| A8 | The exit check | Section 8 |
+| Later | IK, ragdolls, crowds without skeletons, a graph editor panel (with M10) | — |
+
+## 8. Budgets and exit checklist (Windows, minimum-spec laptop, 2560 × 1440, Release, high, GI on)
+
+| # | Measurement | Target (with AN-D (b)) |
+| --- | --- | --- |
+| 1 | Animation on the CPU, 2,000-unit scene | ≤ 1.5 ms on slow frames |
+| 2 | The skinning pass, 2,000-unit scene | ≤ 0.5 ms on slow frames |
+| 3 | The whole frame, 2,000-unit scene and the RPG scene | ≤ 16.6 ms on slow frames (V-B) |
+| 4 | Skinned vertex memory, 2,000-unit scene | ≤ 256 MB |
+| 5 | Overlook, Hall and the 50k field with no animated characters | No regression against GI's exit numbers |
+| 6 | A model, clip or graph edit while running | Shows within 1 s, the last good version kept on error |
+
+**Exit checklist:**
+
+1. A real rigged character imports from FBX and from glTF with its clips; a malformed one is rejected with a message and the last good version kept.
+2. Characters walk, run and blend by speed and direction, act with their upper body while walking, and move by root motion; events fire on their marked frames, the same on every run of a replay.
+3. Skinned characters cast shadows, take part in GI, show outlines and draw without TAA smearing on their limbs.
+4. A weapon follows a hand, and its kinematic collider hits on the attack's event.
+5. Every measurement above recorded and inside its target; the Mac measured before and after each step.
+6. Each part has a debug view; validation clean; the captures rebaselined, with the new reference images reviewed by the owner.
+7. A guide explains importing characters, the animation-graph format and level of detail for designers.
+
+## 9. Risks
+
+| Risk | Effect | Answer |
+| --- | --- | --- |
+| Skinned memory at RTS scale | 2,000 units × 2k vertices × 72 bytes is about 290 MB without sharing | Pose sharing for far units (T11), measured at A6 against AN-D's 256 MB |
+| Determinism of sampled root motion | Lockstep or replays drift between machines | Root motion read from the clip's baked root track on the tick (T9), checked by replaying a recorded run at A4 |
+| Content variety | Rigs from different tools break the importer (scale, axes, extra joints, more than 4 weights) | Real characters from more than one tool in A1 (AN-F), rejected with clear messages when unsupported |
+| Bounds too small | Limbs cut off by culling or shadows | Per-clip bounds (T7); the bounds view (T14) |
+| The M1's compute throughput | The Mac falls further below 60 FPS in the RTS scene | Measured each step and recorded as the Mac's limit; tiers are not lowered for it (owner, 2026-12-11) |
+| A new dependency | ozz-animation's updates and build on three platforms | Vendored unchanged like the other libraries, built by Raven's CMake, with a manifest (AN-C) |
