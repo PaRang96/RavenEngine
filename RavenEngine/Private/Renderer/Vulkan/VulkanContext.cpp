@@ -266,7 +266,8 @@ namespace Raven
 			std::vector<std::uint32_t> Words;
 			// The material's vertex program when it moves vertices; empty for the engine's.
 			std::vector<std::uint32_t> VertexWords;
-			std::shared_ptr<const VulkanColorPipeline> Pipeline;
+			// Its shaded pipelines, one per variant (GI G8); all null until one builds.
+			VulkanFrameRenderer::ShadedPipelines Pipelines;
 			// Its shadow caster when it moves vertices (docs/VisualQualityDesign.md, T8).
 			std::shared_ptr<const VulkanColorPipeline> Shadow;
 			std::shared_ptr<const VulkanColorPipeline> Depth;
@@ -732,11 +733,12 @@ namespace Raven
 			return;
 		const auto factory = m_Renderer->GetLitPipelineFactory();
 		const auto vertex = m_Shaders.Get(ShaderProgram::LitVertex);
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> published;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> depths;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> outlines;
-		published.reserve(m_MaterialPipelines.size());
+		std::array<VulkanFrameRenderer::MaterialTable, VulkanFrameRenderer::ShadedVariantCount> published;
+		VulkanFrameRenderer::MaterialTable shadows;
+		VulkanFrameRenderer::MaterialTable depths;
+		VulkanFrameRenderer::MaterialTable outlines;
+		for (auto& table : published)
+			table.reserve(m_MaterialPipelines.size());
 		shadows.reserve(m_MaterialPipelines.size());
 		depths.reserve(m_MaterialPipelines.size());
 		outlines.reserve(m_MaterialPipelines.size());
@@ -759,7 +761,7 @@ namespace Raven
 				try
 				{
 					const auto start = std::chrono::steady_clock::now();
-					auto pipeline = factory.CreateMaterial(entry.VertexWords.empty() ? vertex
+					auto pipelines = factory.CreateMaterial(entry.VertexWords.empty() ? vertex
 						: std::span<const std::uint32_t>(entry.VertexWords), entry.Words);
 					std::shared_ptr<const VulkanColorPipeline> shadow;
 					std::shared_ptr<const VulkanColorPipeline> depth;
@@ -772,15 +774,16 @@ namespace Raven
 					}
 					const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
 					// Submitted frames may still draw with the previous pipelines (R3).
-					if (entry.Pipeline)
-						m_Timeline.Retire(std::move(entry.Pipeline));
+					for (auto& pipeline : entry.Pipelines)
+						if (pipeline)
+							m_Timeline.Retire(std::move(pipeline));
 					if (entry.Shadow)
 						m_Timeline.Retire(std::move(entry.Shadow));
 					if (entry.Depth)
 						m_Timeline.Retire(std::move(entry.Depth));
 					if (entry.Outline)
 						m_Timeline.Retire(std::move(entry.Outline));
-					entry.Pipeline = std::move(pipeline);
+					entry.Pipelines = std::move(pipelines);
 					entry.Shadow = std::move(shadow);
 					entry.Depth = std::move(depth);
 					entry.Outline = std::move(outlined);
@@ -791,11 +794,12 @@ namespace Raven
 				{
 					// The last good pipeline keeps drawing; a new shader draws with the engine's lit pipeline.
 					Log(LogLevel::Warning, "Cannot build the pipeline of material shader " + entry.Shader.ToString() +
-						"; it draws with " + (entry.Pipeline ? "its last good version" : "the engine's lit shader") + ": " +
-						error.what());
+						"; it draws with " + (entry.Pipelines.front() ? "its last good version" :
+						"the engine's lit shader") + ": " + error.what());
 				}
 			}
-			published.push_back(entry.Pipeline);
+			for (std::size_t variant = 0; variant < published.size(); ++variant)
+				published[variant].push_back(entry.Pipelines[variant]);
 			shadows.push_back(entry.Shadow);
 			depths.push_back(entry.Depth);
 			outlines.push_back(entry.Outline);
