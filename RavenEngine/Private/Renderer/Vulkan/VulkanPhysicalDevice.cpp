@@ -59,6 +59,8 @@ namespace Raven
 				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.drawIndirectFirstInstance; } },
 			{ VulkanFeature::IndependentBlend, "independentBlend",
 				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.independentBlend; } },
+			{ VulkanFeature::ClipDistance, "shaderClipDistance",
+				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.shaderClipDistance; } },
 			{ VulkanFeature::FillModeNonSolid, nullptr,
 				[](VulkanFeatureChain& chain) -> VkBool32& { return chain.Core.features.fillModeNonSolid; } },
 			{ VulkanFeature::SamplerAnisotropy, nullptr,

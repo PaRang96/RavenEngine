@@ -40,6 +40,9 @@ namespace Raven
 		// Required: the scene's motion target is written by some pipelines and not others
 		// (docs/VisualQualityDesign.md, V-C).
 		IndependentBlend,
+		// Required: a clip distance that restores the near-plane clip depth clamp removes, for local lights' shadow
+		// tiles (docs/VisualQualityDesign.md, V6b; found in docs/GlobalIlluminationDesign.md, G8).
+		ClipDistance,
 		// Optional: line polygon mode for the wireframe debug view (docs/HotReloadDesign.md, H3).
 		FillModeNonSolid,
 		// Optional: anisotropic texture filtering (docs/VisualQualityDesign.md, T13).

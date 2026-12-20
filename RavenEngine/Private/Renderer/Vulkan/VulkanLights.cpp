@@ -284,7 +284,7 @@ namespace Raven
 				const Mat4 matrix = PerspectiveVulkanRH(2.0f * std::atan(tangent), 1.0f, nearPlane, light.Range) *
 					LookAtRH(light.Position, light.Position + light.Forward, light.Right);
 				std::memcpy(matrices + tile, &matrix, sizeof(matrix));
-				// The view's sides and far end; casters nearer the light than its near plane still cast.
+				// The view's sides and far end; the vertex programs clip casters nearer the light than its near plane.
 				const auto& planes = ViewFrustum(matrix).GetPlanes();
 				for (std::uint32_t plane = 0; plane < 5; ++plane)
 					shadow.Planes[plane] = { static_cast<float>(planes[plane][0]), static_cast<float>(planes[plane][1]),

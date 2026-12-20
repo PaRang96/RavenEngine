@@ -552,11 +552,14 @@ def run_validate(args, report):
 GI_SCENES = {**SHOWCASE, "TestRoom": "e86cdb2f-93c2-45f0-ad91-dc280b57c9d4"}
 GLOW = "Materials/Glow.ravenmaterial"
 GI_EDITS = {
-    "lights-off": ("Hall", "L"),
-    "lights-moved": ("Hall", "J"),
-    "sun-turned": ("Overlook", "K"),
-    "glow-off": ("TestRoom", None),
+    "lights-off": ("Hall", "L", b"Local lights off"),
+    "lights-moved": ("Hall", "J", b"Local lights moved"),
+    "sun-turned": ("Overlook", "K", b"Sun turned"),
+    "glow-off": ("TestRoom", None, b"Replaced material"),
 }
+# The screenshot layer saves a frame about 20 frames after it queues it, so the edit's frame is read from the
+# engine's log: the last frame queued before the engine logged the edit.
+QUEUED = re.compile(rb"Queued screeshot for frame: (\d+)")
 # TAA cycles eight jitter positions, so a frame is compared only with frames a multiple of eight away; every
 # second frame is captured.
 JITTER = 8
@@ -579,9 +582,23 @@ def captures(directory):
     return sorted((int(path.stem), path) for path in (directory / "frames").glob("*.ppm"))
 
 
-def gi_edit_profile(executable, directory, source, scene, key, settle):
+def engine_edit_frame(log, marker):
+    queued = None
+    for line in log.read_bytes().splitlines():
+        if marker in line:
+            break
+        if match := QUEUED.search(line):
+            queued = int(match.group(1))
+    else:
+        queued = None
+    check(queued is not None, f"The engine never logged the edit ({marker.decode()}) after a queued frame")
+    return queued
+
+
+def gi_edit_profile(executable, directory, source, scene, key, marker, settle):
     with SMOKE["run_sample"](executable, directory, ["--scene", GI_SCENES[scene], "--quality", "high"], capture=True,
                              screenshot_frames=f"0-1000000-{STRIDE}") as app:
+        log = app.log
         app.resize(*EXTENT)
         app.marker(f"Loaded level '{scene}.ravenscene'".encode())
         select_view(app, "indirect light")
@@ -596,6 +613,7 @@ def gi_edit_profile(executable, directory, source, scene, key, settle):
             SMOKE["save"](glow, re.sub(rb"(?m)^emissive-luminance \S+", b"emissive-luminance 0", glow.read_bytes()))
         time.sleep(settle)
     frames = captures(directory)
+    engine_edit = engine_edit_frame(log, marker)
     before = [(n, image_values(p)) for n, p in frames if n <= edited][-JITTER // STRIDE:]
     after = [(n, image_values(p)) for n, p in frames if n > edited]
     settled = after[-JITTER // STRIDE:]
@@ -610,7 +628,7 @@ def gi_edit_profile(executable, directory, source, scene, key, settle):
     for number, path in frames:
         path.unlink(missing_ok=True)
     return {"scene": scene, "edit": key or "glow-off", "change": round(change, 3), "noise": round(noise, 3),
-            "first_changed_frame_after_edit": first - edited,
+            "first_changed_frame_after_edit": first - engine_edit,
             "left": {str(frame): round(value, 3) for frame, value in sorted(left.items()) if frame <= 32},
             "frames_to_10_percent": settle_frames}
 
@@ -621,8 +639,8 @@ def run_gi_edits(args, report):
     samples = []
     for trial in range(1, args.repeats + 1):
         for name in args.edit or list(GI_EDITS):
-            scene, key = GI_EDITS[name]
-            row = gi_edit_profile(executable, report / f"{name}-{trial}", source, scene, key, args.settle)
+            scene, key, marker = GI_EDITS[name]
+            row = gi_edit_profile(executable, report / f"{name}-{trial}", source, scene, key, marker, args.settle)
             samples.append({"run": f"{name}-{trial}", **row})
             print(f"{name} {trial}: change {row['change']:.2f} of 255, first shown {row['first_changed_frame_after_edit']} "
                   f"frames after the edit, within 10% after {row['frames_to_10_percent']} more", flush=True)
