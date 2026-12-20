@@ -611,8 +611,7 @@ GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their upload
   - **The images:** every view was captured settled, without anti-aliasing, in `master`, in the fix and in `master` again, then compared pixel by pixel. The shaded, without-GI, shadow-cascade, ambient-occlusion, roughness, metallic, unlit and normals views match `master` exactly, or within `master`'s own difference between two runs (largest mean difference 0.03 of 255). The reflection and indirect views differ by up to 0.64 of 255, which is within their own noise: in every build, two captures 3 s apart differ by 0.64–0.71, and the image means agree within 0.06.
   - **The cost: every shaded pipeline is built three times.**
     - **Startup:** Hall's first frame comes 1.4 s after launch, against 1.2 s before (Release, three runs each, the same with the driver's shader cache on or off).
-    - **Material shader reloads:** the three pipelines are built on the main thread, so the frame that builds them stalls. With the driver's cache warm it stalls 143–147 ms, against 54–55 ms in the last run before the fix. The first build of new code with a cold cache took 1.36 s; the cold time before the fix was not measured.
-    - **What the live test still meets:** a reload reaches the screen in 642 ms, against 683 ms before.
+    - **Material shader reloads:** built on the main thread, the three pipelines stalled the frame that built them: 143–147 ms with the driver's cache warm, against 54–55 ms in the last run before the fix, and 1.36 s the first time new code met a cold cache. So a reload now builds them on a worker, as the lit pipelines already were, and the last good pipelines draw until the new ones are ready (`VulkanContext.cpp`, `UpdateMaterialPipelines`). A material's first pipelines, and pipelines for new attachment formats, are still built at once, so no frame draws a material with the engine's shader or for other attachments. With that, a material shader reload's longest frame is 24.7–25.1 ms, a reload reaches the screen in 692 ms (683 ms before the fix), and the live test passes.
   - **Not measured:** the fix on Windows, which has not checked whether its GPU pays for the unused branches as Apple's does.
 - **The pan (item 3), by script:** Overlook, high, Shift+D at 32 m/s for 2.5 s, every second frame captured, each frame after the pan against the settled frame of the same TAA phase, mean of 255:
 
@@ -626,7 +625,6 @@ GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their upload
 **Where G8 stands (2026-12-20, with the Mac).** Measurement 6 is recorded and missed (the Mac's limit), and the pan is measured. The shaded variants give back GI's cost with GI off in Overlook, and most of it in Hall. Open:
 - the owner's look review of the sheets with checklist item 1;
 - the owner's hand check of the pan;
-- Windows' measurement of the shaded variants, which the owner wants before they reach `master` (2026-12-20);
-- moving material shaders' pipeline builds off the main thread, which removes the longer reload stall (a change of its own).
+- Windows' measurement of the shaded variants, which the owner wants before they reach `master` (2026-12-20).
 
-The owner's decisions (2026-12-20): commit the shaded variants now, and accept Hall's remaining 0.9 ms at low as the Mac's limit.
+The owner's decisions (2026-12-20): commit the shaded variants now, and accept Hall's remaining 0.9 ms at low as the Mac's limit. The longer reload stall the variants brought was then removed by building material shaders' rebuilds on a worker (above).

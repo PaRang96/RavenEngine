@@ -258,6 +258,21 @@ namespace Raven
 		// Lit candidates waiting for the build in progress.
 		std::vector<ShaderLibrary::Candidate> m_LitQueued;
 		std::optional<LitPipelineBuild> m_LitBuild;
+		// A material shader's pipelines, built on any thread, and the attachment format they draw to.
+		struct MaterialBuild
+		{
+			VulkanFrameRenderer::ShadedPipelines Pipelines;
+			std::shared_ptr<const VulkanColorPipeline> Shadow;
+			std::shared_ptr<const VulkanColorPipeline> Depth;
+			std::shared_ptr<const VulkanColorPipeline> Outline;
+			VkFormat Color = VK_FORMAT_UNDEFINED;
+			double BuildMs = 0.0;
+		};
+		// fragment's pipelines on vertex; a material with its own vertex program (ownVertex) also gets its shadow
+		// caster, depth prepass and outline pipelines, the last with outline.
+		static MaterialBuild BuildMaterial(const VulkanFrameRenderer::LitPipelineFactory& factory,
+			std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, bool ownVertex,
+			std::span<const std::uint32_t> outline);
 		// Material shader pipelines by key minus one (B0 contract 7).
 		struct MaterialPipeline
 		{
@@ -273,7 +288,11 @@ namespace Raven
 			std::shared_ptr<const VulkanColorPipeline> Depth;
 			// Its outline pipeline when it moves vertices (V8).
 			std::shared_ptr<const VulkanColorPipeline> Outline;
-			// What the pipeline was built from; a difference rebuilds it.
+			// The attachment format those pipelines draw to; they are drawn with only while it is the renderer's.
+			VkFormat PipelineColor = VK_FORMAT_UNDEFINED;
+			// A rebuild on a worker while the pipelines above keep drawing, so a reload does not stall a frame (GI G8).
+			std::future<MaterialBuild> Pending;
+			// What the pipeline was last built from, or is being built from; a difference rebuilds it.
 			std::uint64_t BuiltRevision = 0;
 			std::uint64_t BuiltVertex = 0;
 			std::uint64_t BuiltOutline = 0;
@@ -286,6 +305,8 @@ namespace Raven
 		// Changes whenever the outline program is replaced, which materials that move vertices outline with (V8).
 		std::uint64_t m_OutlineGeneration = 1;
 		void UpdateMaterialPipelines();
+		// Replaces entry's pipelines with build's, retiring the old ones.
+		void PublishMaterial(MaterialPipeline& entry, MaterialBuild build);
 		// Pipelines kept across swapchain recreation while attachment formats match (R2).
 		std::optional<VulkanFrameRenderer::Pipelines> m_RetainedPipelines;
 	};
@@ -727,6 +748,45 @@ namespace Raven
 		}
 	}
 
+	VulkanContext::Impl::MaterialBuild VulkanContext::Impl::BuildMaterial(
+		const VulkanFrameRenderer::LitPipelineFactory& factory, std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, bool ownVertex, std::span<const std::uint32_t> outline)
+	{
+		const auto start = std::chrono::steady_clock::now();
+		MaterialBuild build;
+		build.Pipelines = factory.CreateMaterial(vertex, fragment);
+		if (ownVertex)
+		{
+			build.Shadow = factory.CreateMaterialShadow(vertex);
+			build.Depth = factory.CreateMaterialDepth(vertex);
+			build.Outline = factory.CreateMaterialOutline(vertex, outline);
+		}
+		build.Color = factory.GetColorFormat();
+		build.BuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		return build;
+	}
+
+	void VulkanContext::Impl::PublishMaterial(MaterialPipeline& entry, MaterialBuild build)
+	{
+		// Submitted frames may still draw with the previous pipelines (R3).
+		for (auto& pipeline : entry.Pipelines)
+			if (pipeline)
+				m_Timeline.Retire(std::move(pipeline));
+		if (entry.Shadow)
+			m_Timeline.Retire(std::move(entry.Shadow));
+		if (entry.Depth)
+			m_Timeline.Retire(std::move(entry.Depth));
+		if (entry.Outline)
+			m_Timeline.Retire(std::move(entry.Outline));
+		entry.Pipelines = std::move(build.Pipelines);
+		entry.Shadow = std::move(build.Shadow);
+		entry.Depth = std::move(build.Depth);
+		entry.Outline = std::move(build.Outline);
+		entry.PipelineColor = build.Color;
+		Log(LogLevel::Info, "Material shader pipeline built: " + entry.Shader.ToString() + " in " +
+			std::to_string(build.BuildMs) + " ms");
+	}
+
 	void VulkanContext::Impl::UpdateMaterialPipelines()
 	{
 		if (m_MaterialPipelines.empty() || !m_Renderer)
@@ -743,66 +803,75 @@ namespace Raven
 		depths.reserve(m_MaterialPipelines.size());
 		outlines.reserve(m_MaterialPipelines.size());
 		const auto outline = m_Shaders.Get(ShaderProgram::OutlineFragment);
+		const auto cannotBuild = [](const MaterialPipeline& entry, const std::exception& error)
+		{
+			// The last good pipeline keeps drawing; a new shader draws with the engine's lit pipeline.
+			Log(LogLevel::Warning, "Cannot build the pipeline of material shader " + entry.Shader.ToString() +
+				"; it draws with " + (entry.Pipelines.front() ? "its last good version" : "the engine's lit shader") +
+				": " + error.what());
+		};
 		for (auto& entry : m_MaterialPipelines)
 		{
+			// A rebuild that finished replaces the last good pipelines, even if a newer one is due, since it is newer.
+			if (entry.Pending.valid() && entry.Pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+			{
+				try
+				{
+					PublishMaterial(entry, entry.Pending.get());
+				}
+				catch (const std::exception& error)
+				{
+					cannotBuild(entry, error);
+				}
+			}
 			// Only materials on the engine's vertex program follow its reloads; only those with their own follow the
 			// outline program's, since the others outline with the lit pipelines.
 			const bool current = entry.Attempted && entry.BuiltRevision == entry.Revision &&
 				(!entry.VertexWords.empty() || entry.BuiltVertex == m_LitVertexGeneration) &&
 				(entry.VertexWords.empty() || entry.BuiltOutline == m_OutlineGeneration) &&
 				entry.BuiltColor == factory.GetColorFormat();
-			if (!current)
+			if (!current && !entry.Pending.valid())
 			{
 				entry.Attempted = true;
 				entry.BuiltRevision = entry.Revision;
 				entry.BuiltVertex = m_LitVertexGeneration;
 				entry.BuiltOutline = m_OutlineGeneration;
 				entry.BuiltColor = factory.GetColorFormat();
-				try
+				const bool ownVertex = !entry.VertexWords.empty();
+				if (entry.Pipelines.front() && entry.PipelineColor == factory.GetColorFormat())
 				{
-					const auto start = std::chrono::steady_clock::now();
-					auto pipelines = factory.CreateMaterial(entry.VertexWords.empty() ? vertex
-						: std::span<const std::uint32_t>(entry.VertexWords), entry.Words);
-					std::shared_ptr<const VulkanColorPipeline> shadow;
-					std::shared_ptr<const VulkanColorPipeline> depth;
-					std::shared_ptr<const VulkanColorPipeline> outlined;
-					if (!entry.VertexWords.empty())
+					// A reload: the worker reads its own copy of the programs; the last good pipelines draw meanwhile.
+					auto words = std::make_shared<const std::array<std::vector<std::uint32_t>, 3>>(
+						std::array<std::vector<std::uint32_t>, 3>{ ownVertex ? entry.VertexWords :
+						std::vector<std::uint32_t>(vertex.begin(), vertex.end()), entry.Words,
+						std::vector<std::uint32_t>(outline.begin(), outline.end()) });
+					entry.Pending = std::async(std::launch::async, [factory, words, ownVertex]
 					{
-						shadow = factory.CreateMaterialShadow(entry.VertexWords);
-						depth = factory.CreateMaterialDepth(entry.VertexWords);
-						outlined = factory.CreateMaterialOutline(entry.VertexWords, outline);
-					}
-					const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
-					// Submitted frames may still draw with the previous pipelines (R3).
-					for (auto& pipeline : entry.Pipelines)
-						if (pipeline)
-							m_Timeline.Retire(std::move(pipeline));
-					if (entry.Shadow)
-						m_Timeline.Retire(std::move(entry.Shadow));
-					if (entry.Depth)
-						m_Timeline.Retire(std::move(entry.Depth));
-					if (entry.Outline)
-						m_Timeline.Retire(std::move(entry.Outline));
-					entry.Pipelines = std::move(pipelines);
-					entry.Shadow = std::move(shadow);
-					entry.Depth = std::move(depth);
-					entry.Outline = std::move(outlined);
-					Log(LogLevel::Info, "Material shader pipeline built: " + entry.Shader.ToString() + " in " +
-						std::to_string(time.count()) + " ms");
+						return BuildMaterial(factory, (*words)[0], (*words)[1], ownVertex, (*words)[2]);
+					});
 				}
-				catch (const std::exception& error)
+				else
 				{
-					// The last good pipeline keeps drawing; a new shader draws with the engine's lit pipeline.
-					Log(LogLevel::Warning, "Cannot build the pipeline of material shader " + entry.Shader.ToString() +
-						"; it draws with " + (entry.Pipelines.front() ? "its last good version" :
-						"the engine's lit shader") + ": " + error.what());
+					// A material's first pipelines, or new attachment formats: built now, so no frame draws it with the
+					// engine's lit shader or with pipelines for other attachments.
+					try
+					{
+						PublishMaterial(entry, BuildMaterial(factory, ownVertex ? std::span<const std::uint32_t>(
+							entry.VertexWords) : vertex, entry.Words, ownVertex, outline));
+					}
+					catch (const std::exception& error)
+					{
+						cannotBuild(entry, error);
+					}
 				}
 			}
+			// Pipelines for other attachments are not drawn with: the material falls back to the lit ones.
+			const bool usable = entry.PipelineColor == factory.GetColorFormat();
 			for (std::size_t variant = 0; variant < published.size(); ++variant)
-				published[variant].push_back(entry.Pipelines[variant]);
-			shadows.push_back(entry.Shadow);
-			depths.push_back(entry.Depth);
-			outlines.push_back(entry.Outline);
+				published[variant].push_back(usable ? entry.Pipelines[variant] : nullptr);
+			shadows.push_back(usable ? entry.Shadow : nullptr);
+			depths.push_back(usable ? entry.Depth : nullptr);
+			outlines.push_back(usable ? entry.Outline : nullptr);
 		}
 		m_Renderer->SetMaterialPipelines(std::move(published), std::move(shadows), std::move(depths), std::move(outlines));
 	}
@@ -1030,6 +1099,10 @@ namespace Raven
 	VulkanContext::Impl::~Impl()
 	{
 		m_LitBuild.reset();
+		// Material rebuilds still running finish before the device goes.
+		for (auto& entry : m_MaterialPipelines)
+			if (entry.Pending.valid())
+				entry.Pending.wait();
 		const VkResult result = vkDeviceWaitIdle(m_Device.Get());
 		if (result != VK_SUCCESS)
 		{
