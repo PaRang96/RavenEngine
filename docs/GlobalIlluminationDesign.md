@@ -541,3 +541,7 @@ GI shows every edit within 8 frames and comes within 10% of its settled look wit
 | With GI (this branch) | 2.77–2.85 | 3.14–3.16 | 0.74 / 0.91 | 0.38 / 0.52 |
 
 GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their uploads; transforms and scene gathering are unchanged (0.89–0.90 / 1.05–1.09 and 1.55–1.57 / 1.81–1.83 ms). Game code read 0.07 ms higher, which GI does not touch. Both builds stay inside the 3.5 ms budget at the same pace; measurement 5's "no regression" is not met.
+
+**Owner decision (2026-12-20):** accept GI's 0.2–0.3 ms of CPU preparation in the 50k field for now.
+
+**Where G8 stands (2026-12-20, Windows).** Measurements 1–3 (G7), 4 and 5 are recorded; checklist items 2 (measurement 4), 5 (captures and validation; the owner's look at the sheets pending) and 6 (the Lighting guide) are done, and item 3's test room passes for GI and local lights. Still open: the owner's look review of the sheets with checklist item 1, the hand check of an RTS-height pan for crawl (item 3), and the Mac's guard (measurement 6), which needs the Mac.
