@@ -322,9 +322,13 @@ namespace RavenTests
 		const Ray down{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 2.0f, 0.0f } };
 		auto hit = picking.Pick(scene, registry, meshes, down, 100.0f);
 		RAVEN_CHECK(hit && hit->Entity == near && std::abs(hit->Distance - 4.5f) < 1e-3f);
+		// The surface's normal faces the ray: the near cube's face toward the origin.
+		RAVEN_CHECK(hit && std::abs(hit->Normal.Y + 1.0f) < 1e-3f && std::abs(hit->Normal.X) < 1e-3f);
 		// Both faces count: from inside the cube the ray leaves through its far face.
 		hit = picking.Pick(scene, registry, meshes, { { 0.0f, 5.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } }, 100.0f);
 		RAVEN_CHECK(hit && hit->Entity == near && std::abs(hit->Distance - 0.5f) < 1e-3f);
+		// From inside, the far face's normal is turned toward the ray as well.
+		RAVEN_CHECK(hit && std::abs(hit->Normal.Y + 1.0f) < 1e-3f);
 		RAVEN_CHECK(!picking.Pick(scene, registry, meshes, down, 4.0f));
 		RAVEN_CHECK_THROWS(picking.Pick(scene, registry, meshes, down, -1.0f));
 		// A skipped entity is passed through, as the editor does with locked ones (docs/EditorDesign.md, section 3.5).

@@ -5,6 +5,7 @@ import csv
 from itertools import product
 import json
 import math
+import re
 from pathlib import Path
 import runpy
 import statistics
@@ -293,9 +294,20 @@ def showcase_profile(executable, directory, name, seconds, place, options):
               "visible_meshes": sorted({row["visible_meshes"] for row in window}),
               "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "frame": distribution(intervals),
               "cpu_preparation": distribution(row["work_ns"] - wait for row, wait in zip(window, waits)),
-              "gpu": distribution(gpu)}
+              "gpu": distribution(gpu), "passes": pass_times(directory, frames, window)}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def pass_times(directory, frames, window):
+    """Each render-graph pass's GPU time over window, by the names the renderer logged, so a new pass (global
+    illumination next) is compared with the frame it joins."""
+    names = re.findall(r"Render graph passes: (.*)", (directory / "run.log").read_text(encoding="utf-8", errors="replace"))
+    check(names, "The renderer logged no pass names")
+    timed = {row["gpu_frame_ns"]: row for row in frames if row["gpu_frame_ns"]}
+    rows = [timed[row["start_ns"]] for row in window if row["start_ns"] in timed]
+    return {name.strip(): distribution(row[f"gpu_pass_{index}_ns"] for row in rows)
+            for index, name in enumerate(names[-1].split(","))}
 
 
 def sprite_budget(report, seconds, repeats):
@@ -405,6 +417,8 @@ def parse_arguments():
                           help="The engine's --anti-aliasing mode (docs/VisualQualityDesign.md, V-C)")
     showcase.add_argument("--quality", choices=("low", "medium", "high"), default="high",
                           help="The engine's --quality tier (docs/VisualQualityDesign.md, T15)")
+    showcase.add_argument("--edit", action="store_true",
+                          help="Measure in the editor's edit mode (docs/EditorDesign.md, measurement 2)")
     showcase.add_argument("--sharpening", default="0.5",
                           help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
     sprites = modes.add_parser("sprites", help="The 10k-sprite budget scene against its control (M6B B1)")
@@ -454,7 +468,7 @@ def run_showcase(args, report):
             for case, options, place in cases(display, ["auto-fifo"], trial):
                 row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
-                                                  "--sharpening", args.sharpening])
+                                                  "--sharpening", args.sharpening, *(["--edit"] if args.edit else [])])
                 log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
                 check("Swapchain created: {} x {},".format(*display.pixels) in log,
                       "The renderer did not use the selected display resolution")
@@ -462,7 +476,7 @@ def run_showcase(args, report):
                 print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
                       f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
                       flush=True)
-    return {"label": args.label, "display": display.name, "hz": display.hz,
+    return {"label": args.label, "display": display.name, "hz": display.hz, "edit": args.edit,
             "resolution": list(display.pixels), "samples": samples}
 
 

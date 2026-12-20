@@ -389,15 +389,15 @@ namespace Raven
 			}
 
 			const auto extent = m_PassExtents[index];
-			const bool output = m_PassWritesOutput[index];
-			const PassContext context{ commands, slot, extent, output ? m_Origin : VkOffset2D{} };
+			const bool writesOutput = m_PassWritesOutput[index];
+			const PassContext context{ commands, slot, extent, writesOutput ? m_Origin : VkOffset2D{} };
 			const bool rendering = !colors.empty() || pass.Depth.has_value();
 			if (rendering)
 			{
 				VkRenderingInfoKHR info{};
 				info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR;
 				// The whole output, so its clear reaches outside the scene area.
-				info.renderArea.extent = output ? m_OutputExtent : extent;
+				info.renderArea.extent = writesOutput ? m_OutputExtent : extent;
 				info.layerCount = 1;
 				info.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
 				info.pColorAttachments = colors.data();

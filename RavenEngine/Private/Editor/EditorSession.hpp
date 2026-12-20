@@ -3,12 +3,14 @@
 #include "Core/PlayWorld.hpp"
 #include "Editor/EditHistory.hpp"
 #include "Editor/EditorCommands.hpp"
+#include "Editor/EditorSaving.hpp"
 #include "Editor/EditorSettings.hpp"
 #include "Editor/EditorViewport.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +20,7 @@ namespace Raven
 {
 	class GameInstance;
 	class GameSession;
+	class JobSystem;
 	class PhysicsWorld;
 	class RenderWorld;
 	struct DeveloperRequests;
@@ -59,6 +62,24 @@ namespace Raven
 		EditorViewport& GetViewport() noexcept { return m_Viewport; }
 		void SetGameSettings(const EditorGameSettings& settings) noexcept { m_GameSettings = settings; }
 
+		// Saving (section 3.7). The writer's workers, the recovery copies' folder (empty: none) and the user's limits;
+		// copies older than the age limit are removed now, and the open scene's newest copy is offered.
+		void SetSaving(JobSystem* workers, std::filesystem::path recoveryRoot, const EditorUserSettings& settings);
+		// Captures the edited world now and writes its file in the background; the unsaved mark clears when the write
+		// succeeds. A step held open (a drag) ends first. Waits for a write still in progress.
+		void Save();
+		// The two waiting choices, kept for the notices the next milestone draws (S7). Each returns false, logged, when
+		// it has nothing to answer.
+		bool HasRecoveryOffer() const noexcept { return m_Offer.has_value(); }
+		// The newest recovery copy replaces the edited world, as unsaved edits; Discard removes the scene's copies.
+		void RequestRecover() noexcept { m_RecoverRequested = true; }
+		void DiscardRecovery();
+		// The scene's file changed on disk while there were unsaved edits: keep the edits (a save overwrites the file),
+		// or load the file and drop them.
+		bool HasOutsideChange() const noexcept;
+		void KeepMine();
+		void LoadFile();
+
 		bool IsCheckFinished() const noexcept { return m_Check.Frames != 0 && m_Check.Done; }
 		// After the loop: throws unless the check found the edited world unchanged.
 		void Report() const;
@@ -67,6 +88,12 @@ namespace Raven
 		void Play();
 		void Stop();
 		void SyncHistory();
+		void UpdateSaving();
+		void CheckRecovery();
+		bool Recover();
+		// Starts a recovery copy of `file`, the edited world at the history's current point.
+		void WriteRecoveryCopy(SceneFile file);
+		void FinishWrite(const SceneWriter::Result& result);
 
 		GameSession& m_Session;
 		GameInstance& m_Edit;
@@ -75,8 +102,32 @@ namespace Raven
 		EditHistory m_History;
 		EditorCommands m_Commands{ *this, m_Session };
 		EditorGameSettings m_GameSettings;
-		EditorViewport m_Viewport;
+		EditorViewport m_Viewport{ *this };
 		std::uint32_t m_HistorySceneId = 0;
+		// Saving: one background write at a time, and what it is.
+		SceneWriter m_Writer;
+		struct Writing
+		{
+			bool Save = false;
+			std::uint64_t Point = 0;
+			std::uint32_t HistorySceneId = 0;
+			AssetId Scene;
+			std::string Name;
+			std::size_t Entities = 0;
+			double CaptureMilliseconds = 0.0;
+		};
+		std::optional<Writing> m_Writing;
+		RecoveryStore m_Recovery;
+		EditorUserSettings m_UserSettings;
+		// The scene whose copies were last looked at, the copy offered, and the point last copied.
+		std::optional<AssetId> m_RecoveryChecked;
+		std::optional<RecoveryStore::Copy> m_Offer;
+		std::optional<std::uint64_t> m_CopiedPoint;
+		std::chrono::steady_clock::time_point m_NextCopy{};
+		bool m_RecoverRequested = false;
+		bool m_OutsideReported = false;
+		// The user chose to replace the edits (load the changed file, recover a copy): no warning that they are gone.
+		bool m_ReplaceChosen = false;
 		bool m_StopRequested = false;
 		// Play to the first played frame: the frame after Play reports it (budget 3, docs/EditorDesign.md section 8).
 		std::optional<std::chrono::steady_clock::time_point> m_PlayStarted;

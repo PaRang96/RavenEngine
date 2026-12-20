@@ -8,6 +8,10 @@
 //   resize <w> <h>        content size in pixels
 //   key <keyCode> <0|1>   a virtual key code from Carbon's Events.h, released or pressed
 //   click <x> <y> <0|1>   the left mouse button, released or pressed
+//   mouse <down|up|drag|move> <x> <y> <left|right>   a button pressed, released or dragged, or the pointer moved
+//   mods <letters|->      holds these modifiers for the keys and buttons that follow: c Command, s Shift,
+//                         t Control, a Option; - holds none
+//   scale                 -> ok <percent>              the window's pixels per point, times 100
 //   placement             -> ok <x> <y> <w> <h>        content frame in points, from the main screen's top left
 //   close                 asks the window to close, as its close button does
 // Every command runs on the main thread, between the engine's event polls, so it lands where a real
@@ -16,6 +20,17 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+// The modifiers that mods holds: their flags with the left key's device bit, and each key's code.
+static const struct
+{
+	unichar Letter;
+	NSEventModifierFlags Flags;
+	unsigned short Code;
+} Modifiers[] = {
+	{ 't', NSEventModifierFlagControl | 0x1, 0x3B }, { 's', NSEventModifierFlagShift | 0x2, 0x38 },
+	{ 'c', NSEventModifierFlagCommand | 0x8, 0x37 }, { 'a', NSEventModifierFlagOption | 0x20, 0x3A } };
+static NSEventModifierFlags HeldModifiers = 0;
 
 static NSWindow* EngineWindow(void)
 {
@@ -47,7 +62,7 @@ static NSString* Run(NSArray<NSString*>* words)
 	if ([command isEqualToString:@"key"] && count == 3)
 	{
 		NSEvent* event = [NSEvent keyEventWithType:words[2].intValue ? NSEventTypeKeyDown : NSEventTypeKeyUp
-			location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+			location:NSZeroPoint modifierFlags:HeldModifiers timestamp:NSProcessInfo.processInfo.systemUptime
 			windowNumber:window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
 			isARepeat:NO keyCode:(unsigned short)words[1].intValue];
 		[window sendEvent:event];
@@ -59,11 +74,53 @@ static NSString* Run(NSArray<NSString*>* words)
 		const NSPoint point = [view convertPoint:NSMakePoint(words[1].doubleValue / scale,
 			view.bounds.size.height - words[2].doubleValue / scale) toView:nil];
 		NSEvent* event = [NSEvent mouseEventWithType:words[3].intValue ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp
-			location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+			location:point modifierFlags:HeldModifiers timestamp:NSProcessInfo.processInfo.systemUptime
 			windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:words[3].intValue ? 1 : 0];
 		[window sendEvent:event];
 		return @"ok";
 	}
+	if ([command isEqualToString:@"mouse"] && count == 5)
+	{
+		const BOOL right = [words[4] isEqualToString:@"right"];
+		const NSString* kind = words[1];
+		NSEventType type;
+		if ([kind isEqualToString:@"down"])
+			type = right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown;
+		else if ([kind isEqualToString:@"up"])
+			type = right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp;
+		else if ([kind isEqualToString:@"drag"])
+			type = right ? NSEventTypeRightMouseDragged : NSEventTypeLeftMouseDragged;
+		else if ([kind isEqualToString:@"move"])
+			type = NSEventTypeMouseMoved;
+		else
+			return @"error mouse expects down, up, drag or move";
+		const NSPoint point = [view convertPoint:NSMakePoint(words[2].doubleValue / scale,
+			view.bounds.size.height - words[3].doubleValue / scale) toView:nil];
+		[window sendEvent:[NSEvent mouseEventWithType:type location:point modifierFlags:HeldModifiers
+			timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0
+			clickCount:type == NSEventTypeMouseMoved ? 0 : 1 pressure:[kind isEqualToString:@"up"] ? 0 : 1]];
+		return @"ok";
+	}
+	if ([command isEqualToString:@"mods"] && count == 2)
+	{
+		// One flags-changed event per modifier key, as the keyboard sends them, each with the flags after it.
+		const NSString* letters = words[1];
+		for (size_t index = 0; index < sizeof Modifiers / sizeof Modifiers[0]; ++index)
+		{
+			const BOOL held = [letters rangeOfString:[NSString stringWithCharacters:&Modifiers[index].Letter
+				length:1]].location != NSNotFound;
+			if (held == ((HeldModifiers & Modifiers[index].Flags) == Modifiers[index].Flags))
+				continue;
+			HeldModifiers = held ? HeldModifiers | Modifiers[index].Flags : HeldModifiers & ~Modifiers[index].Flags;
+			[window sendEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+				modifierFlags:HeldModifiers timestamp:NSProcessInfo.processInfo.systemUptime
+				windowNumber:window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
+				isARepeat:NO keyCode:Modifiers[index].Code]];
+		}
+		return @"ok";
+	}
+	if ([command isEqualToString:@"scale"] && count == 1)
+		return [NSString stringWithFormat:@"ok %.0f", scale * 100];
 	if ([command isEqualToString:@"placement"] && count == 1)
 	{
 		const NSRect frame = [window contentRectForFrameRect:window.frame];

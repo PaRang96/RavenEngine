@@ -516,9 +516,25 @@ namespace Raven
 		return (m_Position == 0 ? m_Base : m_Steps[m_Position - 1].Serial) != m_Saved;
 	}
 
+	std::uint64_t EditHistory::GetSavePoint() const noexcept
+	{
+		return m_Position == 0 ? m_Base : m_Steps[m_Position - 1].Serial;
+	}
+
 	void EditHistory::MarkSaved() noexcept
 	{
-		m_Saved = m_Position == 0 ? m_Base : m_Steps[m_Position - 1].Serial;
+		m_Saved = GetSavePoint();
+	}
+
+	void EditHistory::MarkSaved(std::uint64_t point) noexcept
+	{
+		m_Saved = point;
+	}
+
+	void EditHistory::MarkUnsaved() noexcept
+	{
+		// Serials count up from 1 and never reach this.
+		m_Saved = ~std::uint64_t{ 0 };
 	}
 
 	std::size_t EditHistory::MeasureChange(const Change& change) noexcept

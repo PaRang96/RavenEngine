@@ -166,10 +166,10 @@ Items: label, unit, range and step, slider, colour, angle (degrees shown, radian
 ### 3.7 Saving
 
 - **Save** captures the edit world on the main thread; encoding and the atomic write run as a background job; the frame waits only for the capture.
-- **No self-reload:** after writing, the editor sets the scene watch's baseline to the bytes it wrote (through `ReloadSubscription::SetInputs`, exposed by `SceneSession`), so its own save never reloads the scene or clears the history.
+- **No self-reload:** the save job tells the scene session the bytes before it writes them (`SceneSession::ExpectWrite`), and the session drops a change of the file to exactly those bytes, so the editor's own save never reloads the scene or clears the history. *(Changed in F8 from moving the watch's baseline after the write, which races the watch: it can see the write before the job reports back.)*
 - **Unknown sections kept:** the scene keeps the sections of its file that belong to components not registered now (FD-11), and capture writes them back unchanged. This fixes the gap in section 1 for every writer, not only the editor.
 - **Unsaved mark** comes from the history position (`IsDirty`).
-- **Recovery copies** (S7): written about once a minute while there are unsaved changes, and before each Play, into the user's data folder, never into game content. At most five per scene (the oldest replaced), removed by a successful save, older than 14 days removed at start. All three numbers are per-user settings. After a crash the next start offers the newest.
+- **Recovery copies** (S7): written about once a minute while there are unsaved changes, and before each Play, into the user's own Raven folder (`Recovery/<scene ID>/`), never into game content. At most five per scene (the oldest replaced), removed by a successful save, older than 14 days removed at start. All three numbers are per-user settings. After a crash the next start offers the newest.
 - **An outside change to the open file** (S7): with no unsaved changes the scene reloads and the history is cleared; with unsaved changes nothing reloads and the editor keeps both choices (keep mine, load the file) for the notice the next milestone draws. The play world is never reloaded under a running game.
 
 ### 3.8 Frame order in edit mode
@@ -283,7 +283,7 @@ Made by business alignment and expandability (owner, 2026-11-25).
 | T3 | One render, physics and pick world per game world | Switching between edit and play never re-syncs the scene |
 | T4 | History values as scene-file records matched by field name; 64 MB limit | Undo survives a game reload that changed a layout |
 | T5 | Selection, hide and lock are editor-side sets in the render world, not components | They never reach the scene file, the history or the game (S4) |
-| T6 | Save writes on a background job and moves the watch baseline to the written bytes | The frame holds only for the capture; the editor's own save never reloads |
+| T6 | Save writes on a background job, and the scene session ignores the change to the bytes it is told the job writes | The frame holds only for the capture; the editor's own save never reloads |
 | T7 | Unknown sections are kept by the scene and written back by every capture | FD-11 promised it; today only a decode and encode keeps them |
 | T8 | Per-user settings and the key map in one per-user folder outside every game; per-game settings in a text file in the game folder | S8 and S8b as settled; the existing user-data format gives migration and error handling |
 | T9 | Typed text and IME composition as a separate per-snapshot list; IME off unless a text field has focus | `InputProcessing.md`'s plan; game keys never open a composition |
@@ -553,4 +553,138 @@ Built on the Mac first, as F5 was; Windows builds it through the pull request's 
 | The scene file unchanged | `git status` shows no change under `Games/` after every run |
 | Validation | No validation or synchronization messages in any run |
 
-**Open:** the second DPI scale. This Mac's only display is a 1080p screen at scale 1, so the probe ran at scale 1 only; the rectangle is in window points times the content scale and clicks are in framebuffer pixels, which the Windows run checks at 150 % and 200 %. The middle-button pan and the wheel (zoom and fly speed) were not driven by the test driver, which sends only left and right buttons; the unit tests cover them, and the Windows run tries them by hand. Also open: the Windows run, the comparison with S3 and 7a at the joint review, and measurement 2 (edit-mode frame rate) on Windows.
+**Open:** the second DPI scale. This Mac's only display is a 1080p screen at scale 1, so the probe ran at scale 1 only; the rectangle is in window points times the content scale and clicks are in framebuffer pixels, which the Windows run checks at 150 % and 200 %. *Checked at scale 2 on 2026-12-11 with F7, once the Mac's display ran at 4K looking like 1920 × 1080: the probe rectangle 800 × 500 at 80, 60 became 1600 × 1000 pixels at 160, 120, and clicks in it selected the cube and the sphere; Windows still checks 150 %.* The middle-button pan and the wheel (zoom and fly speed) were not driven by the test driver, which sends only left and right buttons; the unit tests cover them, and the Windows run tries them by hand. Also open: the Windows run, the comparison with S3 and 7a at the joint review, and measurement 2 (edit-mode frame rate) on Windows.
+
+### F7 — the move, rotate and scale handles (2026-12-11, built on macOS)
+
+Built on the Mac first, as F5 and F6 were; Windows builds it through the pull request's CI and checks it by hand at its next run.
+
+- **Tools** (`Private/Editor/EditorHandles`, wired in `EditorViewport`): select (Q), move (W), rotate (E) and scale (R), one at a time; move starts selected, so a selection shows its handle at once. X switches the move and rotate handles between the world's axes and the entity's own; the scale handle always follows the entity's own, which its scale is along. The handle stands at the last selected entity that can move.
+- **Handles:** move has three arrows and three squares for the planes between them, rotate three rings (the far half dimmer), scale three axes with boxes at their tips and a square in the middle for all three. They keep their size in points on the screen (100 points long) and are drawn with debug lines just beyond the camera's near plane, so they lie over everything while covering the pixels they would cover where they stand; lines are three pixels wide. The part under the cursor, and the one being dragged, is yellow. A press within 8 points of a part drags it; the handle is tried before selection.
+- **Dragging:** a drag opens one history step on press, applies the newest change to every moved entity each frame, and commits on release, so one undo reverts it exactly. Esc during a drag cancels it (otherwise Esc selects nothing), and undo during a drag cancels it too. Moves follow the cursor's ray along the axis or across the plane; rotations follow the cursor around the ring, or across it when the ring is seen edge-on; scale follows the cursor along the axis on the screen, and never reaches zero. Several selected entities move together; a rotation turns their positions about the handle, the middle of the scale handle spreads them; an entity whose ancestor is selected moves with it only, and locked entities stay. Parents are respected: the change is made in the parent's space, so a child of a scaled, turned parent moves along the world axis that was dragged.
+- **Snapping** with the game's steps (`EditorSettings.ravendata.txt`, F5): on the world's axes the moved position lands on the 0.5 m grid, on an entity's own axes it moves in 0.5 m steps; turns go in 15° steps, scale factors in steps of 0.1. Holding the shortcut modifier (Command on a Mac, Ctrl elsewhere) during a drag turns snapping off, or on where a step is zero. Each drag logs its result ("Moved cube by 0.85, 0.00, 0.00 m", "Rotated cube by 45.0 degrees").
+- **Dragging along surfaces** (option C): a press on an entity already selected that moves on drags the selection over the surface under the cursor, whatever the tool. The pick passes through the dragged entities, their children and hidden entities. The dragged entity's bounds rest on the surface along its normal (the engine's pick now reports it, as `PickSurface`; the game's `PickHit` gains it with AA2-GP-08's contract batch, so games are not rebuilt for it now); with no surface under the cursor it slides at the height it started at. Surface drags are not snapped. A press on an entity not selected still starts a selection box, so a box can begin over the floor.
+- **Commands** added: Tool.Select, Tool.Move, Tool.Rotate, Tool.Scale and Tool.Axes, editing only. The fly keys share W, E and Q with them: while the look button is held the keys fly and no editor command runs, so the clash check leaves the fly keys out.
+- **Public headers,** additions only (no layout changes): quaternion product, inverse, axis-angle, rotation of a vector and rotation from a basis in `Transform.hpp`; `WorldPointToScreen` in `CameraView.hpp`, the inverse of `ScreenPointToRay`.
+
+**Delegated choices** (business alignment and expandability):
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| H1 | Q, W, E and R for the tools, X for the axes | The common keys of scene editors; W, E and Q fly only while looking, as they do there. *Checked against S3 at the joint review.* |
+| H2 | The move tool is selected at start | Selecting something shows what can be done with it |
+| H3 | Handles are debug lines projected just beyond the near plane, not overlay quads | Lines over everything at the right pixels with no renderer change; the overlay draws only upright rectangles. The agency's handle look can replace the shapes without touching the arithmetic |
+| H4 | World-axis moves snap to the grid, own-axis moves by steps; turns and scale factors by steps | Level layout lines things up on the grid; an entity's own axes have no grid |
+| H5 | The shortcut modifier inverts snapping while held during the drag | Section 3.5's "Ctrl inverts snapping for one drag", with Command on a Mac as for its other shortcuts; releasing it mid-drag snaps again |
+| H6 | A surface drag starts only on an entity already selected | A box started over the floor must not move the floor |
+| H7 | The dragged entity rests on the surface by its bounds along the surface's normal | "Lands on the surface": a cube sits on the floor rather than half in it |
+| H8 | Turns are made in the parent's space | Exact under parents of uniform scale. Under a non-uniformly scaled parent a child shears as it turns, as in every position, rotation and scale hierarchy; one undo restores it |
+
+**Checks (Debug unless marked).** Debug and Release build with no warnings; tests 13/13 in both (`EditorHandleTests` is new: the quaternion arithmetic against the transform's matrices; which part a pixel hits, at two pixel scales; a child of a scaled, turned parent moved 1.3 m along the world's X, snapped to the grid, turned 60° about Z with 15° steps (its axes turned and its position kept), and scaled by 1.5 along its own X, each one step that one undo restores byte for byte and redo replays; local axes, plane moves, an axis seen end-on, the middle of the scale handle with two entities, scale never reaching zero, a parent that cannot be inverted; `PhysicsTests` checks the pick's normal); the live check passes in both, once its screenshot window was widened (it captured only the first 16,000 frames, which the 4K display's faster frames outran before the scene-reload step). Driven through the macOS test driver at scale 2 (the display at 4K looking like 1920 × 1080), validation and synchronization checks on:
+
+| Check | Result |
+| --- | --- |
+| Handles | The three handles drawn on the cube over the scene at 200 pixels for 100 points; the part under the cursor yellow; local axes after X |
+| Move, undo, redo | The X arrow dragged: "Moved cube by 0.85 m" onto the grid; Command+Z put it back, Command+Shift+Z moved it again |
+| Esc during a drag | The cube followed the cursor, Esc put it back: "Cancelled the drag" |
+| Inverted snapping | Command held during the drag: "Moved cube by 0.55 m", off the grid |
+| Rotate, scale | "Rotated cube by 45.0 degrees" about the vertical, "Scaled cube by 1.50, 1.00, 1.00" |
+| Dragging along surfaces | With the select tool, the floating cube dragged across the floor came to rest on it ("Moved cube by 2.62, -0.37, -0.60 m"); the same in the probe rectangle |
+| A parented, scaled object | In Assemblies, `tip-a` (a flattened child of the stretched arm) moved 0.46 m along X with its shadow, turned 60° and scaled by 1.5 along its own X; one undo restored each |
+| The scene files unchanged | Perspective and Assemblies have the same contents after every run |
+| Validation | No validation or synchronization messages in any run |
+
+**Open:** the Windows run (Ctrl for inverted snapping, 150 %), the comparison with S3 at the joint review, terrain as a surface when terrain exists, and the agency's look for the handles.
+
+### F8 — saving (2026-12-11, built on macOS)
+
+Built on the Mac first, as F5 to F7 were; Windows builds it through the pull request's CI and checks it by hand at its next run.
+
+- **Save** (File.Save, Command+S on a Mac, Ctrl+S elsewhere): `EditorSession::Save` ends a drag held open as a step of its own, captures the edited world on the main thread, and hands it to `SceneWriter` (`Private/Editor/EditorSaving`), which encodes and writes it atomically as a background job of the engine's workers, one write at a time. When the write succeeds the unsaved mark moves to the history point the capture reflected (`EditHistory::GetSavePoint` and `MarkSaved(point)`), so an edit made while it wrote stays unsaved; a failed write is logged and nothing is marked. Each save logs the time the frame held and the job's time ("the frame held 0.1 ms for the capture, and the background encoded and wrote it in 0.6 ms"). Save writes even with nothing unsaved; a file written by an older build then takes the current component layouts, with every value kept.
+- **No self-reload:** the job calls `SceneSession::ExpectWrite` with the bytes before it writes them, and the scene session drops a watched change that brings exactly those bytes. Sections of components the build does not have were already kept by F1.
+- **Outside changes:** while the history has unsaved edits, the editor holds the scene session's reload (`SetReloadHeld`): the changed file waits unread, and the editor says so once with the two choices, File.KeepMine (Shift+Command+K) and File.LoadFile (Shift+Command+L). Keeping drops the waiting change, and the next save overwrites the file; loading applies it and starts a new history, as chosen, without the warning a lost edit gets. With nothing unsaved the scene reloads as before. A later change replaces the waiting one; a change back to the bytes last saved drops it. The play world never reloads under a running game, as before.
+- **Recovery copies** (`RecoveryStore`): in the user's own Raven folder under `Recovery/<scene ID>/`, named by their UTC time in milliseconds, so names sort by age and copying a copy keeps its time. A copy is written an interval after unsaved edits begin and then about every interval while they last, from a capture on the main thread and an encode and write on the job, and before each Play from the capture Play takes anyway. A copy is not written twice for one history point. A scene keeps its newest copies up to the limit; a successful save removes its copies; at start, copies older than the age limit are removed for every scene. The limits are the user's (`EditorUserSettings` in `Settings.ravendata.txt`: 60 s, 5 copies, 14 days by default; at least 5 s, 1 to 100 copies, 1 to 3,650 days).
+- **The recovery offer:** when the editor opens a scene with copies, the newest is compared with the file. One the file already holds is removed; otherwise the editor offers it once, with its age and the two choices, File.Recover (Shift+Command+R) and File.DiscardRecovery (Shift+Command+D). Recovering builds the edited world from the copy (`GameSession::RestoreEditScene`), starts a new history and marks it unsaved (`EditHistory::MarkUnsaved`) until a save; the copies stay until then. Discarding removes the scene's copies.
+- **Commands** added: File.Save, File.Recover, File.DiscardRecovery, File.KeepMine and File.LoadFile, editing only; the last four are available only while their question waits. Messages name the keys as the router shows them (`EditorCommands::DescribeKeys`), so a rebound key is named right.
+- **Public headers,** additions only (no layout changes): `SceneSession` gains `GetActivePath`, `ExpectWrite` and the held reload's four calls. Like F7's additions they change the game-contract hash, so games rebuild once; shipping F7 and F8 together keeps it to one rebuild.
+
+**Delegated choices** (business alignment and expandability):
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| R1 | The two questions are answered by commands with keys until M10 draws them as notices | S7's notices need M10's panels; the commands are what their buttons will run, so nothing changes underneath. *The keys are checked against S1 and S7 at the joint review.* |
+| R2 | Recovery copies in the user's own Raven folder, not the game's user-data folder | The game owns its user-data folder and ships it to players; the editor exists only in development runs |
+| R3 | A copy's time is its name | A copy moved or backed up keeps its age, and the age limit needs no file dates |
+| R4 | Save writes with nothing unsaved | An explicit save means "the file holds this now", also for a file written by an older build |
+| R5 | A drag held when Save is pressed ends as its own step | As for Play: the file and the history agree |
+| R6 | "Load the file" and recovering replace the history without the lost-edits warning | The user chose it; the warning stays for a scene replaced otherwise |
+| R7 | The limits are clamped when read | A value typed by hand cannot make the editor write every frame or keep nothing |
+
+**Checks (Debug unless marked).** Debug and Release build with no warnings; tests 14/14 in both (`EditorSavingTests` is new: a capture written by the background job, and by a writer without workers, reopens to the identical capture; a second write while one runs is refused; a failed write is reported and the next one runs; seven copies at one-minute steps keep the newest five; a copy at the same millisecond sorts after the newest; other files in a scene's folder are left alone; the age limit removes old copies of every scene and keeps new ones; a save removes a scene's copies and folder. `EditHistoryTests` adds the save point: an edit made while a save wrote stays unsaved, and a recovered world stays unsaved at every position until a save). Driven through the macOS test driver at scale 2 with the content watched, validation and synchronization checks on, the user folder in a scratch home:
+
+| Check | Result |
+| --- | --- |
+| Save, close, reopen | The cube moved 0.85 m and saved (4,934 bytes; the frame held 0.1 ms, the job took 0.6 ms); reopened and saved again, the file is byte-identical, so the reopened capture is the saved one |
+| No self-reload | No reload after any save, with the scene file watched |
+| A killed process | The cube moved, Play wrote a recovery copy, `kill -9`; the next start offered the copy "from less than a minute ago", Shift+Command+R recovered the moved cube with nothing to undo |
+| Discard | The copy, offered again on the next start, discarded: none left |
+| The timed copy | 66 s after an edit a copy was written; the save removed it |
+| An outside change, nothing unsaved | The file replaced with the sphere raised: the scene reloaded |
+| An outside change, unsaved edits | After moving the cube, the file replaced again: not reloaded, the question asked once; Shift+Command+K kept the edits; the next change waited again, Shift+Command+L loaded it with no warning and nothing to undo |
+| The scene file | Restored from version control after the runs (the runs saved it on purpose) |
+| Validation | No validation or synchronization messages in any run |
+
+**Open:** the Windows run, M10's notices for the two questions, saving while playing (the editor's keys are off while playing; the edited world does not change then), and measurement 5 (saving the 100k-entity scene) at F9.
+
+### F9 — the exit check, the Mac part (2026-12-11)
+
+The exit checklist and the measurements of section 8, as far as the Mac can take them. The budgets are measured on Windows (planning decision 19), so the numbers below are the Mac's reference, not the record; the Windows run takes measurements 1 to 6 on the minimum-spec laptop and closes the milestone.
+
+- **Added:** `EditHistoryTests` gains the hundred mixed steps (exit item 2); the undo and redo messages give their time (budget 4).
+- **Fixed:** the Windows builds had failed since F6 on a warning treated as an error (`VulkanRenderGraph.cpp`, a local `output` hiding another); renamed `writesOutput`. To find the like before Windows does, every engine and test file changed in F6 to F8 was also compiled with clang's `-Wshadow` and `-Wshorten-64-to-32`: nothing else.
+
+**Exit checklist:**
+
+| # | Item | Result |
+| --- | --- | --- |
+| 1 | Play and Stop leave the edit world byte-identical; a selection survives both | `--edit-check` in Release: byte-identical after 300 played frames in Samples' Perspective (the game changed 3 sections of its copy) and Arena (11), and after 120 in the 100k scene (3). The selected cube stays selected, outline and handle, after Play and Stop |
+| 2 | One hundred mixed steps undo and redo to byte-identical captures | `EditHistoryTests`: one hundred steps of all six kinds from a fixed seed (values set, components added and removed, entities created, reparented, renamed and destroyed), each capture matched on the way back and forward again |
+| 3 | A throwing game system, a failed game reload and a failed asset reload lose no unsaved work | With the cube moved and unsaved: the game rebuilt with a system that throws during play ("Game system 'Rotators' failed … Suspended"), a game build that does not compile ("Game build failed; keeping active code"), the module rebuilt again, and a texture replaced by a file that is not a PNG ("Cannot reload image"); Save then wrote the same bytes as the earlier save of the moved cube |
+| 4 | A killed process offers its recovery copy, within the limits | F8: offered and recovered after `kill -9`; the count and age limits in `EditorSavingTests` |
+| 5 | Korean through the IME, Arabic and Latin text | F3 on Windows with the Microsoft Korean IME. The Mac's IME was checked only with a simulated one (macOS backends, 2026-12-10) |
+| 6 | A player build cannot open the editor | The macOS Arena player (`BuildPlayer.py --profile arena`) started with `--edit --edit-check --ui-probe` ran the game; Control+F8, F8 and Command+S opened nothing |
+| 7 | Every measurement recorded and inside its target | Windows (below) |
+| 8 | Every test passes; CI passes on Windows, macOS and Linux | 14/14 in Debug and Release on the Mac. CI: Windows fixed as above, to be confirmed by its run; Linux still stops at the missing `Platform::FillRandomBytes` |
+
+**Measurements, Mac reference (M1 Pro, Release, display at scale 2):**
+
+| # | Measurement | Target (Windows) | Mac |
+| --- | --- | --- | --- |
+| 3 | Play to first played frame, 100k scene (200,257 entities) | ≤ 1.0 s | Copy 336 ms, first played frame 354 ms after Play; Stop 208 ms with the check's captures (Windows F1: 581 ms) |
+| 4 | Undo or redo of a single-entity step | Within one frame | 0.01 ms, in the 100k scene |
+| 5 | Save of the 100k scene: time the frame is held | ≤ the capture time alone | Held 68.7 ms, which is the capture; the job encoded and wrote 27,697,507 bytes in 108 ms. A save of the unchanged scene is its file, byte for byte |
+| 1, 2, 6 | Editor UI time, edit-mode frame rate, 50k steady state | Section 8 | Windows only |
+
+**Open, for the Windows run:** measurements 1 to 6 on the minimum-spec laptop; the hand checks of F5 to F8; CI on Windows with the fix; then the joint review (S1 to S7 against the delegated choices) and the milestone's close. Linux's `FillRandomBytes` is the one known CI failure left.
+
+### F9 — the close-out kit (2026-12-11)
+
+What the Windows run needs to close M9 in one sitting, built and run on the Mac.
+
+- **`scripts/Test-Editor.py`** drives the editor through `RavenHost` on Windows and macOS and replaces the F5–F8 hand runs and the Mac part's scratch scripts. It builds a source snapshot with the generated 100k scene (as the benchmarks do), so the scenes it saves are the snapshot's, then runs seven checks and writes `out/editor-check-*/summary.md`: Play and Stop byte-identical in Samples, Arena and the 100k scene with measurement 3 (exit 1); the editing keys, a click selection, a handle drag with undo, redo and Esc, the selection kept through Play and Stop, a save with no self-reload and a reopened save of the same bytes (F5–F8, exit 1, measurement 4); a killed process's copy recovered and, in a second round, discarded (exit 4); an outside change reloading, then waiting behind unsaved edits, kept and loaded (F8); Ctrl+F8 opening the editor from a running game (F5); the 100k scene's save and undo times (measurements 4 and 5); and a built Arena player ignoring every editor option and key (exit 6). The window is 1280 × 720 pixels in every run, so the scene's entities fall on the same pixels on every display; handle positions follow the display scale the driver reports.
+- **`--user-settings <folder>`** (development builds only) puts the user's own Raven folder somewhere else for one run. Windows reads that folder from the system, not from the environment, so without it a test's keys and recovery copies would land in the developer's own.
+- **The drivers** gain held modifiers, drags and pointer moves, and the display scale: `MacTestDriver.m` with `mods`, `mouse` and `scale`; the Windows driver posts the modifier keys, mouse moves and buttons with their flags, and reads the window's DPI. The tracked Mac driver now does what the scratch one did in F5–F8. *The Windows side is written, not yet run.*
+- **`Benchmark3D.py showcase --edit`** measures in edit mode (measurement 2), and every showcase result now holds each pass's GPU time by name.
+- **Linux's `FillRandomBytes`** (`Platform/Linux/LinuxRandom.cpp`, `getrandom`), the one link error in CI's Linux job.
+
+**Checks (Mac, Release).** A run from a fresh snapshot passed all 21 results: Play and Stop byte-identical in the three scenes (Arena's game changed 12 sections); measurement 3 at 447 ms (copy 426 ms, Stop 247 ms); every F5–F8 item; the reopened save `e271593ec461`, the same bytes as the hand run; measurement 4 at 0.01 ms (small scene) and 0.02 ms (100k); measurement 5 held 59.1 ms for the capture while the job wrote 27,697,507 bytes in 107 ms; the player check. Measurement 2's Mac reading is in [GlobalIlluminationDesign.md, section 9](GlobalIlluminationDesign.md#9-the-mac-before-gi-2026-12-11): edit mode costs nothing over play.
+
+**The Windows run, in order:**
+
+```powershell
+python scripts/Test-Editor.py --preset x64-release
+python scripts/Benchmark3D.py showcase m9-edit --edit
+python scripts/Benchmark3D.py scale m9-50k --meshes 50000 --layout field --animation all --lights 256 --shadowed 8
+```
+
+Then by hand: Korean through the IME in the `--ui-probe` fields (exit 5), Control+Z with a rebound key in a second game, and clicks at 150 % and 200 % display scale. The 50k case's options are V10's lit field; compare with its record for measurement 6. Measurement 1 stands from F4 unless the widget screen changed.

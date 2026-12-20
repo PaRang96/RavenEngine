@@ -97,6 +97,9 @@ namespace Raven
 		// sounds and the screen mask are dropped and the simulation streams are seeded again. Game phases run while a
 		// play world is set and stop without one. The world must outlive its use here.
 		void SetPlayWorld(PlayWorld* world);
+		// Replaces the edited world with one built from scene bytes (the editor's recovery copy), while editing. False,
+		// logged, when the bytes do not build; the world stays.
+		bool RestoreEditScene(std::span<const std::byte> bytes);
 		// The active world's pick world, or null without one.
 		PickWorld* GetPicking() const noexcept;
 		const AssetCatalog& GetCatalog() const noexcept;
@@ -148,7 +151,7 @@ namespace Raven
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
 		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance, of an entity skip does
 		// not pass through.
-		std::optional<PickHit> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
+		std::optional<PickSurface> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
 		// The camera the active scene draws with: the active one, or else the first; null without one.
 		ECS::Entity GetSceneCamera();
 		// The world box (minimum, maximum) around an entity's static mesh as drawn, or none while the mesh is not drawable.

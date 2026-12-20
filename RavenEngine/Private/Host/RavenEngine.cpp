@@ -217,7 +217,8 @@ namespace
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
 		"[--sharpening <0-1>] [--quality low|medium|high] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
-		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--<game option>...]";
+		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
+		"[--<game option>...]";
 }
 
 int main(int argc, char* argv[])
@@ -233,6 +234,7 @@ int main(int argc, char* argv[])
 		const bool playerBuild = player.has_value();
 		std::string game = playerBuild ? player->Game : std::string(GameBuild::DefaultGame);
 		bool noWatch = playerBuild;
+		std::filesystem::path userSettings;
 		PresentationOptions presentation;
 		ApplicationConfig config;
 		for (int index = 1; index < argc; ++index)
@@ -297,6 +299,14 @@ int main(int argc, char* argv[])
 			}
 			else if (option == "--ui-probe" && !playerBuild)
 				config.UiProbe = true;
+			// A folder in place of the user's own Raven folder, so a test run's keys and recovery copies never reach
+			// the developer's (scripts/Test-Editor.py; Windows reads that folder from the system, not the environment).
+			else if (option == "--user-settings" && !playerBuild)
+			{
+				if (++index == argc)
+					throw std::invalid_argument("--user-settings expects a folder");
+				userSettings = std::filesystem::absolute(PathFromUtf8(argv[index]));
+			}
 			else if (option == "--view-rect" && !playerBuild)
 			{
 				if (index + 4 >= argc)
@@ -357,7 +367,7 @@ int main(int argc, char* argv[])
 		{
 			try
 			{
-				config.UserSettingsRoot = Paths::GetUserDataDirectory() / "RavenEngine";
+				config.UserSettingsRoot = userSettings.empty() ? Paths::GetUserDataDirectory() / "RavenEngine" : userSettings;
 			}
 			catch (const std::exception& error)
 			{

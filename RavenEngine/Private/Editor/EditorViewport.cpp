@@ -1,6 +1,7 @@
 #include "Editor/EditorViewport.hpp"
 
 #include "Core/GameSession.hpp"
+#include "Editor/EditorSession.hpp"
 #include "Input/Shortcuts.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
@@ -14,6 +15,8 @@
 #include <cmath>
 #include <format>
 #include <limits>
+#include <numbers>
+#include <stdexcept>
 
 namespace Raven
 {
@@ -58,6 +61,12 @@ namespace Raven
 		constexpr std::uint32_t MarkerSelected = 0xff0060ffu;
 		constexpr std::uint32_t MarkerLocked = 0xff505050u;
 		constexpr std::uint32_t Box = 0xffffffffu;
+		// The handles' axes, the middle of the scale handle, and the part under the cursor or being dragged.
+		constexpr std::uint32_t HandleX = 0xff1818e0u;
+		constexpr std::uint32_t HandleY = 0xff18c018u;
+		constexpr std::uint32_t HandleZ = 0xffe03818u;
+		constexpr std::uint32_t HandleCenter = 0xffd0d0d0u;
+		constexpr std::uint32_t HandleActive = 0xff00e0ffu;
 		// The grid: one line a metre, a brighter one every ten, out to this many metres around the pivot.
 		constexpr int GridReach = 50;
 		// A marker's arms, in pixels on the screen.
@@ -77,6 +86,30 @@ namespace Raven
 		{
 			lines.push_back({ from, color });
 			lines.push_back({ to, color });
+		}
+
+		std::uint32_t HandleColor(HandlePart part) noexcept
+		{
+			switch (part)
+			{
+			case HandlePart::AxisX: case HandlePart::PlaneX: return HandleX;
+			case HandlePart::AxisY: case HandlePart::PlaneY: return HandleY;
+			case HandlePart::AxisZ: case HandlePart::PlaneZ: return HandleZ;
+			default: return HandleCenter;
+			}
+		}
+
+		// A quarter as bright (in linear values), for the far half of a ring.
+		std::uint32_t Dimmed(std::uint32_t color) noexcept
+		{
+			return (color & 0xff000000u) | ((color >> 2) & 0x003f3f3fu);
+		}
+
+		bool SameChange(const HandleChange& left, const HandleChange& right) noexcept
+		{
+			const auto same = [](Vec3 a, Vec3 b) { return a.X == b.X && a.Y == b.Y && a.Z == b.Z; };
+			return same(left.Move, right.Move) && same(left.Scale, right.Scale) && left.Rotate.X == right.Rotate.X &&
+				left.Rotate.Y == right.Rotate.Y && left.Rotate.Z == right.Rotate.Z && left.Rotate.W == right.Rotate.W;
 		}
 
 		// A point a little beyond the near plane under a pixel of the view rectangle, so lines drawn there lie over the scene.
@@ -162,9 +195,22 @@ namespace Raven
 		if (m_Camera.GetFlySpeed() != speed)
 			Log(LogLevel::Info, std::format("Fly speed: {:.2f} m/s", m_Camera.GetFlySpeed()));
 
-		// A selection press starts a gesture where the button went down; it follows the cursor until release.
+		// A drag follows the cursor until release. It is over when its step closed under it (an undo, Play).
+		auto& history = m_Editor.GetHistory();
+		if (m_Drag && !history.IsOpen())
+			m_Drag.reset();
+		const bool held = down(Select) || down(SelectToggle);
+		if (m_Drag)
+		{
+			FollowDrag(input, session);
+			if (m_Drag && !held)
+				FinishDrag();
+		}
+
+		// A press on the handle drags it (the shortcut modifier inverts snapping); any other press starts a selection
+		// gesture where the button went down, which follows the cursor until release.
 		const bool toggle = router.WasEnginePressed(EditorInput::Context, SelectToggle);
-		if (toggle || router.WasEnginePressed(EditorInput::Context, Select))
+		if (!m_Drag && (toggle || router.WasEnginePressed(EditorInput::Context, Select)))
 		{
 			Gesture gesture;
 			gesture.Toggle = toggle;
@@ -176,7 +222,20 @@ namespace Raven
 					gesture.StartX = gesture.EndX = event.X;
 					gesture.StartY = gesture.EndY = event.Y;
 				}
-			m_Gesture = gesture;
+			const auto press = ToView(gesture.StartX, gesture.StartY);
+			const auto frame = m_Rendered && m_Tool != EditorTool::Select ? GetHandleFrame(scene) : std::nullopt;
+			const auto part = frame ? EditorHandles::HitTest(m_Tool, *frame, GetHandleView(), press) : HandlePart::None;
+			if (part != HandlePart::None)
+				StartHandleDrag(part, press, scene);
+			else
+			{
+				// A plain press on a selected entity that can move may become a drag over the surfaces.
+				if (!toggle && m_Rendered)
+					if (const auto hit = HitAt(press, *m_Rendered, session); !hit.IsNull())
+						if (const auto id = scene.GetRef(hit); Contains(m_Selection, id) && !IsLocked(id))
+							gesture.Body = id;
+				m_Gesture = gesture;
+			}
 		}
 		if (m_Gesture && !m_Gesture->Finished)
 		{
@@ -187,8 +246,24 @@ namespace Raven
 			}
 			m_Gesture->Box = m_Gesture->Box || std::hypot(m_Gesture->EndX - m_Gesture->StartX,
 				m_Gesture->EndY - m_Gesture->StartY) > DragPixels;
-			m_Gesture->Finished = !down(Select) && !down(SelectToggle);
+			m_Gesture->Finished = !held;
+			if (m_Gesture->Box && !m_Gesture->Finished && !m_Gesture->Body.IsNull())
+			{
+				const auto body = m_Gesture->Body;
+				m_Gesture.reset();
+				StartSurfaceDrag(body, scene, session);
+				FollowDrag(input, session);
+			}
 		}
+
+		// The handle part under the cursor, or the one being dragged, is drawn highlighted.
+		m_Hover = HandlePart::None;
+		if (m_Drag && m_Drag->Handle)
+			m_Hover = m_Drag->Handle->GetPart();
+		else if (!m_Drag && !m_Gesture && m_Rendered && m_Tool != EditorTool::Select && input.HasCursorPosition &&
+			!navigation.Look && !navigation.Orbit && !navigation.Pan)
+			if (const auto frame = GetHandleFrame(scene))
+				m_Hover = EditorHandles::HitTest(m_Tool, *frame, GetHandleView(), ToView(input.CursorX, input.CursorY));
 
 		// The render world draws the selection's outline and leaves out hidden entities; it hears only of changes.
 		std::vector<ECS::Entity> selected;
@@ -216,9 +291,11 @@ namespace Raven
 	}
 
 	void EditorViewport::AfterRender(const VulkanContext::RenderedCameraView& rendered, std::uint32_t framebufferWidth,
-		std::uint32_t framebufferHeight, std::uint32_t drawableWidth, std::uint32_t drawableHeight, GameSession& session)
+		std::uint32_t framebufferHeight, std::uint32_t drawableWidth, std::uint32_t drawableHeight, float contentScale,
+		GameSession& session)
 	{
 		m_Rendered = rendered;
+		m_ContentScale = contentScale > 0.0f && std::isfinite(contentScale) ? contentScale : 1.0f;
 		if (framebufferWidth != 0 && framebufferHeight != 0)
 		{
 			m_ScaleX = static_cast<double>(drawableWidth) / framebufferWidth;
@@ -247,19 +324,16 @@ namespace Raven
 
 	std::optional<ViewPoint> EditorViewport::Project(const VulkanContext::RenderedCameraView& rendered, Vec3 point) noexcept
 	{
-		const Vec4 clip = rendered.Camera.Projection * (rendered.Camera.View * Vec4{ point.X, point.Y, point.Z, 1.0f });
-		if (!(clip.W > 0.0f))
-			return std::nullopt;
-		// The inverse of ScreenPointToRay's pixel to clip mapping.
-		return ViewPoint{ (clip.X / clip.W + 1.0) * 0.5 * rendered.Width, (clip.Y / clip.W + 1.0) * 0.5 * rendered.Height };
+		return WorldPointToScreen(rendered.Camera, rendered.Width, rendered.Height, point);
 	}
 
-	void EditorViewport::Click(const Gesture& gesture, const VulkanContext::RenderedCameraView& rendered, GameSession& session)
+	ECS::Entity EditorViewport::HitAt(ViewPoint point, const VulkanContext::RenderedCameraView& rendered,
+		GameSession& session) const
 	{
 		auto& scene = session.GetScene();
-		const auto ray = ScreenPointToRay(rendered.Camera, rendered.Width, rendered.Height, gesture.StartX, gesture.StartY);
+		const auto ray = ScreenPointToRay(rendered.Camera, rendered.Width, rendered.Height, point.X, point.Y);
 		if (!ray)
-			return;
+			return {};
 		const float reach = RayDistanceToFarPlane(rendered.Camera, *ray, EditorCamera::FarPlane).value_or(EditorCamera::FarPlane);
 		// The nearest of the mesh under the cursor and the markers of entities without a mesh near it.
 		ECS::Entity hit;
@@ -276,7 +350,7 @@ namespace Raven
 					return true;
 				const Vec3 position = PositionOf(placed.World);
 				const auto pixel = Project(rendered, position);
-				if (!pixel || std::hypot(pixel->X - gesture.StartX, pixel->Y - gesture.StartY) > MarkerPickPixels)
+				if (!pixel || std::hypot(pixel->X - point.X, pixel->Y - point.Y) > MarkerPickPixels)
 					return true;
 				const float distance = Dot(position - ray->Origin, ray->Direction);
 				if (distance >= 0.0f && distance < nearest)
@@ -286,6 +360,13 @@ namespace Raven
 				}
 				return true;
 			});
+		return hit;
+	}
+
+	void EditorViewport::Click(const Gesture& gesture, const VulkanContext::RenderedCameraView& rendered, GameSession& session)
+	{
+		auto& scene = session.GetScene();
+		const auto hit = HitAt({ gesture.StartX, gesture.StartY }, rendered, session);
 		const auto id = hit.IsNull() ? ECS::EntityRef{} : scene.GetRef(hit);
 		if (gesture.Toggle)
 		{
@@ -435,6 +516,7 @@ namespace Raven
 				AddLine(lines, *d, *a, Box);
 			}
 		}
+		AddHandleLines(lines, scene);
 	}
 
 	void EditorViewport::FrameSelection(GameSession& session)
@@ -472,6 +554,11 @@ namespace Raven
 
 	void EditorViewport::ClearSelection()
 	{
+		if (m_Drag)
+		{
+			CancelDrag();
+			return;
+		}
 		m_Selection.clear();
 		Log(LogLevel::Info, "Selected nothing");
 	}
@@ -517,5 +604,295 @@ namespace Raven
 	{
 		m_Grid = !m_Grid;
 		Log(LogLevel::Info, m_Grid ? "Grid on" : "Grid off");
+	}
+
+	void EditorViewport::SetTool(EditorTool tool)
+	{
+		if (m_Drag)
+			return;
+		m_Tool = tool;
+		constexpr const char* Names[]{ "Select", "Move", "Rotate", "Scale" };
+		Log(LogLevel::Info, std::format("Tool: {}", Names[static_cast<std::size_t>(tool)]));
+	}
+
+	void EditorViewport::ToggleHandleSpace()
+	{
+		if (m_Drag)
+			return;
+		m_Space = m_Space == HandleSpace::World ? HandleSpace::Local : HandleSpace::World;
+		Log(LogLevel::Info, m_Space == HandleSpace::World ? "Handle axes: world" : "Handle axes: local");
+	}
+
+	std::optional<HandleFrame> EditorViewport::GetHandleFrame(Scene& scene) const
+	{
+		for (auto id = m_Selection.rbegin(); id != m_Selection.rend(); ++id)
+		{
+			const auto entity = scene.Resolve(*id);
+			if (entity.IsNull() || IsLocked(*id) || !scene.FindComponent<ECS::TransformComponent>(entity))
+				continue;
+			// Scaling follows the entity's own axes, which its scale is along.
+			return EditorHandles::MakeFrame(scene.GetWorldTransform(entity),
+				m_Tool == EditorTool::Scale ? HandleSpace::Local : m_Space);
+		}
+		return std::nullopt;
+	}
+
+	std::vector<EditorViewport::DragTarget> EditorViewport::GetDragTargets(Scene& scene) const
+	{
+		const auto movable = [&](ECS::EntityRef id, ECS::Entity entity)
+		{
+			return !entity.IsNull() && !IsLocked(id) && scene.FindComponent<ECS::TransformComponent>(entity);
+		};
+		std::vector<DragTarget> targets;
+		for (const auto id : m_Selection)
+		{
+			const auto entity = scene.Resolve(id);
+			if (!movable(id, entity))
+				continue;
+			// A selected ancestor moves this one already.
+			bool nested = false;
+			for (auto parent = scene.GetParent(entity); !parent.IsNull() && !nested; parent = scene.GetParent(parent))
+			{
+				const auto parentId = scene.GetRef(parent);
+				nested = Contains(m_Selection, parentId) && movable(parentId, parent);
+			}
+			if (nested)
+				continue;
+			const auto parent = scene.GetParent(entity);
+			targets.push_back({ id, { *scene.FindComponent<ECS::TransformComponent>(entity), scene.GetWorldTransform(entity),
+				parent.IsNull() ? Mat4::Identity() : scene.GetWorldTransform(parent) } });
+		}
+		return targets;
+	}
+
+	HandleView EditorViewport::GetHandleView() const
+	{
+		HandleView view;
+		if (m_Rendered)
+		{
+			view.Camera = m_Rendered->Camera;
+			view.Width = m_Rendered->Width;
+			view.Height = m_Rendered->Height;
+		}
+		view.PixelScale = m_ContentScale;
+		return view;
+	}
+
+	HandleSnap EditorViewport::GetSnap(const InputState& input) const
+	{
+		// The game's steps; the shortcut modifier held turns them off, or, where a step is off, on at its default.
+		const auto& settings = m_Editor.GetGameSettings();
+		const EditorGameSettings defaults;
+		const bool invert = (input.GetModifiers() & ShortcutModifier) != Modifier::None;
+		const auto step = [invert](float value, float fallback)
+		{
+			const float set = value > 0.0f && std::isfinite(value) ? value : 0.0f;
+			return invert ? (set > 0.0f ? 0.0f : fallback) : set;
+		};
+		return { step(settings.MoveSnap, defaults.MoveSnap),
+			step(settings.RotateSnapDegrees, defaults.RotateSnapDegrees) * std::numbers::pi_v<float> / 180.0f,
+			step(settings.ScaleSnap, defaults.ScaleSnap) };
+	}
+
+	void EditorViewport::StartHandleDrag(HandlePart part, ViewPoint start, Scene& scene)
+	{
+		auto& history = m_Editor.GetHistory();
+		auto targets = GetDragTargets(scene);
+		const auto frame = GetHandleFrame(scene);
+		if (targets.empty() || !frame || history.IsOpen())
+			return;
+		Drag drag;
+		drag.Handle.emplace(m_Tool, part, *frame, GetHandleView(), start);
+		drag.Frame = *frame;
+		drag.Targets = std::move(targets);
+		drag.Name = drag.Targets.size() == 1 ? scene.GetLabel(scene.Resolve(drag.Targets.front().Id)) :
+			std::format("{} entities", drag.Targets.size());
+		const char* key = m_Tool == EditorTool::Move ? "Move {0}" : m_Tool == EditorTool::Rotate ? "Rotate {0}" : "Scale {0}";
+		history.Begin({ key, { drag.Name } });
+		m_Drag = std::move(drag);
+	}
+
+	void EditorViewport::StartSurfaceDrag(ECS::EntityRef body, Scene& scene, GameSession& session)
+	{
+		auto& history = m_Editor.GetHistory();
+		auto targets = GetDragTargets(scene);
+		const auto entity = scene.Resolve(body);
+		if (targets.empty() || entity.IsNull() || history.IsOpen())
+			return;
+		Drag drag;
+		drag.Primary = body;
+		drag.PrimaryStart = PositionOf(scene.GetWorldTransform(entity));
+		drag.Frame.Origin = drag.PrimaryStart;
+		if (const auto bounds = session.GetMeshBounds(entity))
+		{
+			drag.BoundsLow = bounds->first - drag.PrimaryStart;
+			drag.BoundsHigh = bounds->second - drag.PrimaryStart;
+		}
+		drag.Targets = std::move(targets);
+		drag.Name = drag.Targets.size() == 1 ? scene.GetLabel(entity) : std::format("{} entities", drag.Targets.size());
+		history.Begin({ "Move {0}", { drag.Name } });
+		m_Drag = std::move(drag);
+	}
+
+	void EditorViewport::FollowDrag(const InputState& input, GameSession& session)
+	{
+		if (!m_Drag || !m_Rendered || !input.HasCursorPosition)
+			return;
+		auto& scene = session.GetScene();
+		const auto cursor = ToView(input.CursorX, input.CursorY);
+		std::optional<HandleChange> change;
+		if (m_Drag->Handle)
+			change = m_Drag->Handle->Follow(GetHandleView(), cursor, GetSnap(input));
+		else
+		{
+			// Over the surface under the cursor, passing through the dragged entities and their children; over the
+			// level the entity started at where there is none.
+			const auto& rendered = *m_Rendered;
+			const auto ray = ScreenPointToRay(rendered.Camera, rendered.Width, rendered.Height,
+				std::clamp(cursor.X, 0.0, rendered.Width - 0.001), std::clamp(cursor.Y, 0.0, rendered.Height - 0.001));
+			if (!ray)
+				return;
+			const auto dragged = [&](ECS::Entity entity)
+			{
+				if (IsHidden(scene.GetRef(entity)))
+					return true;
+				for (auto at = entity; !at.IsNull(); at = scene.GetParent(at))
+				{
+					const auto id = scene.GetRef(at);
+					if (std::any_of(m_Drag->Targets.begin(), m_Drag->Targets.end(),
+						[&](const DragTarget& target) { return target.Id == id; }))
+						return true;
+				}
+				return false;
+			};
+			const float reach = RayDistanceToFarPlane(rendered.Camera, *ray, EditorCamera::FarPlane)
+				.value_or(EditorCamera::FarPlane);
+			Vec3 target;
+			if (const auto hit = session.Pick(*ray, reach, dragged))
+			{
+				// The bounds' deepest corner against the surface rests on it.
+				float lift = 0.0f;
+				for (int corner = 0; corner < 8; ++corner)
+				{
+					const Vec3 offset{ (corner & 1) ? m_Drag->BoundsHigh.X : m_Drag->BoundsLow.X,
+						(corner & 2) ? m_Drag->BoundsHigh.Y : m_Drag->BoundsLow.Y,
+						(corner & 4) ? m_Drag->BoundsHigh.Z : m_Drag->BoundsLow.Z };
+					lift = std::max(lift, -Dot(offset, hit->Normal));
+				}
+				target = ray->Origin + ray->Direction * hit->Distance + hit->Normal * lift;
+			}
+			else
+			{
+				const float across = ray->Direction.Z;
+				const float distance = std::abs(across) > 1.0e-4f ? (m_Drag->PrimaryStart.Z - ray->Origin.Z) / across : -1.0f;
+				if (!(distance > 0.0f) || distance > reach)
+					return;
+				target = ray->Origin + ray->Direction * distance;
+			}
+			change = HandleChange{};
+			change->Move = target - m_Drag->PrimaryStart;
+		}
+		if (!change || (m_Drag->Applied && SameChange(*m_Drag->Applied, *change)))
+			return;
+		ApplyDrag(*change);
+	}
+
+	void EditorViewport::ApplyDrag(const HandleChange& change)
+	{
+		auto& history = m_Editor.GetHistory();
+		try
+		{
+			for (const auto& target : m_Drag->Targets)
+				if (const auto placed = EditorHandles::Apply(change, m_Drag->Frame, target.Start))
+					history.Apply(EditCommand::Set<ECS::TransformComponent>(target.Id, *placed));
+			m_Drag->Applied = change;
+		}
+		catch (const std::invalid_argument& error)
+		{
+			Log(LogLevel::Warning, std::format("The drag of {} stopped: {}", m_Drag->Name, error.what()));
+			CancelDrag();
+		}
+	}
+
+	void EditorViewport::FinishDrag()
+	{
+		auto drag = std::move(*m_Drag);
+		m_Drag.reset();
+		m_Editor.GetHistory().Commit();
+		if (!drag.Applied)
+			return;
+		const auto& change = *drag.Applied;
+		const auto tool = drag.Handle ? drag.Handle->GetTool() : EditorTool::Move;
+		if (tool == EditorTool::Move)
+			Log(LogLevel::Info, std::format("Moved {} by {:.2f}, {:.2f}, {:.2f} m", drag.Name, change.Move.X, change.Move.Y,
+				change.Move.Z));
+		else if (tool == EditorTool::Rotate)
+		{
+			const float sine = std::sqrt(change.Rotate.X * change.Rotate.X + change.Rotate.Y * change.Rotate.Y +
+				change.Rotate.Z * change.Rotate.Z);
+			Log(LogLevel::Info, std::format("Rotated {} by {:.1f} degrees", drag.Name,
+				2.0f * std::atan2(sine, std::abs(change.Rotate.W)) * 180.0f / std::numbers::pi_v<float>));
+		}
+		else
+			Log(LogLevel::Info, std::format("Scaled {} by {:.2f}, {:.2f}, {:.2f}", drag.Name, change.Scale.X, change.Scale.Y,
+				change.Scale.Z));
+	}
+
+	void EditorViewport::CancelDrag()
+	{
+		m_Drag.reset();
+		auto& history = m_Editor.GetHistory();
+		if (history.IsOpen())
+			history.Cancel();
+		Log(LogLevel::Info, "Cancelled the drag");
+	}
+
+	void EditorViewport::AddHandleLines(std::vector<DebugLineVertex>& lines, Scene& scene) const
+	{
+		if (m_Tool == EditorTool::Select || !m_Rendered || m_Rendered->Height == 0)
+			return;
+		const auto frame = GetHandleFrame(scene);
+		if (!frame)
+			return;
+		// Drawn with this frame's camera, just beyond its near plane: over everything, at the pixels the handle covers.
+		HandleView view = GetHandleView();
+		view.Camera = m_Camera.GetView(static_cast<float>(m_Rendered->Width) / static_cast<float>(m_Rendered->Height));
+		const Vec3 eye = m_Camera.GetEye();
+		const Vec3 forward = m_Camera.GetForward();
+		const bool perspective = m_Camera.GetMode() == EditorViewMode::Perspective;
+		constexpr float Depth = EditorCamera::NearPlane * 2.0f;
+		const auto onTop = [&](Vec3 point) -> std::optional<Vec3>
+		{
+			const float depth = Dot(point - eye, forward);
+			if (!(depth > EditorCamera::NearPlane) || !std::isfinite(depth))
+				return std::nullopt;
+			return perspective ? eye + (point - eye) * (Depth / depth) : point - forward * (depth - Depth);
+		};
+		const float pixel = EditorHandles::WorldPerPixel(view, eye + forward * Depth);
+		for (const auto& shape : EditorHandles::Build(m_Tool, *frame, view))
+		{
+			const auto color = shape.Part == m_Hover ? HandleActive : HandleColor(shape.Part);
+			// Lines three pixels wide, but the squares' outlines.
+			const int width = shape.Filled ? 1 : 3;
+			const std::size_t count = shape.Closed ? shape.Points.size() : shape.Points.size() - 1;
+			for (std::size_t index = 0; index < count; ++index)
+			{
+				const Vec3 from = shape.Points[index];
+				const Vec3 to = shape.Points[(index + 1) % shape.Points.size()];
+				const auto a = onTop(from);
+				const auto b = onTop(to);
+				if (!a || !b)
+					continue;
+				// A ring's far half is dimmer.
+				const bool far = m_Tool == EditorTool::Rotate && Dot((from + to) * 0.5f - frame->Origin, eye - frame->Origin) < 0.0f;
+				const auto shade = far && shape.Part != m_Hover ? Dimmed(color) : color;
+				const auto side = TryNormalize(Cross(*b - *a, forward));
+				for (int offset = -(width / 2); offset <= width / 2; ++offset)
+				{
+					const Vec3 shift = side ? *side * (pixel * static_cast<float>(offset)) : Vec3{};
+					AddLine(lines, *a + shift, *b + shift, shade);
+				}
+			}
+		}
 	}
 }

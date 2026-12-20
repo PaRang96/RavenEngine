@@ -152,7 +152,7 @@ namespace Raven
 		m_Cut = true;
 	}
 
-	CameraView EditorCamera::TakeView(float aspect)
+	CameraView EditorCamera::GetView(float aspect) const
 	{
 		const Vec3 eye = GetEye();
 		CameraView view;
@@ -160,6 +160,12 @@ namespace Raven
 		view.Projection = m_Mode == EditorViewMode::Perspective ?
 			PerspectiveVulkanRH(VerticalFov, aspect, NearPlane, FarPlane) :
 			OrthographicVulkanRH(m_OrthographicHeight, aspect, NearPlane, FarPlane);
+		return view;
+	}
+
+	CameraView EditorCamera::TakeView(float aspect)
+	{
+		auto view = GetView(aspect);
 		view.Cut = std::exchange(m_Cut, false);
 		return view;
 	}

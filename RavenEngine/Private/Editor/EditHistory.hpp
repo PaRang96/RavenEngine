@@ -137,7 +137,13 @@ namespace Raven
 
 		// The unsaved mark: the scene differs from the last save (or Reset) by the steps between them.
 		RAVEN_API bool IsDirty() const noexcept;
+		// The history position a capture taken now reflects (an open step excluded): a save that finishes later marks
+		// this point, so edits made while it wrote stay unsaved.
+		RAVEN_API std::uint64_t GetSavePoint() const noexcept;
 		RAVEN_API void MarkSaved() noexcept;
+		RAVEN_API void MarkSaved(std::uint64_t point) noexcept;
+		// The scene differs from its file at every position, until a save (a recovered copy).
+		RAVEN_API void MarkUnsaved() noexcept;
 
 		// A value typed by hand during play (decision 5b): the inspector writes it to the play world itself and lists
 		// it here, never in the history. A later value for the same field replaces the earlier one.

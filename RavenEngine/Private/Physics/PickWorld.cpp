@@ -434,7 +434,7 @@ namespace Raven
 		m_Impl->Stats = {};
 	}
 
-	std::optional<PickHit> PickWorld::Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
+	std::optional<PickSurface> PickWorld::Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
 		const Ray& ray, float maxDistance, const PickSkip& skip)
 	{
 		if (!std::isfinite(maxDistance) || maxDistance < 0.0f)
@@ -535,15 +535,23 @@ namespace Raven
 		const JPH::BodyFilter everyBody;
 		world.System->GetNarrowPhaseQueryNoLock().CastRay(cast, settings, collector, {}, {},
 			skip ? static_cast<const JPH::BodyFilter&>(skipFilter) : everyBody);
-		std::optional<PickHit> result;
+		std::optional<PickSurface> result;
 		if (collector.HadHit())
 		{
 			JPH::BodyLockRead lock(world.System->GetBodyLockInterfaceNoLock(), collector.mHit.mBodyID);
 			if (lock.Succeeded())
 			{
-				const auto entity = scene.Resolve(ECS::EntityRef{ lock.GetBody().GetUserData() });
+				const auto& body = lock.GetBody();
+				const auto entity = scene.Resolve(ECS::EntityRef{ body.GetUserData() });
 				if (!entity.IsNull())
-					result = PickHit{ entity, collector.mHit.mFraction * maxDistance };
+				{
+					Vec3 normal = FromJolt(body.GetWorldSpaceSurfaceNormal(collector.mHit.mSubShapeID2,
+						cast.GetPointOnRay(collector.mHit.mFraction)));
+					// Both faces count, so a back face's normal is turned toward the ray.
+					if (Dot(normal, ray.Direction) > 0.0f)
+						normal = normal * -1.0f;
+					result = PickSurface{ { entity, collector.mHit.mFraction * maxDistance }, normal };
+				}
 			}
 		}
 		world.Stats.QueryNanoseconds = Nanoseconds(Clock::now() - queryStart);

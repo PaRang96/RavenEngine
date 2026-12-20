@@ -35,6 +35,13 @@ namespace Raven
 	// True for an entity a pick passes through, such as one the editor locked (docs/EditorDesign.md, section 3.5).
 	using PickSkip = std::function<bool(ECS::Entity)>;
 
+	// A hit with the surface's unit normal, facing the ray's origin: what the editor rests dragged entities on
+	// (docs/EditorDesign.md, F7). Games receive the PickHit part; its normal joins PickHit with AA2-GP-08's contract batch.
+	struct PickSurface : PickHit
+	{
+		Vec3 Normal{};
+	};
+
 	struct PickStats
 	{
 		std::uint32_t Bodies = 0;
@@ -63,7 +70,7 @@ namespace Raven
 		// The closest mesh hit within maxDistance, both triangle faces counted, of an entity skip does not pass
 		// through (every entity without skip). Throws std::invalid_argument for a non-finite or negative distance or a
 		// non-finite ray.
-		RAVEN_API std::optional<PickHit> Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
+		RAVEN_API std::optional<PickSurface> Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
 			const Ray& ray, float maxDistance, const PickSkip& skip = {});
 		RAVEN_API PickStats GetStats() const noexcept;
 

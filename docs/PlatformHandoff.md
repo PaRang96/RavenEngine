@@ -25,7 +25,7 @@ Windows is the head platform, and platform code is only ever encapsulated (plann
 | Process | `PlatformProcess.hpp` | `StartBuildProcess`, `PollBuildProcess`, `DestroyBuildProcess`; `LoadGameLibrary`, `FindGameEntryPoint`, `UnloadGameLibrary`, `ImageContains` | `Win32BuildProcess.cpp`, `Win32GameModule.cpp` | `Posix/PosixBuildProcess.cpp`, `Posix/PosixGameModule.cpp` | the same Posix files, compiled but unverified (capabilities off) | `BuildProcesses`, `GameModuleReload` |
 | Files | `PlatformFiles.hpp` | `ReplaceSavedFile`; `DirectoryWatch` | `Win32AtomicFile.cpp`, `Win32DirectoryWatch.cpp` | `Posix/PosixAtomicFile.cpp`; `Mac/MacDirectoryWatch.cpp` (FSEvents) | `Posix/PosixAtomicFile.cpp`; `Fallback/PollDirectoryWatch.cpp` | `NativeDirectoryWatch` |
 | Paths | `PlatformPaths.hpp` | `GetExecutablePath`, `GetUserDataDirectory` | `Win32Paths.cpp` | `Mac/MacPaths.cpp` | `Linux/LinuxPaths.cpp` | — |
-| Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | `Mac/MacRandom.cpp` | missing: connect it first (M4) | — |
+| Random | `PlatformRandom.hpp` | `FillRandomBytes` | `Win32Random.cpp` | `Mac/MacRandom.cpp` | `Linux/LinuxRandom.cpp` (`getrandom`), written 2026-12-11 and built by CI, not yet run on Linux | — |
 | Input | `PlatformInput.hpp` | `GetNativeKeyName`; the window's input feeds `InputBuffer` | `Win32Input.cpp` | `Mac/MacKeyNames.cpp`; `CocoaInput.mm` feeds `InputBuffer` | `Fallback/FallbackKeyNames.cpp` | `NativeKeyNames` |
 | Window | `Public/Raven/Platform/Window.hpp` | `Window::Create` and the `Window` interface below; since M9 F3 also typed text and the IME composition into `InputBuffer` (`AddTypedText`, `SetComposition`), `SetTextInput`, `CancelComposition` and `SetCursorShape` (empty defaults until a port fills them) | `Win32Window.cpp` | `Mac/CocoaWindow.mm`: its content view is the IME's `NSTextInputClient` and sets `NSCursor` shapes | `Linux/XcbWindow.cpp`: the same missing | `ImeInput` |
 | Clipboard | `PlatformClipboard.hpp` | `GetClipboardText`, `SetClipboardText` (UTF-8) | `Win32Clipboard.cpp` | `Mac/MacClipboard.mm` (`NSPasteboard`) | `Fallback/FallbackClipboard.cpp`: the same | `SystemClipboard` |
@@ -134,7 +134,7 @@ A fuller plan, written 2026-12-08 from a WSL investigation on the Windows laptop
 
    - [ ] Record the distribution, desktop session, GPU, and use of X11 or XWayland. The current backend uses X11/XCB; there is no native Wayland backend.
    - [ ] Prepare and verify discovery of `pkg-config`, `xcb`, and `xcb-xkb` development dependencies. Track other window-system support separately.
-   - [ ] Implement `Platform::FillRandomBytes` in a Linux private source and connect it in the CMake Linux branch. Verify partial reads, EINTR, and failures, plus public-client linking and UUID generation/parsing round trips.
+   - [ ] Implement `Platform::FillRandomBytes` in a Linux private source and connect it in the CMake Linux branch. Verify partial reads, EINTR, and failures, plus public-client linking and UUID generation/parsing round trips. *Written on the Mac 2026-12-11: `Linux/LinuxRandom.cpp` calls `getrandom` and retries short reads and EINTR; the Linux folder's sources are picked up by the existing CMake branch, and CI's Linux job builds and links it. The native checks stay open.*
 
 2. **Verify the merged window backend**
 

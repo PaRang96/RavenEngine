@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace RavenTests
@@ -209,6 +210,106 @@ namespace
 		RAVEN_CHECK(world.History.IsDirty());
 		world.History.Undo();
 		RAVEN_CHECK(world.History.IsDirty());
+
+		// A save that finishes later marks the point its capture reflected (docs/EditorDesign.md, F8): an edit made
+		// while it wrote stays unsaved, and undoing that edit returns to the saved state.
+		World later;
+		const auto captured = later.History.GetSavePoint();
+		later.History.Apply(EditCommand::Set(later.Root, Moved(2.0f)));
+		later.History.MarkSaved(captured);
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.Undo();
+		RAVEN_CHECK(!later.History.IsDirty());
+		// A recovered copy differs from the file at every position until a save.
+		later.History.MarkUnsaved();
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.Redo();
+		later.History.Undo();
+		RAVEN_CHECK(later.History.IsDirty());
+		later.History.MarkSaved();
+		RAVEN_CHECK(!later.History.IsDirty());
+	}
+
+	// Exit item 2 (docs/EditorDesign.md, section 8): one hundred mixed steps undo and redo to byte-identical captures.
+	// The steps come from a fixed seed, over entities created and destroyed along the way.
+	void HundredMixedSteps()
+	{
+		World world;
+		std::vector<EntityRef> refs{ world.Root, world.Child, world.Watcher };
+		std::uint32_t seed = 0x5eed1234u;
+		const auto next = [&](std::uint32_t count)
+		{
+			seed = seed * 1664525u + 1013904223u;
+			return (seed >> 8) % count;
+		};
+		std::vector<std::vector<std::byte>> captures{ world.Bytes() };
+		std::uint32_t kinds[6]{};
+		for (std::uint32_t step = 0; step < 100; ++step)
+		{
+			// Destroying a parent destroys its children: only references that still resolve are used.
+			std::erase_if(refs, [&](EntityRef ref) { return world.Edited.Resolve(ref).IsNull(); });
+			const auto pick = refs[next(static_cast<std::uint32_t>(refs.size()))];
+			const auto entity = world.Edited.Resolve(pick);
+			const auto kind = next(refs.size() > 3 ? 6 : 5);
+			++kinds[kind];
+			switch (kind)
+			{
+			case 0:
+				if (world.Edited.FindComponent<TransformComponent>(entity))
+					world.History.Apply(EditCommand::Set(pick, Moved(static_cast<float>(step))));
+				else
+					world.History.Apply(EditCommand::Add(pick, Moved(static_cast<float>(step))));
+				break;
+			case 1:
+				if (world.Edited.FindComponent<Tag>(entity))
+					world.History.Apply(next(2) == 0 ? EditCommand::Set(pick, MakeTag(step)) : EditCommand::Remove<Tag>(pick));
+				else
+					world.History.Apply(EditCommand::Add(pick, MakeTag(step)));
+				break;
+			case 2:
+			{
+				const auto created = world.Edited.NewRef();
+				world.History.Apply(EditCommand::CreateEntity(created, "Made" + std::to_string(step),
+					next(2) == 0 ? pick : EntityRef{}));
+				refs.push_back(created);
+				break;
+			}
+			case 3:
+			{
+				// A parent that is not the entity or one of its descendants, or none.
+				auto parent = refs[next(static_cast<std::uint32_t>(refs.size()))];
+				for (auto walk = world.Edited.Resolve(parent); !walk.IsNull(); walk = world.Edited.GetParent(walk))
+					if (walk == entity)
+					{
+						parent = {};
+						break;
+					}
+				world.History.Apply(EditCommand::Reparent(pick, parent));
+				break;
+			}
+			case 4:
+				world.History.Apply(EditCommand::Rename(pick, "Named" + std::to_string(step)));
+				break;
+			default:
+				world.History.Apply(EditCommand::Destroy({ pick }));
+				break;
+			}
+			captures.push_back(world.Bytes());
+		}
+		RAVEN_CHECK(world.History.GetUndoCount() == 100);
+		// The seed reaches every kind, destroys included.
+		for (const auto count : kinds)
+			RAVEN_CHECK(count > 0);
+		for (std::size_t index = captures.size() - 1; index > 0; --index)
+		{
+			RAVEN_CHECK(world.History.Undo());
+			RAVEN_CHECK(world.Bytes() == captures[index - 1]);
+		}
+		for (std::size_t index = 1; index < captures.size(); ++index)
+		{
+			RAVEN_CHECK(world.History.Redo());
+			RAVEN_CHECK(world.Bytes() == captures[index]);
+		}
 	}
 
 	void MemoryLimit()
@@ -263,6 +364,7 @@ int main()
 		DestroyKeepsIdsAndReferences();
 		StepsDragsAndCancel();
 		UnsavedMark();
+		HundredMixedSteps();
 		MemoryLimit();
 		PlayEdits();
 	});

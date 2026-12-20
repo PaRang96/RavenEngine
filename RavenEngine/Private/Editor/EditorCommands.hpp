@@ -67,6 +67,10 @@ namespace Raven
 		// Whether Run took the fixed-step command since the last call.
 		bool TakeStep() noexcept { return std::exchange(m_Step, false); }
 
+		// The command's first key as the router names it ("Ctrl+S"), or its label when it has none; for messages that
+		// tell the user which key answers them. Known once Update has run.
+		std::string DescribeKeys(std::string_view name) const;
+
 		// Every clash under the router's current bindings, logged by the host when bindings change.
 		static std::vector<EditorKeyClash> FindClashes(const InputRouter& router);
 
@@ -75,6 +79,7 @@ namespace Raven
 
 		EditorSession& m_Editor;
 		GameSession& m_Session;
+		const InputRouter* m_Router = nullptr;
 		// Play commands from Run, joined to the next frame's requests.
 		bool m_Play = false;
 		bool m_PlayFresh = false;
