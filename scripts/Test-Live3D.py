@@ -146,7 +146,7 @@ class Sample:
 
 
 @contextlib.contextmanager
-def run_sample(executable, directory, args=(), capture=False, validate=False):
+def run_sample(executable, directory, args=(), capture=False, validate=False, screenshot_frames="0-1000000-20"):
     directory.mkdir()
     env = os.environ.copy()
     for name in ("VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_KHRONOS_VALIDATION_VALIDATE_SYNC",
@@ -166,9 +166,9 @@ def run_sample(executable, directory, args=(), capture=False, validate=False):
     if capture:
         # The loader splits layer lists at the OS path separator: ";" on Windows, ":" elsewhere.
         env["VK_INSTANCE_LAYERS"] = os.pathsep.join(("VK_LAYER_LUNARG_screenshot", "VK_LAYER_KHRONOS_validation"))
-        # Every 20th frame for the whole run: a display that presents faster reaches more frames in the same steps
-        # (16,000 ran out at a 4K display's rate, 2026-12-11).
-        env["VK_SCREENSHOT_FRAMES"] = "0-1000000-20"
+        # Every 20th frame for the whole run by default: a display that presents faster reaches more frames in the same
+        # steps (16,000 ran out at a 4K display's rate, 2026-12-11). Timing GI's response takes every second frame.
+        env["VK_SCREENSHOT_FRAMES"] = screenshot_frames
         env["VK_SCREENSHOT_DIR"] = str(directory / "frames")
         (directory / "frames").mkdir()
     driver = host.Driver()
@@ -377,10 +377,15 @@ def render_views(run, warm_image):
     """F7 cycles every debug view once and returns to the shaded view."""
     app = run.app
     previous = warm_image
-    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw"]
-    # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view; F7 skips it.
+    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw",
+             "voxels", "probes", "reflections", "indirect light", "without GI", "probe age"]
+    # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view, and one without
+    # fragmentStoresAndAtomics none of GI's views; F7 skips them.
     if app.count(b"Wireframe view unavailable") > 0:
         views.remove("wireframe")
+    if app.count(b"Voxel copy, probes and their views unavailable") > 0:
+        for view in ("voxels", "probes", "reflections", "indirect light", "without GI", "probe age"):
+            views.remove(view)
     for view in views:
         count = app.count(b"Render view: ") + 1
         app.tap("F7")
@@ -537,8 +542,9 @@ def live(executable, source, directory, capture=True):
     files = LiveFiles(source)
     originals = {path: path.read_bytes() for path in files.all()}
     try:
-        # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter never allows.
-        with run_sample(executable, directory, ["--anti-aliasing", "none"], capture=capture) as app:
+        # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter and GI's turning probe rays
+        # never allow.
+        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off"], capture=capture) as app:
             run = LiveRun(app, files, originals, capture)
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")

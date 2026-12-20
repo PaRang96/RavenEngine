@@ -1,0 +1,8 @@
+raven-material 1
+id cc4fddb6-0c74-44ee-92e1-5b43c3b07d4e
+# A glowing green panel: the GI test room's only light in its east room (docs/GlobalIlluminationDesign.md, G8).
+# Set emissive-luminance to 0 while the game runs to watch its bounce light go.
+base-color 0.05 0.05 0.05 1
+emissive 0.3 1 0.4
+emissive-luminance 150
+lit

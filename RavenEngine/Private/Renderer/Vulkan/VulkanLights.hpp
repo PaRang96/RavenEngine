@@ -67,16 +67,21 @@ namespace Raven
 		// The listed lights and decals and the view depths, in metres, between which they reach.
 		struct Listed
 		{
+			// The lights that reach the view, which the clusters list; then all the buffer holds, with those reaching
+			// only the probes' box (G4).
 			std::uint32_t Count = 0;
+			std::uint32_t Reaching = 0;
 			std::uint32_t DecalCount = 0;
 			float NearDepth = 0.0f;
 			float FarDepth = 0.0f;
 		};
 		// Writes the lights and decals that reach the camera's frustum into the slot's buffers, and the shadow tiles of
 		// the nearest lights that cast shadows: at most shadowedLights of them (up to MaxShadowedLights) in at most
-		// shadowTiles tiles. The slot's previous frame has completed.
+		// shadowTiles tiles. With reach (a box's low and high corners, GI's probes), the other lights that reach the box
+		// follow in the buffer. The slot's previous frame has completed.
 		Listed Upload(std::size_t slot, std::span<const LocalLight> lights, std::span<const Decal> decals, const Mat4& view,
-			const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles);
+			const Mat4& viewProjection, Vec3 cameraPosition, std::uint32_t shadowedLights, std::uint32_t shadowTiles,
+			const std::array<Vec3, 2>* reach = nullptr);
 		// The lights whose shadows the slot's frame draws, after its Upload.
 		std::span<const ShadowLight> GetShadows(std::size_t slot) const;
 		// Outside rendering, before the scene pass: lists each cluster's lights and decals. frameSet is the slot's frame
@@ -109,6 +114,7 @@ namespace Raven
 		std::array<std::array<ShadowLight, MaxShadowedLights>, FrameSlots> m_Shadows{};
 		std::array<std::uint32_t, FrameSlots> m_ShadowCounts{};
 		std::vector<std::pair<float, std::uint32_t>> m_Order;
+		std::vector<std::pair<float, std::uint32_t>> m_Reaching;
 		std::vector<std::pair<float, std::uint32_t>> m_Casters;
 		// The decals in view: their squared distance from the camera and their index.
 		std::vector<std::pair<float, std::uint32_t>> m_DecalOrder;

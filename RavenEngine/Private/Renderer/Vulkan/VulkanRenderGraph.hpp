@@ -27,6 +27,8 @@ namespace Raven
 		// (docs/VisualQualityDesign.md, V-C). Its contents are undefined until a frame of the other slot
 		// has written it.
 		FragmentPrevious,
+		// The same in a compute shader: the previous frame's lit image, which reflections reuse (GI G5).
+		ComputePrevious,
 	};
 
 	// The frame as an ordered list of passes and the images they use (docs/VisualQualityDesign.md, T2).

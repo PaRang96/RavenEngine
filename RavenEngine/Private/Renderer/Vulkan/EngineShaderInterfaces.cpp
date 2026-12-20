@@ -9,6 +9,8 @@
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
+#include "Renderer/Vulkan/VulkanProbes.hpp"
+#include "Renderer/Vulkan/VulkanVoxels.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 
@@ -32,7 +34,9 @@ namespace Raven
 			offsetof(FrameUniformData, ClusterProjection), offsetof(FrameUniformData, LocalLights),
 			offsetof(FrameUniformData, LocalShadows), offsetof(FrameUniformData, AmbientOcclusion),
 			offsetof(FrameUniformData, Fog), offsetof(FrameUniformData, FogColor), offsetof(FrameUniformData, Outline),
-			offsetof(FrameUniformData, Mask), offsetof(FrameUniformData, MaskArea) };
+			offsetof(FrameUniformData, Mask), offsetof(FrameUniformData, MaskArea),
+			offsetof(FrameUniformData, VoxelLevels), offsetof(FrameUniformData, ProbeCascades), offsetof(FrameUniformData, Probes),
+			offsetof(FrameUniformData, Reflections) };
 	}
 
 	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):
@@ -356,6 +360,30 @@ namespace Raven
 			break;
 		case ShaderProgram::OutlineEdges:
 			CheckShaderInterface(words, VulkanOutlines::GetInterface());
+			break;
+		case ShaderProgram::VoxelizeVertex:
+			CheckShaderInterface(words, VulkanVoxels::GetVoxelizeVertexInterface());
+			break;
+		case ShaderProgram::VoxelizeFragment:
+			CheckShaderInterface(words, VulkanVoxels::GetVoxelizeFragmentInterface());
+			break;
+		case ShaderProgram::VoxelViewFragment:
+			CheckShaderInterface(words, VulkanVoxels::GetViewFragmentInterface());
+			break;
+		case ShaderProgram::ProbeTrace:
+			CheckShaderInterface(words, VulkanProbes::GetTraceInterface());
+			break;
+		case ShaderProgram::ProbeBlend:
+			CheckShaderInterface(words, VulkanProbes::GetBlendInterface());
+			break;
+		case ShaderProgram::ProbeViewFragment:
+			CheckShaderInterface(words, VulkanProbes::GetViewFragmentInterface());
+			break;
+		case ShaderProgram::ProbeLight:
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::Light));
+			break;
+		case ShaderProgram::Reflections:
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::Reflections));
 			break;
 		default:
 			// A new program needs its own check and group here and in ApplyShaderReloads. This runs on

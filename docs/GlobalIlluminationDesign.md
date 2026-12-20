@@ -1,6 +1,6 @@
 # Global illumination: design note
 
-Status: **proposed 2026-12-11, waiting for owner decisions GI-A to GI-E.** Nothing is built. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, and section 9 holds the Mac's numbers from before GI, which the owner asked for on 2026-12-11 so that GI does not cost the Mac too much frame rate.
+Status: **decided 2026-12-11** (owner: "Approve the suggestions", with "reflections should come together if possible"): GI-A (b), probe grids updated every frame; GI-B (ii), a voxel copy traced in compute, with (iv) as the trigger for hardware ray tracing; GI-C (b), diffuse GI **and glossy reflections** in this milestone (section 5, GI-C); GI-D (a), 2.0 / 1.0 ms / off for diffuse GI, with the reflections' own budget beside it (GI-F, 1.0 / 0.5 ms / off, confirmed the same day: "seems to be reasonable, for now"); GI-E (a), built directly, Mac first, one joint review. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, and section 9 holds the Mac's numbers from before GI, which the owner asked for on 2026-12-11 so that GI does not cost the Mac too much frame rate.
 
 Global illumination is the light that reaches a surface after bouncing off other surfaces: a sunlit floor brightening the ceiling above it, a red wall tinting what stands beside it, a room lit only through its door staying dark in its corners. The renderer's direction has named it since 2026-11-26 (planning decision 17, [FD-26](RenderingContentDesign.md#fd-26--lighting-in-v1)), and M8 built the path up to it ([VisualQualityDesign.md, section 10](VisualQualityDesign.md#10-after-m8-global-illumination)). The owner's order after M8 is the editor, global illumination, then skeletal animation; where this milestone sits against M10, the editor's panels, is decided at M9's joint review (ED-B).
 
@@ -81,6 +81,10 @@ Each probe ray must find the first surface it hits and that surface's light. The
 
 **Recommendation: (a)**, with (b) and (c) as later steps whose triggers are a game's need.
 
+**Decided 2026-12-11: (b).** The owner asked for reflections together if possible. They are: the voxel copy that GI-B builds for the probes is also what reflection rays are traced through, so reflections need no second copy of the scene. They come as glossy reflections, from rough to fairly smooth surfaces: polished floors, metal, wet stone showing the room's light and colour instead of the sky. A reflection ray per pixel at half resolution, accumulated over frames by TAA's history like ambient occlusion, falling back to the probes for the roughest surfaces and to the sky where a ray leaves the voxel copy.
+
+*Not now: mirror-sharp reflections* (a mirror, still water, a lacquered floor showing a crisp image). The reason: the voxel copy is 0.25 m at its finest, so anything it reflects is blurred at that size. A sharp image needs either screen-space reflections, which show only what is on screen and vanish at its edges (the RTS camera's weak point, as for GI-A (c)), or hardware ray tracing, which the M1 Pro lacks and so could not be built or checked here first. Both add to (b) without replacing it; the trigger is a game that needs sharp reflections.
+
 ### GI-D — The frame budget
 
 GI's own passes on the laptop at 2560 × 1440, on slow frames (p95), inside V-B's 16.6 ms frame:
@@ -91,9 +95,13 @@ GI's own passes on the laptop at 2560 × 1440, on slow frames (p95), inside V-B'
 | (b) 1.0 ms / 0.5 ms / off | 1.0 ms | 0.5 ms | Off | More room for later features | Visibly coarser or slower to follow changes |
 | (c) 3.0 ms / 1.5 ms / off | 3.0 ms | 1.5 ms | Off | Finer probes, faster settling | Less room for what comes after |
 
-**The Mac's guard (proposed with (a)):** on the M1 Pro, in Release at high quality and 2560 × 1440, both showcase scenes keep at least 85% of section 9's frame rate, so GI adds at most about 18% to the GPU frame there (2.7 ms in Overlook, 3.5 ms in Hall). It is not an acceptance budget (planning decision 19), but it is checked at every GI step on the Mac, so a step that costs too much is caught before Windows measures it. It is read from the whole frame's GPU time, because the Mac's driver gives compute passes no time of their own (section 9).
+### GI-F — The reflections' budget · *confirmed 2026-12-11*
 
-Section 9 shows the M1 Pro running these scenes about four times slower than the laptop. A GI that costs 2.0 ms on the laptop would cost about 8 ms here and take a quarter of Overlook's frame rate, so the guard holds only if GI's work per frame follows a time budget per device rather than a fixed number of rays (T3). Then the Mac traces fewer rays per frame than the laptop and settles more slowly after a change, while a settled image looks the same on both.
+GI-D's 2.0 / 1.0 ms covers diffuse GI. Reflections are traced per pixel every frame, so their cost is separate: **proposed 1.0 ms at high, 0.5 ms at medium (quarter resolution), off at low**, so GI with reflections takes at most 3.0 ms at high on the laptop and the 50k field stays near 13 ms of its 16.6. The owner confirmed it on 2026-12-11; a smaller cost is welcome where G5 finds one cheaply, but no extra work goes into shrinking it.
+
+**The Mac's guard (with (a)):** on the M1 Pro, in Release at high quality and 2560 × 1440, both showcase scenes keep at least 85% of section 9's frame rate, so GI adds at most about 18% to the GPU frame there (2.7 ms in Overlook, 3.5 ms in Hall). It is not an acceptance budget (planning decision 19), but it is checked at every GI step on the Mac, so a step that costs too much is caught before Windows measures it. It is read from the whole frame's GPU time, because the Mac's driver gives compute passes no time of their own (section 9).
+
+Section 9 shows the M1 Pro running these scenes about four times slower than the laptop. A GI that costs 2.0 ms on the laptop would cost about 8 ms here and take a quarter of Overlook's frame rate, so the guard holds only if GI's work per frame follows a time budget per device rather than a fixed number of rays (T3). Then the Mac traces fewer rays per frame than the laptop and settles more slowly after a change, while a settled image looks the same on both. Reflections cannot settle slowly the same way, since each pixel's ray is traced every frame; on the M1 Pro they run at quarter resolution if the guard needs it, which makes them softer there, not different. Whether 85% holds with reflections on is known at G5's measurement and reported then.
 
 ### GI-E — Build mode
 
@@ -111,7 +119,7 @@ These follow from the recommendations above and are the engineer's to decide; th
 | T1 | Probe cascades around the camera: three grids of 16 × 8 × 16 probes, 1 m, 4 m and 16 m apart, scrolling with the camera | An RPG camera needs detail near it; an RTS camera sees a wide area from above. Scrolling keeps the probes still in the world, so lighting does not crawl as the camera moves |
 | T2 | Per probe, a small octahedral map of irradiance (8 × 8, RGB 11-11-10 float) and one of distance and its square (16 × 16, two 16-bit floats) | The published DDGI layout: the distance map is what keeps light from passing through walls |
 | T3 | A budget of GPU time per frame for probe updates, held by the frame's own timing, not a fixed number of rays: probes near the camera and probes that changed are updated first, the rest in turn; each update blends into the last (97% kept) | A fixed cost whatever the scene, and the same settled look on a slower GPU (the Mac's guard, GI-D), which only settles more slowly |
-| T4 | The voxel copy: a clipmap of four levels of 64³ voxels (0.25 m to 2 m), each voxel holding coverage, colour and emitted light, filled by compute from the render world's meshes, only where objects moved or changed | Compute, because the M1 has no geometry shaders; per-change updates, so 50k still objects cost nothing per frame |
+| T4 | The voxel copy: a clipmap of four levels of 64³ voxels (0.25 m to 2 m), each voxel holding coverage, colour and emitted light, filled by rasterizing the render world's meshes once along each axis into an empty 64 × 64 viewport, only where objects moved or changed (changed at G1, which was planned as compute) | Rasterizing reuses the GPU culling, the vertex fetch and the material sampling the scene already has, and needs no geometry shader (the M1 has none): each triangle is drawn three times instead of choosing its dominant axis per triangle. Per-change updates, so 50k still objects cost nothing per frame |
 | T5 | Light at a ray's hit: the sun through its shadow cascades, local lights through the existing light list, glowing surfaces from the voxel, and the probes' own previous light for further bounces; rays that leave the scene see the sky | Reuses M8's lighting, and gives many bounces for the cost of one |
 | T6 | Shading: the sky's diffuse term is replaced by the probes' irradiance, still multiplied by ambient occlusion; the sky's reflection is scaled by how much sky the probes see | One change in `Material.hlsli`; material shaders unchanged |
 | T7 | Quality tiers: low is today's look; medium has two cascades and half the rays; high is T1 to T5 | Low stays the safe fallback on any GPU |
@@ -124,12 +132,13 @@ These follow from the recommendations above and are the engineer's to decide; th
 | Step | Contents | Shown by |
 | --- | --- | --- |
 | G0 | This note, the owner's decisions | — |
-| G1 | The voxel copy: compute voxelization of the render world, updates on change, its debug view | The voxel view of Hall and the 50k field; its time on the Mac |
+| G1 | The voxel copy: voxelization of the render world (T4), updates on change, its debug view | The voxel view of Hall and the 50k field; its time on the Mac |
 | G2 | Probes: the cascades, ray tracing through the voxels, irradiance and distance maps, the probe view | Probes lit by the sun and the sky in Overlook |
 | G3 | Shading with GI; sky reflections dimmed indoors | Hall's interior darker where the sky cannot reach, with colour from its walls |
 | G4 | Local lights and glowing surfaces in the rays; time of day | A torch's bounce; a moving sun's bounce following it |
-| G5 | Scrolling cascades for wide maps; moving objects | An RTS-height camera panning across the 50k field with no crawling light |
-| G6 | Quality tiers, reload behaviour, the remaining debug views | Each tier switched at run time; an edit showing within a second |
+| G5 | Glossy reflections traced through the voxel copy, with the probes and the sky as fallbacks (GI-C (b)) | Hall's polished floor reflecting its lit pillars instead of the night sky |
+| G5b | Scrolling cascades for wide maps; moving objects (built 2026-12-11) | An RTS-height camera panning across the 50k field with no crawling light |
+| G6 | Quality tiers, reload behaviour, the remaining debug views (built 2026-12-11) | Each tier switched at run time; an edit showing within a second |
 | G7 | Measurements: the Mac against its guard, then Windows against GI-D | Section 9's table repeated |
 | G8 | The exit check | Section 8 |
 
@@ -187,11 +196,352 @@ What this shows:
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | Light through thin walls | Bright seams indoors | The probes' distance maps (T2), probes moved out of walls, and a test room with 0.25 m walls in the exit check |
-| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does |
+| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does (switching off built in G8: a probe whose own voxel is covered) |
 | Slow settling | Light lags a fast change by a few frames | Changed areas first (T3); the debug view shows probe age |
 | The M1's compute throughput | The Mac's guard missed | Medium's settings on the Mac, decided by measurement at G2, recorded, and never applied on Windows |
-| Voxelizing without geometry shaders | Slow or holey voxel copies | Compute voxelization of triangles; measured at G1 before probes are built on it |
+| Voxelizing without geometry shaders | Slow or holey voxel copies | Each triangle rasterized along all three axes (T4); measured at G1 before probes are built on it |
 
 ## 11. Implementation record
 
-Nothing is built yet.
+### G1 — The voxel copy (2026-12-11, built on macOS)
+
+`VulkanVoxels` owns the copy; `Raven/Voxels.hlsli` is its layout for shaders.
+
+- **Storage.** Four levels of 64³ voxels, 0.25, 0.5, 1 and 2 m, each two `r32ui` 3D images kept in the general layout: the colour as the running mean of the surfaces in the voxel (8 bits a channel, their count in the top byte, which is the coverage), and the brightest surface's emitted light as RGB9E5. Both are written with atomics (a bounded compare-and-swap loop for the mean, a maximum for the light), so the copy does not depend on the order the GPU draws in, and a level filled again looks the same. Plain stores were tried first: sync validation reports the overlapping writes of one draw's triangles as hazards, and the result changed with draw order.
+- **Filling (T4).** The render world's meshes go through one more GPU culling view (the level's box) and are drawn three times, once along each axis, into a 64 × 64 render area with no attachments; the fragment program samples the material's base colour and emission, clips cut-outs as the shaded view does, and writes the voxel the pixel falls in. Each triangle is drawn along every axis rather than its dominant one, which needs no geometry shader and leaves no holes where a surface faces sideways to the chosen axis. Material vertex offsets (wind) are not applied: a coarse copy does not need them.
+- **When.** The GPU scene reports the boxes of objects that moved, changed or were removed since the last frame; a level whose box meets one is filled again. A new world or mesh table, a material change, or more than 4,096 changed objects mark every level. Each level is centred a quarter of its width ahead of the camera (so a high RTS camera spends less of it on the sky) and moves only when that point is a step (8 voxels) from its centre, snapping to the step grid. At most one level is filled a frame, the one stale longest (the finest first on a tie), and it counts as filled only once its frame is submitted.
+- **Tiers.** On at medium and high, off at low; the voxel view turns it on at any tier.
+- **Debug view.** F7's *voxels* marches each pixel's ray through the levels, finest first, and shows the first covered voxel's colour shaded by the face it was entered through, plus its emitted light; it writes the voxel's depth, so TAA follows the camera over it.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, two 6 s trials as in section 9):
+
+| Scene | Before G1: FPS, GPU typical / slow (ms) | With G1 | Voxels pass, typical / slow (ms) |
+| --- | --- | --- | --- |
+| Overlook | 62.8, 15.2 / 16.7 | 62.7–62.8, 15.3 / 16.5 | 0.00 (nothing changes, so nothing is filled) |
+| Hall | 49.3, 20.0 / 21.0 | 49.1–49.6, 20.0 / 21.1 | 0.00 |
+| 50k field, every object animated | 35.1–35.2, 26.2–26.3 / 27.3–27.4 | 34.3–34.9, 26.2–27.0 / 27.6–28.7 | 0.07–0.22 / 1.1–1.7 |
+
+The 50k field (`Benchmark3D.py`'s stress scene, field layout, 256 lights) was measured against a snapshot of the commit before G1 built the same way; it is the worst case, since all 50,000 objects move every frame and so a level is filled every frame. That costs at most 2.5% of its frame rate, inside the guard (GI-D); the still showcase scenes cost nothing. Unlike the compute passes in section 9, the voxel pass is a draw and the Mac times it. CPU preparation is unchanged (4.0–4.4 ms typical in both).
+
+What G1 leaves for later: moving objects make their level lag by up to four frames, one level a frame (G5b revisits this with the cascades); a voxel holds one colour, so a thin wall's two sides share it (the probes' distance maps, T2, keep light from crossing).
+
+**On Windows (2026-12-12, the test laptop, G1's own commit against its parent, PR 9's tip).**
+
+- **Built and checked:** x64-release and x64-debug build with warnings as errors; CPU tests 13/13 in both. `Test-Live3D.py x64-debug` passes: every reload case, all ten views including *voxels*, and both validated runs (TAA, SMAA) under synchronization validation with no message. The RTX 3070 Ti Laptop GPU has `fragmentStoresAndAtomics`; the voxel view shows the Puzzle's spheres, gate and floor as 0.25 m blocks in their base colours.
+- **Device features:** G1 added `fragmentStoresAndAtomics` to the three hand-kept feature lists. CQ2-RRES-13 step 1 was due "before the next device feature", so it landed on Windows before G2's checks: one `VulkanFeature` table drives selection, the rejection message and the create chain.
+- **The first live runs timed out at the material reload.** The cause was not G1. The worktrees were checked out with `core.autocrlf=true`, and `.gitattributes` kept LF only for levels and projects, so materials, sound events and asset sidecars arrived with CRLF. The check edits `Paint.ravenmaterial` by its LF bytes, so the edit changed nothing. Those formats are now pinned to LF.
+
+**Measured on Windows** (Release, 2560 × 1440, high, TAA; `Benchmark3D.py`, three trials a run). The laptop's speed drifted during the session (other programs, the Razer Cortex power plan), so builds were run back to back, both orders, and the last round on a quiet machine is the reading:
+
+| Scene | Before G1: FPS, GPU typical / slow (ms) | With G1 | Voxels pass, typical / slow (ms) |
+| --- | --- | --- | --- |
+| Overlook | 161–165, 3.63–3.76 / 4.02–4.24 | 163–165, 3.73–3.80 / 4.16–4.32 | 0.00 (nothing is filled) |
+| Hall | 146–165, 4.43–4.63 / 4.87–5.44 | 138–152, 4.66–4.70 / 5.40–5.50 | 0.00 |
+| 50k field, every object animated, 256 lights, 8 shadowed | 94–97, 9.63–10.08 / 10.61–10.79 | 96–100, 9.34–9.84 / 10.61–10.93 | 0.01 / 0.50 |
+
+- **The 50k field fills one level a frame, in turn.** The three fine levels near the camera hold few objects and take 0.01 ms. The 2 m level spans 128 m of the field and takes about 0.5 ms, so the pass costs 0.5 ms one frame in four (0.13 ms a frame on average, about 1.0 ms at most). CPU preparation is unchanged: 2.7–3.0 ms typical against 2.7–2.9.
+- **Hall's Scene pass reads about 0.1 ms more with G1** (2.87–2.96 against 2.71–2.86 ms typical, G1 run first). An earlier round with G1 second showed 0.24 ms, most of it the laptop warming. G1 draws the same scene pipelines, so the remainder is not explained. It is inside GI-D and is checked again at G7, where per-pass times are the measurement.
+
+### G2 — The probes (2026-12-11, built on macOS)
+
+`VulkanProbes` owns the grids and their atlases; `Raven/Probes.hlsli` is their layout and the light they give a point, `ProbeUpdate.hlsli` what the two update passes share.
+
+- **Grids (T1).** Three cascades of 16 × 16 × 8 probes (eight in height, Z up; T1's 16 × 8 × 16 written Y-up), 1, 4 and 16 m apart. Each is centred a quarter of its width ahead of the camera, as the voxel levels are, and moves a whole cell at a time. A probe keeps its cell in the world: its slot is the cell wrapped into the grid, so the probes a move keeps keep their light and the slots it frees take the new cells. Which cell a slot holds is checked by a tag in the light map's alpha, 1 plus the parity of how many grids the cell lies from the world's origin along each axis; a slot whose tag does not match is missing until its turn and gives no light. A jump of a grid or more clears both atlases.
+- **Maps (T2).** Each probe has an 8 × 8 octahedral light map and a 16 × 16 map of distance and its square, each with a one-texel border copied across the octahedron's edges so filtered reads stay inside the tile. Two atlases (1280 × 480 and 2304 × 864) hold all three cascades, read through the bindless set. The light is RGBA 16-bit float rather than T2's 11-11-10, since alpha carries the tag. The distances are written as 32-bit words through an image created with a mutable format and read as two 16-bit floats. The light is stored as irradiance over π in cd/m², as the sky's diffuse map is.
+- **Updates (T3, T10).** 64 rays a probe, a spherical Fibonacci set turned by a new random rotation each frame. High updates 512 probes a frame, half in the finest cascade and a quarter in each of the others; medium 256 over two cascades; low none. Each cascade takes its turn in a contiguous run of slots that wraps, so the CPU sends three ranges in push constants instead of T10's list of indices. The counts are fixed rather than held to a time budget, because the Mac cannot time compute passes (section 9); Windows can time them, and G6 can make them a budget there. Every probe updates every 4 to 16 frames, so each update keeps 90% of the old light, not T3's 97%, to settle in about a second.
+- **Rays (T5).** Each ray walks the voxel levels in order, the finest level holding the point. A coarse voxel whose centre lies inside the next finer level counts as empty, since the finer level already walked it. At a hit, the voxel's colour times the sun, the probes' own light at that point (the further bounces), plus the voxel's emitted light. The sun's visibility comes from a second walk through the voxels toward it, not from the shadow cascades as T5 planned: the cascades follow the view and cover only what it sees, and a probe's rays leave it. A ray that hits nothing sees the sky's reflection map, blurred about as much as one ray stands for. Local lights are G4's.
+- **Blend.** One group per probe: each light texel averages the rays by their cosine to it. Each distance texel averages the rays' distances, capped at two spacings, by the cosine to the 20th power; DDGI uses 50 with 256 rays, and 64 rays need a wider lobe. Then each map is written with its border.
+- **Reading (for G3).** `RavenProbeIrradiance` takes the finest cascade around a point, moved off the surface toward its normal and the viewer. It weights the eight probes around it by position, by whether the surface faces them, and by Chebyshev's bound on their distances, as DDGI does, skips missing probes, and returns how much of the light came from probes held, so G3 can fall back to the sky where the grids have none. G2 uses it only for the rays' further bounces.
+- **Debug view.** F7's *probes* draws each probe over the shaded scene as a sphere lit by its light map, missing probes in dim magenta; a coarser probe inside a finer grid is not drawn. It turns the voxel copy and the probes on at any tier.
+- **Also changed.** The voxel levels' boxes moved from the voxel view's push constants into the frame's uniform, which the probe passes read too. The voxel view's faces are now shaded for Z up (its tops were lit as sides). Both grid walks stop at the grid's edge, after the probe view was found drawing one cell past it: rounding can put the last boundary a hair inside the exit.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, two 6 s trials as in section 9):
+
+| Scene | Before G2 (section 9, G1): FPS, GPU typical / slow (ms) | With G2 | Change in FPS |
+| --- | --- | --- | --- |
+| Overlook | 62.8, 15.2 / 16.7 | 56.4–56.9, 17.1–17.3 / 18.3–18.4 | −10% |
+| Hall | 49.3, 20.0 / 21.0 | 46.1–46.5, 21.2–21.3 / 22.4–22.5 | −6% |
+| 50k field, every object animated (G1's snapshot against G2's) | 34.5–34.7, 26.4–26.8 / 28.1–28.2 | 32.5–32.8, 28.0–28.7 / 29.6–30.0 | −6% |
+
+Both passes are compute, so the Mac reads their cost in the whole frame, about 1.3 ms in Hall and 2.0 ms in Overlook for 512 probes, 32,768 rays and their walks toward the sun. Overlook costs more, most likely because its rays cross open air through every level to reach the sky. In the field, where the voxel pass draws every frame, the Mac's timer puts the probes' time into the voxel pass before them: 0.07–0.22 ms typical without probes, 1.8–2.3 ms with, the same 1.5–2 ms. That is inside the guard (85% of section 9's frame rate: 53.4 and 41.9 FPS), so the Mac keeps high's settings; the risk in section 10 needs no Mac-only medium. At the laptop's four times the speed this is about 0.3–0.5 ms, under GI-D's high budget before G3 adds shading.
+
+Seen in Overlook: probes in the open air above it see the sky over their top halves and the ground below (checked by drawing which rays hit); Hall's probes are dark, since its light is lamps, which G4 adds to the rays.
+
+What G2 leaves for later: probes inside walls are not yet moved out or switched off (section 10; G3 shows whether they need it); a changed area is not updated first (T3), only in turn; the probes are traced but nothing is shaded with them until G3.
+
+**On Windows (2026-12-12, G2's own commit against PR 9's tip, the build before GI).**
+
+- **Built and checked:** both builds with warnings as errors, CPU tests 13/13 in both; `Test-Live3D.py x64-debug` passes with all eleven views, *probes* included, and both validated runs clean. The probe view shows the Puzzle's grids lit by the sky above and the ground below.
+- **The probe passes cost less here than the Mac's whole-frame reading suggested.** Windows times them: 0.33–0.35 ms typical in Overlook and Hall, and 0.42 ms typical (0.80 ms in a slow frame) in the 50k field, for 512 probes a frame on high. With G1's pass that is about a quarter of high's 2.0 ms (GI-D).
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1 and G2 | Probes pass, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 163–165, 3.65–4.00 / 4.03–4.49 | 149–165, 3.95–4.26 / 4.43–4.80 | 0.35 |
+| Hall | 144–164, 4.36–4.77 / 4.86–5.63 | 137–165, 4.59–4.87 / 5.04–5.71 | 0.33 |
+| 50k field, every object animated | 95–99, 9.48–9.89 / 10.44–10.75 | 91–92, 10.23–10.35 / 11.13–11.48 | 0.42 |
+
+- **CPU preparation in the 50k field read 0.5–0.9 ms higher with G2, in both orders of running.** The extra time was in world transforms and scene gathering, which G2 does not touch. With both builds capped at 75 FPS so they pace alike, G2's first trial was faster than every trial before GI (0.84 against 1.05–1.10 ms of world transforms) and its next two slower (1.35–1.37). The same build moves between the two, so this is the laptop placing the job workers on its efficiency or performance cores, not a cost of G2. At the cap the GPU frame is 0.5 ms longer (8.25–8.40 against 8.74–8.82 ms), which is the probes' time.
+
+### G3 — Shading with the probes (2026-12-11, built on macOS)
+
+- **Diffuse light (T6).** Where the probes hold light, it replaces the sky's diffuse light, still under ambient occlusion; where they hold none (outside the grids, missing probes), the sky as before. `RavenProbeIrradiance` now returns the light, the sky's share and how much of it came from probes held. Each cascade is faded into the next within one cell of its edge, and the share its missing probes cannot give passes to the coarser cascades, so neither a grid's edge nor a missing probe shows a seam.
+- **Not per pixel.** T6 planned one change in `Material.hlsli`. Read per pixel inside the scene pass, the probes cost the M1 Pro 6.2 ms at 2560 × 1440 (Overlook's Scene pass 8.2 → 14.5 ms): 2.1 ms of it the distance reads, 1.1 ms the tag checks, the rest the light reads and their weights in an already heavy shader. A compute pass, `ProbeLight.comp.hlsl`, now writes the light at ambient occlusion's reduced size (half at high) on the same texels, so the scene pass upsamples both with the same depth weights (`RavenReducedLighting`). It rebuilds each texel's surface and normal from the depth prepass and reads the probes at every second texel along each axis, a quarter of them; the others weigh those four by depth, as the scene pass does, and read the probes themselves only where none continues their surface. Each group reads 8 × 8 texels and writes the 14 × 14 between them, so every thread reads once; a first version with 16 × 16 groups and 81 reading threads was slower than reading every texel. The pass costs 0.6 ms and the upsampling 0.2 ms in the scene pass, against 6.2 ms. The cost: the normal comes from depth, not the normal map, so a normal-mapped surface's bumps no longer show in its diffuse sky or bounce light (direct light, ambient occlusion and reflections keep them). Views without the depth prepass, GI off and low quality light from the sky per pixel, as before G3.
+- **Reflections (T6).** The blend counts the share of each texel's rays, cosine-weighted, that left the voxel copy for the sky, and keeps it in the light map's alpha above the tag (tag plus half the share). The light pass writes how much of the sky's reflections reach a surface, 1 where no probes cover it, and the scene pass scales the sky's reflections by it, so a roof keeps them out of a hall.
+- **Limits.** A probe's light is capped below half precision's largest value (6 × 10⁴): a ray that lands beside a lamp could otherwise store infinity, which the bounces spread as NaN.
+- **GI off.** `--gi on|off` (`RendererConfig::GlobalIllumination`): off keeps the voxel copy and the probe view but no probes trace or light the scene. The probes' rays turn every frame, so a still view's frames differ a little (up to 8 of 255 in a few pixels, with TAA); the live check needs identical frames, so it passes `--gi off` with `--anti-aliasing none`. Without it the live check timed out on its first unchanged screenshot.
+- **Also changed.** Slots and tags use masks, the grid's sides being powers of two, and the light map's place for the normal is found once per cascade instead of once per probe; the probe update got 0.2 ms faster.
+
+### G4 — Local lights and glowing surfaces in the rays (2026-12-11, built on macOS)
+
+- **Local lights (T5).** At a ray's hit, every point, sphere, spot and rectangle light that reaches it adds its light, with the shading's falloff and shapes (`LightShapes.hlsli`, now shared). Whether the light reaches it is a walk through the voxel copy toward the light, stopped short of it by its size and half a metre so the lamp around it does not hide it; T5 planned the existing shadows, which, like the sun's cascades in G2, cover only what the view sees. No light counts as nearer than half a voxel, since a voxel face stands for its whole voxel.
+- **Lights outside the view.** The frame's light buffer lists the view's lights, then those outside it whose range touches the box the grids cover, up to 1,024 in all. The clusters, the shading and the shadows still use only the view's; the rays use all (`Probes.Z`).
+- **Glowing surfaces.** The voxels' emitted light, as in G2.
+- **Time of day.** The rays read the sun each frame, so the bounce follows it as the probes update, in about a second at high. Not yet shown with a moving sun.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, one 6 s trial each, run back to back; the GI-off run keeps the voxel copy):
+
+| Scene | Section 9 | GI off (voxels only) | G3 and G4, 512 updates (high) | 256 updates | Guard (85%) |
+| --- | --- | --- | --- | --- | --- |
+| Overlook | 62.8 FPS | 58.8 FPS, 16.4 ms | 50.7 FPS, 19.3 ms | 52.5 FPS, 18.5 ms | 53.4 FPS |
+| Hall | 49.3 FPS | 47.9 FPS, 20.6 ms | 42.6 FPS, 23.1 ms | 43.6 FPS, 22.5 ms | 41.9 FPS |
+
+Hall keeps the guard; Overlook misses it by 2.7 FPS at 512 updates and by 0.9 FPS at 256. Overlook's GI costs 3.0 ms of its frame at 512: the update 1.8 ms (1.0 ms at 256), the light pass 0.6 ms, the scene pass's upsampling 0.2 ms. Overlook costs more than Hall because its rays cross open air through every voxel level.
+
+**The owner kept 512 updates at high (2026-12-11):** the engine's tiers are not lowered to fit the M1 Pro; where the Mac falls short, the Mac is the limit, recorded as such. The guard stays a check that catches a costly step, not a target the tiers are cut to. 256 was tried and committed first, then reverted: in a still scene it gives the same image (settled screenshots differ by 0.07 of 255 on average in Hall, 0.03 in Overlook, where GI itself changes them by 2.4 and 0.9), but each probe updates half as often, every 16 frames near the camera instead of 8, so light follows a change half as fast: at the Mac's 55 FPS, halfway in about 1.9 s instead of 1.0 s and 90% in 6.4 s instead of 3.2 s, worked out from the update rates, not yet shown with a moving light. Probes that held nothing take their first light whole, so a scene's first load is quick either way.
+
+Measured again with 512, GI off and on alternating, two trials each: Overlook 63.6–64.2 FPS off, 55.8–56.1 on (15.0–15.1 against 17.4 ms); Hall 52.5–52.6 off, 46.5–47.3 on (18.5 against 20.8–21.1 ms). The Mac ran faster this time than in the runs above, the passes GI does not touch included (Temporal 1.9 against 2.2 ms), so these numbers pass section 9's floors while the earlier ones did not: the same build's frame rate moves by about 10% between sessions on this Mac. Within each set of runs, GI at 512 updates costs Overlook 12–13% of its frame rate (2.3–2.4 ms) and Hall 10–12% (2.3–2.6 ms); at 256 it cost both 9–11%.
+
+Frames with GI were first thought to shimmer: two screenshots a second apart differed in 2% of their values. The same happened with the probes frozen and a GPU-only load in their place, and not at a steady 60 FPS. Screenshots 20 frames apart land on opposite halves of TAA's eight jitter positions, whose settled images differ this much in any build; at 120 Hz the two had happened to land 120 frames apart. Compared on the same jitter position, GI adds the small noise above.
+
+What G3 and G4 leave for later: the light pass does not see normal maps; probes inside walls are still not moved or switched off (Hall's floor probes are dark, but their distance maps keep them from lighting anything); a moving sun and a torch are not yet shown (the exit checklist's item 2); the Windows build and its timings.
+
+**On Windows (2026-12-12, f132226, against PR 9's tip).** Both builds with warnings as errors, CPU tests 13/13 in both, and `Test-Live3D.py x64-debug` with all eleven views and both validated runs clean. With G4's local lights in their rays, the probe update takes 0.36 ms typical in Overlook, 0.41 ms in Hall and 0.52 ms in the 50k field (0.86–0.93 ms slow frames); the light pass takes 0.11–0.12 ms in all three. GI so far adds about 0.5 ms to the typical GPU frame in Overlook (3.66–3.88 → 4.20–4.47 ms) and Hall (4.30–4.74 → 4.90–5.05 ms), and 0.6–0.8 ms in the 50k field (9.67–9.99 → 10.31–10.74 ms), against high's 2.0 ms. The per-pass times move a little between neighbours: since G2, Overlook's Depth pass reads 0.2 ms more and its Scene pass 0.15 ms less, so the whole frame is the reading. CPU preparation is unchanged (2.8–3.1 against 2.8–3.0 ms typical in the field).
+
+### G5 — Glossy reflections (2026-12-11, built on macOS)
+
+- **The pass.** `Reflections.comp.hlsl` runs after the probe light pass at ambient occlusion's reduced size, on the same texels and surfaces (`ReducedSurface.hlsli`, now shared with `ProbeLight.comp.hlsl`). Each texel's surface sends one ray through the voxel copy along the view's mirror direction, turned by up to 0.08 rad each frame so TAA blends the voxels' steps. The image holds the light the ray brings back, and in alpha whether it left the copy for the sky. The scene pass upsamples it with ambient occlusion's depth weights (`RavenUpsampleReduced`) and adds the sky's reflection, along its own direction and at its own roughness, for the share that escaped. F7's "reflections" view shows the reflected light alone.
+- **Rough surfaces.** From roughness 0.4 the traced reflection gives way to the probes' light, fully at 0.8 (`RAVEN_REFLECTION_ROUGH_START` and `_END`, `Limits.hlsli`); above that the scene pass does not read the image. Before G5 every surface under the probes reflected the sky scaled by the share of it the probes saw; now a hall's pillars and floor reflect the hall.
+- **Where the ray's light comes from.** Where the hit is a surface the view shows (its depth within a voxel and a half of the hit), the previous frame's lit image there, which has every light, shadow and material detail (`RenderImageRead::ComputePrevious`, a compute read of an image's previous slot). Elsewhere it is lit like the probes' rays, with two savings: no local lights, whose walks, one per light, cost Hall 12 ms on the M1 Pro (the probes still bring their bounce), and the sun's shadow cascade where one covers the hit, a walk toward the sun only where none does.
+- **Reach.** A ray walks at most 16 m. Past that, still inside the copy, it takes the probes' light ahead for a surface facing along the ray, less the sky's share, which the scene pass adds. Rays through open air cost Overlook 3 ms before this.
+- **Only where needed.** The scene image's alpha now carries the roughness each opaque surface was lit with (blended pipelines keep their opacity, specialization constant 2). A texel traces only where the previous frame shows a surface smoother than 0.8 at or beside its place.
+- **Normals.** The mirror direction is about the normal rebuilt from depth, as in G3, so normal maps do not yet bend reflections.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, reflections on and off alternating, two trials each, the same session):
+
+| Scene | GI, no reflections | GI with reflections | Cost | Of it, the compute passes |
+| --- | --- | --- | --- | --- |
+| Overlook | 53.1–53.2 FPS, 18.8 ms | 43.2 FPS, 23.1 ms | 4.3 ms | 2.4 ms |
+| Hall | 43.6 FPS, 22.9 ms | 35.6 FPS, 28.1 ms | 5.2 ms | 4.1 ms |
+
+GI-F's 1.0 ms on the laptop is about 4 ms on this Mac (section 9's factor), so Overlook is near it and Hall over it; section 9's guard (53.4 and 41.9 FPS) is missed by both. Following the owner's rule for G4, the tier is not lowered for the M1 Pro: the Mac's numbers are recorded as its limit, and the laptop's measurement decides. The rest of Overlook's cost is in the scene pass (1.9 ms), which reads the image even where the surface turns out rough; Hall's is mostly the walk, with short rays between close walls but many of them. The pass's own timestamps cannot be read on the Mac: with this compute pass between render passes, KosmicKrisp's timer reports nonsense for it and the scene pass, so these numbers come from frame rates, and "the compute passes" from the depth pass's time, into which the Mac folds the compute work after it.
+
+Seen: Hall's floor reflects its lit pillars and lamps instead of the night sky; the image is 5% brighter, its pixels moving by 4.7 of 255 on average. Overlook's ground and roofs are rough, so it moves by 0.4.
+
+What G5 leaves for later: medium runs at ambient occlusion's half resolution, not GI-F's quarter (the scene pass's upsampling is shared with ambient occlusion's size); normal maps; moving objects reflect their voxels' lag (G5b); the scene pass's read where a surface turns out rough; the Windows build and its timings.
+
+**On Windows (2026-12-12, 0386369, against PR 9's tip).** Both builds with warnings as errors, CPU tests 13/13 in both, and `Test-Live3D.py x64-debug` with all twelve views and both validated runs clean. The Reflections pass takes 0.42 ms typical in Overlook, 0.81 ms in Hall and 0.38 ms in the 50k field, inside GI-F's 1.0 ms on high.
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1–G5 | Reflections pass, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 165, 3.67–3.88 / 4.07–4.56 | 138–144, 5.16–5.22 / 5.81–6.03 | 0.42 |
+| Hall | 151–165, 4.42–4.65 / 4.93–5.42 | 124–125, 5.96–6.40 / 7.00–7.35 | 0.81 |
+| 50k field, every object animated | 97–98, 9.65–9.69 / 10.48–10.72 | 83–86, 11.29–11.40 / 12.21–12.33 | 0.38 |
+
+- **GI and reflections together now add 1.3–1.5 ms to Overlook's typical GPU frame, 1.3–2.0 ms to Hall's and 1.6–1.8 ms to the field's,** against high's 3.0 ms for both (GI-D 2.0 and GI-F 1.0 ms).
+- **Two neighbouring passes grew with G5.** The Scene pass reads the reflections (0.1–0.2 ms more), as planned. The Lights pass, which G5 does not change, reads 0.53 ms in the field against 0.22 ms with G4, and the showcase scenes' does not move. The frame totals agree with the pass times, so the time is real. The likeliest cause is the reflections' read of the previous frame's lit image, the first read that ties one frame to the one before; tracing it needs a GPU profile or G7's comparison with GI off in the same build.
+
+### G5b — Wide maps and moving objects (2026-12-11, built on macOS)
+
+- **Placement for high cameras.** Until G5b each voxel level and probe grid was centred a quarter of its width ahead of the camera. Overlook's camera stands 58 m up, so its three finer voxel levels and its two finer probe grids held only air, and its ground was lit through 2 m voxels and probes 16 m apart. `GlobalIlluminationView` now places both: a box half H metres wide still sits H/2 ahead of the camera, but moves toward the surface at the view's centre once the nearest surface drawn is more than H away along the view, fully at 2H. An RPG camera, whose nearest surface is a few metres off, keeps the old placement; an RTS camera's finer boxes sit on the ground it looks at, and its coarsest stay around the camera, from where they reach the ground. The depth range pass (T8) now also reads back the depth at the image's centre (its centre 32 × 32 texels); both depths are followed a tenth of the way each frame, so a unit crossing the centre does not throw the grids about.
+- **Scrolling.** Each voxel level wraps in place: a voxel's texel is its world cell modulo 64 (`RavenVoxelTexel`), so a move keeps every voxel the level still covers. A move fills only the slab it newly covers, one axis a frame (a diagonal move takes two frames, each leaving a complete level); a jump of a whole level fills it all. Probe grids already scrolled this way (G2).
+- **Moving objects.** A change now fills only the box of cells it reached (the union of the changed objects' old and new boxes, one cell wider), not the whole level. A fill clears its cells by copying from a buffer of zeros (up to eight wrapped boxes), culls the meshes by its box, and the voxelize program writes only inside it, so the voxels around keep their surfaces counted once. More than 4,096 changed objects still fill whole levels, one a frame.
+- **Reflections as a cone.** Reflection rays are cones 0.08 rad wide (their jitter): where a level's voxels are smaller than the cone, the ray walks the next coarser level (`RavenTraceVoxelCone`). The cone grows no faster than half the ray's rise from its surface: a first version let a grazing ray off Hall's floor widen into voxels that still held the floor, which it then hit, and the floor reflected itself.
+- **Fast pan.** The Samples free-flight camera moves eight times as fast with Shift (32 m/s), an RTS camera's pan.
+
+**Measured on the Mac** (M1 Pro, Release, 2560 × 1440, high, TAA, G5 and G5b alternating, two trials each, the same session):
+
+| Scene | G5 | G5b | Change |
+| --- | --- | --- | --- |
+| Overlook | 43.1–43.2 FPS | 40.7–40.8 FPS | +1.4 ms |
+| Hall | 35.5–35.6 FPS | 35.8–35.9 FPS | −0.2 ms |
+| 50k field, every object animated (full screen, 4K, vsync) | 19.1 FPS | 19.8 FPS | none measurable |
+
+Overlook's cost is its reflections: with reflections off, G5b runs it at 52.6 FPS against G5's 53.2, so the probes cost as before. Its reflection rays now walk 0.25 m voxels near the ground where they walked 2 m ones; the cone took 0.3 ms of the 1.7 ms back. Hall's placement is unchanged.
+
+**Seen.**
+- **Overlook:** the units at the screen's centre are now lit through fine probes, so shadow falls between them and a little more light bounces; the image moves by 0.8 of 255 on average. Its voxel view shows 0.25 m voxels on the ground at the centre.
+- **Panning:** after a 2.5 s pan at 32 m/s, frames differ from the settled image by 0.2 to 0.5 of 255 and settle within about 3 s, as before G5b (0.4 to 0.6); with GI off, 0.0 to 0.1. The difference is soft patches the size of a probe cell, newly entered probes converging, 1 to 3 of 255 where it shows.
+- **The 50k field:** its far ground is lit evenly where G5 showed irregular dark blotches. Both builds still darken the far field against GI off, most likely because 2 m voxels see the dense rows of small objects as nearly solid.
+- **Hall:** unchanged (1.6 of 255 against G5, TAA noise at the pillars' edges).
+- **Validation:** no errors through the pans (validation on) or the live check.
+
+What G5b leaves for later: probes near a change are not updated first (T3, with G6's reloads); the far field's darkening under dense small objects (thin geometry against coarse voxels, section 10); a moving camera seen as a video rather than as still frames; the Windows build and its timings.
+
+**On Windows (2026-12-12, 6e4ff45, against PR 9's tip).** Both builds with warnings as errors, CPU tests 13/13 in both, and `Test-Live3D.py x64-debug` with all twelve views and both validated runs clean.
+
+| Scene (Release, 2560 × 1440, high, TAA) | Before GI: FPS, GPU typical / slow (ms) | With G1–G5b | Voxels / Probes / Probe light / Reflections, typical (ms) |
+| --- | --- | --- | --- |
+| Overlook | 165, 3.67–3.89 / 4.04–4.54 | 131–139, 5.41–5.58 / 6.07–6.49 | 0.00 / 0.49 / 0.12 / 0.58 |
+| Hall | 153–165, 4.30–4.64 / 4.76–5.31 | 125–127, 5.79–6.06 / 6.78–7.05 | 0.00 / 0.45 / 0.12 / 0.73 |
+| 50k field, every object animated | 96–98, 9.69–10.41 / 10.43–11.18 | 81–83, 11.48–11.80 / 12.40–12.57 | 0.37 / 0.72 / 0.12 / 0.51 |
+
+GI and reflections together add 1.5–1.9 ms to Overlook's typical GPU frame, 1.2–1.8 ms to Hall's and 1.1–2.1 ms to the field's, against high's 3.0 ms. With moving objects kept in the copy, the field's voxel pass now works every frame (0.37 ms typical, against 0.01 ms with G1's one level a frame) and its probes update more (0.72 against 0.52 ms). The field's Lights pass stays 0.3 ms above G4's, as at G5.
+
+### G6 — Tiers, edits and the remaining views (2026-12-11, built on macOS)
+
+- **Medium's reflections at a quarter (GI-F).** The reflections now have their own size: ambient occlusion's divided by the tier's `ReflectionScale`, 2 at medium, so medium traces them at a quarter of the output's size and high at half as before. The scene pass weighs their texels by ambient occlusion's depths at the texels they stand for (`RavenUpsampleReduced`'s scale), so they need no depth of their own.
+- **Each tier at run time.** Shift+F7 already rebuilt the renderer for a tier (V10); the voxel copy and the probes belong to the context and carry over, and a grid the new tier drops is placed again when a tier brings it back. Checked in Hall with validation and its synchronization checks on: high, low, medium and high again, then every F7 view, then a tier change while a GI view showed, without an error.
+- **Edits (T9).** Each probe now has a state word the CPU keeps and uploads each frame (`Raven/Probes.hlsli`, `RavenProbeState`): how many updates it has averaged since a change reset it, and how many frames ago it was updated. An update keeps n / (n + 1) of what the probe held after n updates since a reset, up to the settled 90%, so a reset probe's next update replaces its light and the following ones average with it. What resets probes:
+  - **A new world, mesh table or material** (the GPU scene's `Changes.Replaced`): every probe. The voxel levels refill as before (G1, G5b).
+  - **A jump in the sun or the sky** (more than 5 degrees, or a quarter of their light, in one frame): every probe. A smaller change, such as a moving time of day, makes every probe count at most two past updates, so it follows about four times faster than settled probes and with less noise than a reset.
+  - **An object or a local light that appeared, moved, changed or went:** the probes within a spacing of the box it reached (a light's box is its range). A change where none reached in the 8 frames before resets them; one that continues (a moving torch, a door swinging) makes them count at most two past updates, since a reset every frame would leave them with one update's noise. Lights are found changed by a key of everything that shapes their light, compared with the last frame's. More than 4,096 changed objects in a frame (the 50k field) reset nothing: such a scene's light changes everywhere all the time.
+  - **A slot that takes another cell** as a grid scrolls starts its history again, as its tag already made it.
+  Shader reloads are as any other (T9); the probes keep their light through them.
+- **Views (T8).** F7 adds three: *indirect light*, the sky's and GI's light alone (diffuse and reflected, without the sun, local lights and emission); *without GI*, the shaded scene lit by the sky as at low, while the probes keep updating, so switching back shows GI at once; and *probe age*, the probe view's spheres coloured by how many frames ago each was updated, green now to red at 32 frames or more, with missing probes dim magenta as before. Neither the indirect nor the without-GI view adapts the exposure, so both compare with the shaded view at its exposure. Ctrl+F7 already listed GI's passes (Voxels, Probes, Probe light, Reflections); on the Mac their times read as section 9 describes.
+- **Edits to try them with.** In the Samples' free flight, L switches every local light off and on, and K turns the sun 30 degrees about the vertical.
+
+**Measured on the Mac** (M1 Pro, Release). The Mac's display is now 1920 × 1080, so a 2560 × 1440 window no longer fits it; these runs use 1600 × 900, G5b and G6 alternating, two trials each, the frame rate set by the GPU (it waits on the GPU for 9 to 12 ms of a 13 ms frame).
+
+| Scene | High, G5b | High, G6 | Medium, G5b | Medium, G6 |
+| --- | --- | --- | --- | --- |
+| Overlook | 74.4–74.8 FPS | 74.2–74.7 FPS | 85.4–86.0 FPS | 90.7–93.0 FPS |
+| Hall | 75.0–75.3 FPS | 74.6–75.0 FPS | 84.4–85.1 FPS | 92.0–92.1 FPS |
+
+High costs what it did: the state words, 24 KB uploaded each frame, and their bookkeeping do not show. Medium is 7–9% faster, its reflections at a quarter. On Hall's floor, at 1280 × 720, medium's reflections look the same as high's.
+
+**How fast GI follows an edit** (1280 × 720, high, the indirect light view, every second frame captured, each compared with the settled frame of the same TAA jitter):
+
+| Edit | Change in the image (of 255) | Left after 4 frames | After 8 frames |
+| --- | --- | --- | --- |
+| Hall: every torch off (L) | 3.1 | 0.07 | 0.06 (noise 0.07) |
+| Overlook: the sun turned 30 degrees (K) | 0.56 | 0.13 | 0.10 (noise 0.03) |
+
+GI settles within about 8 frames of the edit: 0.2 s at the 35–43 FPS the Mac draws these scenes at 2560 × 1440, 0.13 s at 60 FPS, inside section 8's second. The frames are counted from the first that shows a change, which the first updates after the key bring. A first version capped every change's history at two updates, as continuing changes now do: Hall's torches then took about 8 frames to halfway and 80 to 90%, since the old light kept counting as two of the updates averaged; at G4's settled 90% alone, halfway took about a second.
+
+What G6 leaves for later: T3's time budget for the updates, which needs per-pass GPU times the Mac cannot give (section 9), with Windows' measurement (G7); a new sky photograph is not counted as a change (its light follows at the settled rate); an edit made in the editor's inspector reaches GI the same way (objects, lights, the sun) but is not separately timed; the Windows build and its timings.
+
+**On Windows (2026-12-12, `gi-windows`: G6 with the line-ending and device-feature fixes, against PR 9's tip).**
+
+- **Built and checked:** both builds with warnings as errors, CPU tests 13/13 in both, the GPU determinism check, and `Test-Live3D.py x64-debug` with all fifteen views and both validated runs clean.
+- **Each tier at run time:** scripted in Hall under validation with its synchronization checks (Debug). Shift+F7 went high → low → medium → high, as the log's "Graphics quality" lines confirm, then F7 through all fifteen views, then the same three tier changes with the indirect light view showing. No validation message and no warning.
+- **High** costs what G5b did: 5.32–5.48 ms typical GPU in Overlook, 5.73–6.17 in Hall and 11.68–11.77 in the 50k field, against 3.65–3.94, 4.51–4.74 and 9.59–9.81 before GI.
+- **Medium** (Release, 2560 × 1440, TAA), G6 against the build before GI at the same tier:
+
+| Scene | Before GI: FPS, GPU typical / slow (ms) | G6 | Added to the typical frame (ms) | Probes / Probe light / Reflections (ms) |
+| --- | --- | --- | --- | --- |
+| Overlook | 165, 3.43–3.51 / 3.82–3.85 | 145–165, 4.29–4.60 / 4.84–5.22 | 0.8–1.2 | 0.46 / 0.08 / 0.16 |
+| Hall | 164–165, 3.81–4.18 / 4.21–4.96 | 134–139, 4.72–4.89 / 5.35–5.80 | 0.5–1.1 | 0.41 / 0.12 / 0.22 |
+| 50k field, every object animated | 101–105, 8.89–9.29 / 9.71–10.17 | 88–90, 10.61–11.08 / 11.47–11.90 | 1.3–2.2 | 0.67–0.78 / 0.08 / 0.23 |
+
+  The showcase scenes keep medium's 1.5 ms (GI-D 1.0 and GI-F 0.5 ms). The field, where all 50,000 objects move, goes over it. Its voxel pass reads 0.28–0.66 ms by run, the same at both tiers, depending on which levels a run refills.
+- **For G7: the probe update does not scale with its count.** Medium updates 256 probes over two cascades and high 512 over three, yet medium's update costs 0.41–0.46 ms in the showcase scenes against high's 0.46–0.48 ms, and 0.67–0.78 against 0.72–0.73 ms in the field. Whatever dominates is not the number of probes. T3's time budget, and medium's place inside its 1.0 ms, start from finding what it is.
+
+### G7 — Measurements on Windows (2026-12-12 to 2026-12-19)
+
+Release on the test laptop at 2560 × 1440 with TAA, `Benchmark3D.py` with each pass's GPU time, three runs a case. "Slow frames" are the 95th percentile of the passes' sum per frame, from `frames.csv`, as GI-D reads it. The laptop ran warmer through the day than in the morning's G1–G6 records, so each comparison below is between runs of the same batch.
+
+**What the probe update's time is.** With the update count overridden for a test, the pass costs 0.44–0.49 ms at 64, 256 and 512 probes a frame in the showcase scenes, 0.58–1.06 ms at 1,024 and 1.59–1.71 ms at 2,048. Up to about 512, all groups fit on the GPU at once, so the pass lasts as long as its slowest ray. Without any walk the pass takes 0.05 ms; without the walk toward the sun at a hit it loses 0.23 ms in Overlook and 0.08 in Hall; without the walks toward local lights, 0.08 in Hall; as a cone, 0.08–0.15. The time is the voxel walks, a voxel at a time. So T3's budget by count cannot lower the cost below that floor, and medium's half count saved nothing.
+
+**Two changes (abdc8b3):**
+
+- **Fills bounded per frame (`VoxelFillParts`).** With every object moving, each frame refilled a whole voxel level, from 0.45 ms (the finest) to 1.08 ms (the coarsest, which covers most objects). At medium a change reaching more than a quarter of a level is now filled a slab a frame across its box, along the ground first; later changes wait for the next sweep. In the moving field medium's voxel pass is 0.34 / 0.45 ms (typical / slow) against 0.62 / 1.08. Moving objects reach the copy over 16 frames instead of 4, about 0.2 s there. High keeps whole fills.
+- **Empty blocks skipped.** Each level keeps one word per 4 × 4 × 4 voxels, marked atomically by the surface that first covers a voxel and cleared with the fill's box, which now covers whole blocks (the levels' 8-voxel steps keep blocks on the world grid). The walk crosses an empty block in one step. At medium the probe update falls from 0.46 to 0.24–0.27 ms in Overlook and from 0.68–0.80 to 0.59–0.60 ms in the field; Hall's walls fill most blocks (0.42 → 0.39). Checked by capturing Hall's reflection and indirect light views with skipping, with the plain walk (the shader edited live), and again with each: skipping differs from the plain walk no more than two captures of the same walk differ (0.50–0.53 mean difference in 255 for indirect light, 1.43–1.60 for reflections). Both builds, CPU tests, the live check with all fifteen views and its validated runs pass.
+
+**First reading against GI-D and GI-F** (ms, slow frames, typical in brackets; other programs open on the desktop, which section "Other programs on the GPU" below shows matters):
+
+| Budget | Overlook | Hall | 50k field, every object moving |
+| --- | --- | --- | --- |
+| High, diffuse ≤ 2.0 | 0.79–0.93 (0.43–0.45) | 1.03–1.09 (0.62–0.66) | 1.65–1.97 (1.12–1.31) |
+| High, reflections ≤ 1.0 | **1.02–1.09** (0.61–0.63) | **1.28–1.40** (0.85–0.91) | 0.62–0.76 (0.55–0.56) |
+| Medium, diffuse ≤ 1.0 | 0.43–0.67 (0.33–0.52) | 0.83–0.86 (0.52–0.54) | **1.32–1.35** (0.98–1.01) |
+| Medium, reflections ≤ 0.5 | 0.19–0.20 (0.17–0.18) | **0.62–0.65** (0.25–0.26) | 0.22 (0.19) |
+| High, whole frame ≤ 16.6 | 6.13–6.86 | 7.22–8.20 | 12.61–12.96 |
+
+Every typical frame is inside its budget. Four slow-frame readings are not: the reflections in Hall at both tiers and in Overlook at high, and medium's diffuse GI in the moving field.
+
+**Same build, GI off and on** (`Benchmark3D.py --gi`, added for this step; GI off keeps the voxel copy): the field runs at 77 FPS with GI against 88–90 without, 12.2–12.9 against 10.5–11.1 ms typical; Overlook 5.9–6.5 against 4.7–5.2 ms, Hall 7.4–7.7 against 5.7–5.9 ms (one batch, the laptop warm).
+
+**Two open questions from earlier steps, answered:**
+
+- **The field's Lights pass (G5's +0.3 ms) is not GI.** The same build with GI off reads 0.54 ms in one run and 0.22–0.23 in the others; with GI on it reads 0.22–0.26. It switches between two speeds whatever GI does.
+- **Every third frame is slower in Hall, before GI too.** Before GI, Hall's Scene pass averages 3.29 ms on one frame in three against 2.67–3.05 on the others; with GI the reflections average 1.16 against 0.86–0.89 on the same phase, and Probes and Scene with them. Three frames at about 124 FPS span four refreshes of the 165 Hz display, which points at work outside the engine landing on the GPU at a fixed time; small passes show it too (Probe light, 0.08–0.13 ms of work, reads 0.36–0.49 ms on slow frames). It explains part of the reflections' slow frames, not all: their fast phases alone still reach 1.30–1.36 ms in Hall at high.
+
+**Tried and dropped:** holding the probe update's closing barrier until the first pass that reads the maps, so the depth pass could run during the trace. The update and the frame's total did not change in timed runs.
+
+**Owner decision (2026-12-12):** fix medium's diffuse GI in the moving field; accept the reflections' slow frames as measured (GI-F: a smaller cost is welcome, but no extra work goes into shrinking it).
+
+**Medium in the moving field: what else was tried.** Each was timed against the unchanged code in the same batch, three runs a case, and dropped:
+
+- **Smaller fill shares** (an eighth and a sixteenth of a level a frame instead of a quarter): the slow frames did not move. The voxel pass is not what makes them.
+- **Probes taken a column at a time** instead of a row of a height layer at a time, so every frame's updates hold every height: the update's typical frame rose from 0.60 to 0.75 ms. Probes updated together in a row walk the same voxels and share the GPU's caches; a column spreads them apart.
+- **Shorter rays (32 m), cone rays, no sun walk at a hit:** none reliably below the unchanged code's slow frames; the cone saved about 0.1 ms, a softer look.
+- **The same ray rotation every frame, and a cap on each ray's fine steps** (further walks continue in the next coarser level): the slow frames stayed. They do not come from the rays' directions or lengths.
+
+The unchanged code's slow frames themselves ranged from 1.28 to 1.71 ms between batches, more than any variant saved. On the slow frames only the probe update is slower; every other pass runs at its usual speed.
+
+**Other programs on the GPU (Nsight Systems).** Windows' own GPU trace cannot answer this: with hardware-accelerated GPU scheduling (on, as is Windows' default here) it logs when the engine's work is queued and finished, not when it starts. NVIDIA Nsight Systems 2026.6.1 (installed 2026-12-19 with the owner's yes) reads the GPU's own context switches. One medium-field run with Chrome, Discord and the desktop compositor (dwm) open, 490 frames, lined up with the benchmark's per-pass times exactly (correlation 1.000):
+
+| Frames | Another program on the GPU during the probe update |
+| --- | --- |
+| The 26 slowest (95th percentile) | 20 |
+| The other 464 | 4 |
+
+Chrome's GPU process held the GPU for 52 ms of the 12-second run, dwm 46 ms, Discord 7 ms. Each visit takes 0.1–0.2 ms, yet the update comes out 0.4–0.7 ms slower: switching out a compute pass with about 16,000 threads in flight saves and restores them, and the caches are cold afterwards (inferred from the timings; the trace shows the switches, not the save and restore). This is also the work landing on the GPU at a fixed time behind Hall's every-third-frame phase above. Measurements of GI's budgets are taken with other GPU-using programs closed from here on; dwm stays, as it does for players.
+
+**On a quiet desktop (2026-12-19), the G7 result** (Chrome, Discord and Steam closed; ms, slow frames, typical in brackets):
+
+| Budget | Overlook | Hall | 50k field, every object moving |
+| --- | --- | --- | --- |
+| High, diffuse ≤ 2.0 | 0.76–0.78 (0.41–0.43) | 0.90–1.01 (0.55–0.61) | 1.50–1.51 (1.10–1.13) |
+| High, reflections ≤ 1.0 | 0.99 (0.58–0.60) | **1.16–1.21** (0.80–0.83) | 0.61–0.68 (0.54–0.56) |
+| Medium, diffuse ≤ 1.0 | 0.60 (0.33–0.57) | 0.82 (0.49–0.52) | **1.17–1.19** (0.96–0.98) |
+| Medium, reflections ≤ 0.5 | 0.19–0.43 (0.17) | **0.61–0.62** (0.25–0.26) | 0.21–0.22 (0.19) |
+| High, whole frame ≤ 16.6 | 5.67–6.07 | 6.69–6.85 | 11.93–12.18 |
+
+The field runs at 82–85 FPS at high and 94–96 FPS at medium. Every typical frame is inside its budget. Of the slow frames, Hall's reflections at both tiers stay over (accepted above), and so does medium's diffuse GI in the moving field, by 0.17–0.19 ms. That remainder is GI's own: the probe update runs a 16-frame cycle (its share of the finest grid; 4 frames cost 0.36–0.43 ms, 12 cost about 0.6) and the voxel sweep another (four levels' slabs, 0.25–0.42 ms), and on the 4 frames where both are at their costly point the passes sum to 1.08–1.11 ms. Keeping the two apart would depend on which probes are near the ground, which moves with the camera, so it was not built.
+
+**Owner decision (2026-12-19):** accept medium's slow frames in the moving 50k field as measured: typical frames inside 1.0 ms, slow frames 0.17–0.19 ms over, in the worst case of every object moving every frame. G7 is complete; G8 follows.
+
+### G8 — The exit check (from 2026-12-19, Windows)
+
+**The test room.** `SamplesTool create-test-room` writes `Levels/TestRoom.ravenscene`: two closed 5 m rooms with 0.25 m walls, floor and roof under a midday sun. The west room has a 1500 lm lamp; the east room, where the camera stands, has only a glowing green panel (`Materials/Glow.ravenmaterial`, 150 cd/m²). The camera's exposure is EV 7, a brightly lit interior (`docs/LightingGuide.md`). With the lamp off (L) and the panel's `emissive-luminance` set to 0, the east room must be black: any light there came through a wall. J moves the local lights 1 m (Shift+J back), and `scripts/Benchmark3D.py gi-edits` times how fast GI follows each kind of edit.
+
+**The leak, and its fix (2026-12-20).** As built through G7, the closed room was lit by the daylight outside: its indirect light averaged 201 of 255 with every light inside off, with bright spots on a 1 m grid on the floor and ceiling. Two causes, both promised in section 10 and never built:
+- *Probes inside geometry.* Probes sit at whole metres, and a surface on a whole metre (the floor's top at 0 m, the roof's underside at 3 m) puts the probe inside a covered voxel. Every ray then starts inside the wall and comes back with meaningless light. Now the probe trace marks such a probe (its own voxel, in the finest level holding it, is covered), skips its rays' lighting, and the blend writes it switched off at once: a mean square distance below zero (`RavenProbeOffMoments`), which no traced distances give; one that comes back on starts its maps afresh. Readers leave a switched-off probe out and share its part among the cascade's other probes; only where all eight are off does the coarser cascade take over.
+- *Hidden probes still counted.* A probe whose distance map says the point is hidden kept at least 5% of its weight, which a thin wall's many hidden probes add up past. Now the weight has no floor, and below 0.2 it falls off with its cube, as DDGI's does.
+
+The empty-block skip (G7) was suspected too, from live shader edits whose readings came before the probes settled: a shader reload keeps the probes' history. A CPU copy of the walk gave the same hits with and without the skip on 200,000 rays, including probes on voxel faces, so it was left unchanged.
+
+One run checked the fix, each reading taken once two captures 3 s apart agreed: the test room with its lights off averages 0.0 (from 201.5); moved 0.5 m on every axis, so no surface lies on a probe plane, 2.5 (from 152.9), all of it a thin bright line along the wall bases; with the panel on, its green bounce lights the walls and floor. Hall and Overlook look the same (3.3% and 1.5% of pixels change by more than 2 of 255). The change adds no GPU work (a probe inside geometry now skips its rays' lighting), so its cost was not measured.
+
+What remains: the seam along the wall bases of the moved room. Its light comes from probes under the 0.25 m ground slab, which has open sky beneath it: their distance maps mix the slab's underside with rays that leave under it, and Chebyshev's bound lets the point through. Moving probes out of walls and away from surfaces (section 10) is the answer for it.
+
+**Owner decision (2026-12-20):** record the seam as a known limit and finish G8 first. It shows only where a thin floor has open sky or a lit space beneath it, as an upper storey above a lit room would; the test room as designed passes. Probe relocation waits until a scene needs it.
+
+**How fast GI follows an edit (measurement 4, 2026-12-20).** `Benchmark3D.py gi-edits`, one run of each edit at 1280 × 720, high, the indirect light view, read as in G6. Frames are counted from the one in which the engine applied the edit, read from its log: the screenshot layer saves each frame about 20 frames after queuing it, so the script's first count, from the last saved frame, had read 18–28 frames of that delay as GI's. The count is good to about two frames.
+
+| Edit | Change in the image (of 255) | First shown | Within 10% of settled |
+| --- | --- | --- | --- |
+| Hall: every torch off (L) | 4.0 | 2 frames | 4 frames |
+| Hall: the torches moved 1 m (J) | 0.86 | 8 frames | 32 frames |
+| Overlook: the sun turned 30 degrees (K) | 0.74 | 0 frames | 34 frames |
+| Test room: the green panel's light off (file saved) | 84.7 | 4 frames | 40 frames |
+
+GI shows every edit within 8 frames and comes within 10% of its settled look within 40: 0.67 s at the 60 FPS floor, inside section 8's second. Capturing every second frame slows these runs, but the probes update once a frame, so the counts hold at any frame rate. Why 30–40 frames: at high, half of the 512 updates a frame go to the finest cascade's 2,048 probes and the rest to the coarser two, in turn, so a probe is updated every 8 or 16 frames, and changed probes are not taken first (T3's ordering, not built). A reset probe's first update replaces its light, but the light bounced between surfaces comes from the probes' previous light, so it takes a few updates to settle. Switching the torches off leaves little to bounce, so it settles at once.
+
+**A local light's shadow let it through the wall (found and fixed 2026-12-20).** The settled test room with the west lamp on showed the lamp's light in the east room: a band of floor and ceiling along the shared wall and the north wall's first 2 m, 10.8 of 255 on average with the panel off. GI's own light there read 0.0, so it was the lamp's direct light past its shadow. Only the cube face looking at the wall (+X) shadowed; in the other five the wall reaches behind the light. Shadow casters draw with depth clamp (T8), which also switches off clipping at the near plane, and triangles reaching behind the light were drawn in the wrong texels on this GPU. A build without depth clamp left the east room dark (1.5, no lamp colour). The fix keeps the clamp for the sun's cascades and gives local lights' tiles their near-plane clip back as a clip distance (`Shadow.vert.hlsl`, and `Color.vert.hlsl` for materials with a vertex offset), which makes `shaderClipDistance` a required device feature. With it the east room reads 0.0 with the lamp on. Of the ten reference scenes only Hall changed: the walls behind its torch pillars are now in their shadow, as V6b meant them to be. Not yet checked on the Mac.
+
+**Captures and validation (checklist 5, 2026-12-20).** `Compare-Captures.py` took new frame-0 references of the nine M8 reference scenes and the test room (`out/captures/g8-reference`, after the shadow fix); a second capture stays within the image tolerance (2 of 255 at most, in under 0.6% of pixels), where M8's repeated exactly; the cause was not looked into. Frame 0 shows GI before any probe has traced, so the closed test room is nearly white there (lit by the sky as without GI) and its frame-0 image guards only against crashes and other changes. The owner's look review uses settled images, each taken once two captures 3 s apart agreed, in runs under validation with synchronization checks: all ten clean. Review sheets, M8's references against GI settled, are in `out/captures/g8-review` (`sheet-1.png`, `sheet-2.png`, and `shadow-fix.png` for the fix above).
+
+**CPU preparation in the 50k field (measurement 5, 2026-12-20).** `Benchmark3D.py scale --meshes 50000 --layout field --animation all --lights 256 --shadowed 256`, high, 2560 × 1440, three 8 s runs per build, on a quiet desktop (no browser, chat or game client open). A first run of this branch alone, uncapped at 87–88 FPS, read 3.10–3.12 ms typical and 3.46–3.61 ms on slow frames, above V10's 2.64 / 3.05 ms and, on two runs' slow frames, above the 3.5 ms budget. As G2 found, a build's frame rate moves these readings, so the comparison runs both builds at the same pace (`--max-fps 75`; both drew 69–70 FPS) against the commit before G1 (`63fbdb4`, M9's tip):
+
+| Build | Typical (ms) | Slow frames (ms) | Record and submit, typical / slow | Of which the upload copy |
+| --- | --- | --- | --- | --- |
+| Before GI (`63fbdb4`) | 2.55–2.60 | 2.87–2.90 | 0.56 / 0.70 | 0.33 / 0.46 |
+| With GI (this branch) | 2.77–2.85 | 3.14–3.16 | 0.74 / 0.91 | 0.38 / 0.52 |
+
+GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their uploads; transforms and scene gathering are unchanged (0.89–0.90 / 1.05–1.09 and 1.55–1.57 / 1.81–1.83 ms). Game code read 0.07 ms higher, which GI does not touch. Both builds stay inside the 3.5 ms budget at the same pace; measurement 5's "no regression" is not met.
+
+**Owner decision (2026-12-20):** accept GI's 0.2–0.3 ms of CPU preparation in the 50k field for now.
+
+**Where G8 stands (2026-12-20, Windows).** Measurements 1–3 (G7), 4 and 5 are recorded; checklist items 2 (measurement 4), 5 (captures and validation; the owner's look at the sheets pending) and 6 (the Lighting guide) are done, and item 3's test room passes for GI and local lights. Still open: the owner's look review of the sheets with checklist item 1, the hand check of an RTS-height pan for crawl (item 3), and the Mac's guard (measurement 6), which needs the Mac.

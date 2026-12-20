@@ -34,4 +34,15 @@ float3 RavenDecodeSrgb(float3 value)
 	return select(value <= 0.04045, low, high);
 }
 
+// Where a ray enters and leaves a box, as distances along it; axis is the one whose slab it enters last.
+float2 RavenRaySlabs(float3 origin, float3 inverse, float3 low, float3 high, out uint axis)
+{
+	const float3 a = (low - origin) * inverse;
+	const float3 b = (high - origin) * inverse;
+	const float3 entry = min(a, b);
+	const float3 exit = max(a, b);
+	axis = entry.x > entry.y ? (entry.x > entry.z ? 0u : 2u) : (entry.y > entry.z ? 1u : 2u);
+	return float2(max(max(entry.x, entry.y), entry.z), min(min(exit.x, exit.y), exit.z));
+}
+
 #endif

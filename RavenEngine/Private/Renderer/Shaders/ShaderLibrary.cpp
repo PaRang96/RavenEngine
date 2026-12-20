@@ -79,6 +79,14 @@ namespace Raven
 			{ ShaderProgram::BloomUp, "BloomUp.comp.hlsl", "cs_6_0", "CSMain", Group::Bloom },
 			{ ShaderProgram::OutlineFragment, "Outline.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
 			{ ShaderProgram::OutlineEdges, "OutlineEdges.comp.hlsl", "cs_6_0", "CSMain", Group::Outline },
+			{ ShaderProgram::VoxelizeVertex, "Voxelize.vert.hlsl", "vs_6_0", "VSMain", Group::Voxels },
+			{ ShaderProgram::VoxelizeFragment, "Voxelize.frag.hlsl", "ps_6_0", "PSMain", Group::Voxels },
+			{ ShaderProgram::VoxelViewFragment, "VoxelView.frag.hlsl", "ps_6_0", "PSMain", Group::Voxels },
+			{ ShaderProgram::ProbeTrace, "ProbeTrace.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ProbeBlend, "ProbeBlend.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ProbeViewFragment, "ProbeView.frag.hlsl", "ps_6_0", "PSMain", Group::Probes },
+			{ ShaderProgram::ProbeLight, "ProbeLight.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::Reflections, "Reflections.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 		} };
 
 		consteval bool ProgramsInOrder()

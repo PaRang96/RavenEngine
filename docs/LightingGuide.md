@@ -69,6 +69,27 @@ A point light of L lumens lights a surface d metres away facing it with L / (4π
 
 Color temperatures: candle 1,850 K, fire 1,900, sodium street lamp 2,000, warm bulb 2,700, halogen 3,200, neutral LED 4,000, moonlight 4,100, noon sun 5,800, daylight 6,500, overcast sky 7,000, blue sky 9,000 to 12,000. The camera's `WhiteBalance` names the temperature that appears white: set it to the main light's to neutralize its tint (2,700 under bulbs makes them look white), or leave 6,500 to keep warm light warm.
 
+## Bounce light (global illumination)
+
+At medium and high quality, light bounces: sunlit ground lights the undersides of what stands on it, a coloured wall tints the floor beside it, and a room the sky cannot reach is dark unless something inside it is lit. The sun, the sky, local lights and glowing materials all bounce. Nothing is baked or placed by hand; the engine works it out while the game runs, so moved objects, switched lights and a turning sun are followed as they happen. The engine's record is [GlobalIlluminationDesign.md](GlobalIlluminationDesign.md).
+
+**How it works, in short.** The engine keeps a coarse copy of the scene in cubes (voxels): 0.25 m near the camera, then 0.5, 1 and 2 m farther out. Grids of light probes around the camera trace rays through that copy and remember the light arriving from each direction and how far away the nearest surface is; each surface takes its bounce light from the probes around it that can see it. Glossy reflections are traced through the same copy.
+
+**What it means when lighting a scene:**
+
+- **Interiors are dark unless lit.** Without bounce light, the sky lights every surface a little, indoors too. With it, a room with no windows is lit only by what is inside it, as a real one is. Light interiors with local lights and glowing materials, and expose for them (EV 7 for a brightly lit interior, about 3 for torchlight), rather than raising the exposure until the room turns grey.
+- **Walls 0.25 m thick keep light on their side,** for the sun, the sky and local lights: the GI test room (below) is the reference. One known limit: where a thin floor has open sky or a lit room right beneath it, as an upper storey has, a thin bright line can show where its walls meet the floor.
+- **Small things bounce little.** An object much smaller than the cubes around it (a cup, a thin pole) barely shows in the copy. It is lit and shadowed as usual; it only adds little bounce of its own.
+- **Glowing materials light their surroundings,** in proportion to their glowing area: a surface of L cd/m² gives off π × L lumens per square metre, so a 1 m² panel at 150 cd/m² lights a room about as a 470 lm bulb would. A glowing surface smaller than a cube is averaged into it, so tiny bright dots light less than their brightness suggests.
+- **Changes follow within a second.** A light switched or moved, the sun turned or a material edited shows in the bounce light within about 8 frames and reaches its final look within about 40, two thirds of a second at 60 FPS. After a fast camera move, soft patches the size of a probe cell can show for a moment as new probes fill in.
+- **Reflections are glossy, not mirror-sharp.** A polished floor reflects the lit room around it, softened to the copy's cubes.
+
+**Quality tiers.** High keeps three probe grids, with probes 1, 4 and 16 m apart, and traces reflections at half the screen's size. Medium keeps the two nearer grids, updates half as many probes each frame, so light settles more slowly after a change, and traces reflections at a quarter of the size. Low has no bounce light: the sky lights every surface evenly. Light a scene at high and check it at medium and low.
+
+**Checking it.** F7 cycles the debug views: *voxels* shows the copy, *probes* the probes as spheres lit by what they see, *reflections* the traced reflections alone, *indirect light* only the sky's and the bounce light, *without GI* the scene lit by the sky as at low, and *probe age* how recently each probe was updated. In the Samples' free flight, L switches every local light off and on, J moves every local light 1 m (Shift+J moves them back) and K turns the sun 30 degrees, to watch the bounce follow. `--gi off` on the command line runs without bounce light, to compare.
+
+**The GI test room** (`Levels/TestRoom.ravenscene`) holds two closed rooms with 0.25 m walls, floor and roof under the midday sun, exposed at EV 7. The camera's room is lit only by a glowing green panel (`Materials/Glow.ravenmaterial`); the other room by a deep orange lamp half a metre from the shared wall. Set the panel's `emissive-luminance` to 0 while the engine runs and the camera's room turns black: any light left there came through a wall.
+
 ## Every value and its range
 
 A value outside its range is never clamped or changed: the part it belongs to falls back, with one warning in the log (repeated only when the problem changes), and the rest of the scene is drawn as authored (FD-06). Which part falls back is listed per component.

@@ -96,6 +96,17 @@ raven_add_shader("BloomUp.comp.hlsl" cs_6_0 CSMain)
 # Outlines: the outline image and its edge pass (docs/VisualQualityDesign.md, V8, V10).
 raven_add_shader("Outline.frag.hlsl" ps_6_0 PSMain)
 raven_add_shader("OutlineEdges.comp.hlsl" cs_6_0 CSMain)
+# The voxel copy of the scene and its view (docs/GlobalIlluminationDesign.md, G1).
+raven_add_shader("Voxelize.vert.hlsl" vs_6_0 VSMain)
+raven_add_shader("Voxelize.frag.hlsl" ps_6_0 PSMain)
+raven_add_shader("VoxelView.frag.hlsl" ps_6_0 PSMain)
+# The probe grids GI lights from, and their view (G2).
+raven_add_shader("ProbeTrace.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("ProbeBlend.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("ProbeView.frag.hlsl" ps_6_0 PSMain)
+# The probes' light on the view's surfaces (G3).
+raven_add_shader("ProbeLight.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("Reflections.comp.hlsl" cs_6_0 CSMain)
 foreach(include IN LISTS RAVEN_SHADER_INCLUDES)
     target_sources(RavenCore PRIVATE "${include}")
     set_source_files_properties("${include}" PROPERTIES HEADER_FILE_ONLY TRUE)

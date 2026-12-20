@@ -23,9 +23,24 @@ namespace Raven
 		std::uint32_t ShadowedLights = 8;
 		// Local lights' shadow edges: the 3 x 3 filter the sun uses, or one bilinear lookup, harder and cheaper.
 		bool SoftLocalShadows = true;
+		// Whether the voxel copy GI traces through is kept (docs/GlobalIlluminationDesign.md, T7, G1): low quality is
+		// today's look. The voxel view keeps it at any tier while it is shown.
+		bool Voxels = true;
+		// The share of a level one frame's fill may take (G7): a change reaching more of it is filled a slab a frame,
+		// which bounds the voxel pass when much of the scene moves. High fills a whole level at once; medium a quarter.
+		std::uint32_t VoxelFillParts = 1;
+		// The probe grids kept (T1, T7, G2), 0 with the voxel copy off, and how many probes trace each frame (T3), at most
+		// RAVEN_PROBE_MAX_UPDATES. Medium keeps two grids and traces half as many. The probe view keeps them at any tier.
+		std::uint32_t ProbeCascades = RAVEN_PROBE_CASCADES;
+		std::uint32_t ProbeUpdates = RAVEN_PROBE_MAX_UPDATES;
+		// Glossy reflections traced through the voxel copy (GI-C (b), GI-F, G5); they need the probes. They are traced at
+		// ambient occlusion's size divided by ReflectionScale: medium's at a quarter of the output's size (GI-F, G6).
+		bool Reflections = true;
+		std::uint32_t ReflectionScale = 1;
 	};
 
-	constexpr QualityTier GetQualityTier(GraphicsQuality quality) noexcept
+	// The tier for quality; with globalIllumination off (RendererConfig), no probes outside the probe view.
+	constexpr QualityTier GetQualityTier(GraphicsQuality quality, bool globalIllumination) noexcept
 	{
 		QualityTier tier;
 		switch (quality)
@@ -40,15 +55,28 @@ namespace Raven
 			tier.BloomLevels = 4;
 			tier.ShadowedLights = 2;
 			tier.SoftLocalShadows = false;
+			tier.Voxels = false;
+			tier.ProbeCascades = 0;
+			tier.ProbeUpdates = 0;
+			tier.Reflections = false;
 			break;
 		case GraphicsQuality::Medium:
 			tier.Sun.Distance = 100.0f;
 			tier.Sun.Resolution = 1024;
 			tier.BloomLevels = 5;
 			tier.ShadowedLights = 4;
+			tier.ProbeCascades = 2;
+			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
+			tier.ReflectionScale = 2;
+			tier.VoxelFillParts = 4;
 			break;
 		case GraphicsQuality::High:
 			break;
+		}
+		if (!globalIllumination)
+		{
+			tier.ProbeCascades = tier.ProbeUpdates = 0;
+			tier.Reflections = false;
 		}
 		return tier;
 	}

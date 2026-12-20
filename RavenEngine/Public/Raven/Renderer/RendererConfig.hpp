@@ -62,5 +62,9 @@ namespace Raven
 		PresentMode Present = PresentMode::Fifo;
 		GpuPreference Gpu = GpuPreference::Discrete;
 		GraphicsSettings Graphics;
+		// Whether GI's probes trace and light the scene at the tiers that keep them (docs/GlobalIlluminationDesign.md, G2
+		// to G4). Off leaves the voxel copy and the probe view; the probes' rays turn every frame, so only with it off
+		// does a still view give identical frames (screenshot checks, as AntiAliasing::None).
+		bool GlobalIllumination = true;
 	};
 }

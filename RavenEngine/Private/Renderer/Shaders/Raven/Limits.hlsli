@@ -84,6 +84,60 @@
 #define RAVEN_SHOW_VALUES 1
 #define RAVEN_SHOW_OVERDRAW 2
 
+// The voxel copy (docs/GlobalIlluminationDesign.md, T4, G1): a clipmap of levels around the camera, each this many
+// voxels along every side, the finest this many metres across and each level twice the one before. A level's corner
+// moves in steps of RAVEN_VOXEL_STEP voxels, so it stays put while the camera moves within one step. The set
+// (RAVEN_VOXEL_SET) binds each level's colour with coverage in alpha, then each level's emitted light, then each level's
+// blocks, as storage images. A block word stands for RAVEN_VOXEL_BLOCK³ voxels, non-zero where any of them is covered,
+// so a walk crosses empty space a block at a time (G7); fills cover whole blocks, which the level's steps keep aligned.
+#define RAVEN_VOXEL_LEVELS 4
+#define RAVEN_VOXEL_RESOLUTION 64
+#define RAVEN_VOXEL_SIZE 0.25
+#define RAVEN_VOXEL_STEP 8
+#define RAVEN_VOXEL_SET 3
+#define RAVEN_VOXEL_ALBEDO 0
+#define RAVEN_VOXEL_EMISSION 4
+#define RAVEN_VOXEL_BLOCKS 8
+#define RAVEN_VOXEL_BLOCK 4
+#define RAVEN_VOXEL_BLOCK_SHIFT 2
+// Metres a ray through the copy may go: past every level, so a walk ends where the copy does. A ray that went this far
+// saw the sky.
+#define RAVEN_VOXEL_TRACE_LIMIT 1.0e4
+
+// Glossy reflections (docs/GlobalIlluminationDesign.md, G5) give way to the probes' light from this roughness, fully at
+// the second, from which surfaces need no traced reflection.
+#define RAVEN_REFLECTION_ROUGH_START 0.4
+#define RAVEN_REFLECTION_ROUGH_END 0.8
+
+// The probe grids (docs/GlobalIlluminationDesign.md, T1, T2, G2): RAVEN_PROBE_CASCADES grids of RAVEN_PROBE_GRID_X x
+// _Y x _Z probes around the camera (Z up), the finest RAVEN_PROBE_SPACING metres apart and each cascade
+// RAVEN_PROBE_CASCADE_SCALE times the one before. Each probe keeps its light as an octahedral map of RAVEN_PROBE_IRRADIANCE
+// texels along each side and its distances as one of RAVEN_PROBE_DISTANCE, each with a border of one texel, in two
+// atlases: a row of probe tiles per Y, X and Z across, cascades one below another. An update traces RAVEN_PROBE_RAYS
+// rays from each of at most RAVEN_PROBE_MAX_UPDATES probes a frame. The update passes bind the rays and both atlases'
+// storage at RAVEN_PROBE_SET, and each probe's state word (RavenProbeState), which the CPU writes each frame and the probe
+// views read too. The grid's sides are powers of two: the shaders wrap cells into slots by masks.
+#define RAVEN_PROBE_CASCADES 3
+#define RAVEN_PROBE_GRID_X 16
+#define RAVEN_PROBE_GRID_Y 16
+#define RAVEN_PROBE_GRID_Z 8
+#define RAVEN_PROBE_SPACING 1.0
+#define RAVEN_PROBE_CASCADE_SCALE 4
+#define RAVEN_PROBE_IRRADIANCE 8
+#define RAVEN_PROBE_DISTANCE 16
+#define RAVEN_PROBE_RAYS 64
+#define RAVEN_PROBE_MAX_UPDATES 512
+#define RAVEN_PROBE_SET 2
+#define RAVEN_PROBE_RAY_BINDING 0
+#define RAVEN_PROBE_IRRADIANCE_BINDING 1
+#define RAVEN_PROBE_DISTANCE_BINDING 2
+#define RAVEN_PROBE_STATE_BINDING 3
+// The share of a probe's previous light and distances an update keeps once it has settled. After a change resets a
+// probe (G6), its updates average what they trace instead, n of them keeping n / (n + 1), until that share reaches this.
+#define RAVEN_PROBE_HYSTERESIS 0.9
+// The blend pass's group: one probe's distance texels.
+#define RAVEN_PROBE_BLEND_GROUP 256
+
 // Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2

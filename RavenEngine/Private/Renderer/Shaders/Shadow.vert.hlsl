@@ -30,7 +30,10 @@ struct VertexOutput
 	[[vk::location(7)]] nointerpolation uint Material : TEXCOORD4;
 };
 
-VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
+// A local light's tile clips at its near plane, which depth clamp turns off: a caster reaching behind the light (a wall
+// beside it) would otherwise land in the wrong texels and let the light through (docs/GlobalIlluminationDesign.md, G8).
+// The cascades keep the clamp, their casters nearer the sun flattened onto the near plane.
+VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID, out float clipDistance : SV_ClipDistance0)
 {
 	const RavenObjectData object = Objects[Visible[instance]];
 	const float4 local = float4(input.Position, 1.0);
@@ -42,12 +45,15 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID)
 		output.Position = RavenFrameData.ShadowViewProjection[cascade] * world.x +
 			RavenFrameData.ShadowViewProjection[cascade + 1] * world.y +
 			RavenFrameData.ShadowViewProjection[cascade + 2] * world.z + RavenFrameData.ShadowViewProjection[cascade + 3];
+		clipDistance = 1.0;
 	}
 	else
 	{
 		const RavenShadowMatrix matrix = RavenShadowMatrices[RavenView.Index - RAVEN_FIRST_LOCAL_SHADOW_VIEW];
 		output.Position = matrix.Columns[0] * world.x + matrix.Columns[1] * world.y + matrix.Columns[2] * world.z +
 			matrix.Columns[3];
+		// Reverse-Z (docs/VisualQualityDesign.md, T5): the near plane is z = w.
+		clipDistance = output.Position.w - output.Position.z;
 	}
 	output.UV = input.UV;
 	output.Material = object.Material;

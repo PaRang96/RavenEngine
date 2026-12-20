@@ -50,8 +50,9 @@ struct VertexOutput
 // The clip position is Invariant (SPIR-V decoration 18; a separate output, since the decoration may not sit on a
 // struct member): every pipeline running this program computes the same position, which the depth prepass and the
 // shaded pass's EQUAL test rely on.
+// A local light's tile clips at its near plane, as Shadow.vert.hlsl explains; every other view keeps everything.
 VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
-	[[vk::ext_decorate(18)]] out float4 clipPosition : SV_Position)
+	[[vk::ext_decorate(18)]] out float4 clipPosition : SV_Position, out float clipDistance : SV_ClipDistance0)
 {
 	const uint slot = Visible[instance];
 	const RavenObjectData object = Objects[slot];
@@ -96,6 +97,7 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
 	// Precise: the camera's depth prepass runs this program in another pipeline, and the shaded pass must meet
 	// exactly the depth it wrote (docs/VisualQualityDesign.md, V6 light cost).
 	precise float4 position;
+	clipDistance = 1.0;
 	if (RavenView.Index == 0 || RavenView.Index == RAVEN_OUTLINE_VIEW)
 	{
 		position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
@@ -116,6 +118,7 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
 		const RavenShadowMatrix matrix = RavenShadowMatrices[RavenView.Index - RAVEN_FIRST_LOCAL_SHADOW_VIEW];
 		position = matrix.Columns[0] * world.x + matrix.Columns[1] * world.y + matrix.Columns[2] * world.z +
 			matrix.Columns[3];
+		clipDistance = position.w - position.z;
 	}
 	clipPosition = position;
 	output.PreviousClip = RavenFrameData.PreviousViewProjection[0] * previousWorld.x +

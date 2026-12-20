@@ -1,5 +1,5 @@
-// The free-flight camera: WASD moves, Q and E sink and rise, the right mouse button looks, the wheel
-// zooms.
+// The free-flight camera: WASD moves, Q and E sink and rise, Shift moves eight times as fast (an RTS camera's pan),
+// the right mouse button looks, the wheel zooms.
 
 #include "SampleSystems.hpp"
 
@@ -39,12 +39,14 @@ namespace Samples
 		if (move)
 		{
 			constexpr float FreeFlySpeed = 4.0f;
+			constexpr float FastFactor = 8.0f;
+			const bool fast = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
 			const Mat4 view = ViewFromPoseRH({}, transform.Rotation);
 			const Vec3 right{ view(0, 0), view(0, 1), view(0, 2) };
 			const Vec3 forward{ -view(2, 0), -view(2, 1), -view(2, 2) };
 			const Vec3 direction = right * movement.X + forward * movement.Y + Vec3{ 0.0f, 0.0f, movement.Z };
 			if (const auto heading = TryNormalize(direction))
-				transform.Position = transform.Position + *heading * (FreeFlySpeed * delta);
+				transform.Position = transform.Position + *heading * (FreeFlySpeed * (fast ? FastFactor : 1.0f) * delta);
 		}
 		if (turn || move)
 			scene.Write(entity, transform);

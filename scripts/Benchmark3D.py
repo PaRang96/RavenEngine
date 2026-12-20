@@ -94,7 +94,9 @@ def configure_app(app, count, watching, animated):
         app.tap("Space")
 
 
-VIEWS = ("shaded", "unlit", "normals", "wireframe")
+# F7's order (Private/Core/GameSession.cpp).
+VIEWS = ("shaded", "unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
+         "overdraw", "voxels", "probes", "reflections", "indirect light", "without GI", "probe age")
 
 
 def select_view(app, view):
@@ -399,6 +401,9 @@ def parse_arguments():
                        help="The engine's --quality tier (docs/VisualQualityDesign.md, T15)")
     scale.add_argument("--sharpening", default="0.5",
                        help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
+    scale.add_argument("--gi", choices=("on", "off"),
+                       help="The engine's --gi switch: off measures the same build without GI (docs/GlobalIlluminationDesign.md, G7); "
+                       "passed only when given, so builds from before GI still run")
     scale.add_argument("--lights", type=int, default=0,
                        help="Stress scenes: point lights over the near part of the grid (docs/VisualQualityDesign.md, V6)")
     scale.add_argument("--shadowed", type=int, default=0,
@@ -421,6 +426,15 @@ def parse_arguments():
                           help="Measure in the editor's edit mode (docs/EditorDesign.md, measurement 2)")
     showcase.add_argument("--sharpening", default="0.5",
                           help="The engine's --sharpening after TAA, 0 to 1 (docs/VisualQualityDesign.md, V10)")
+    showcase.add_argument("--gi", choices=("on", "off"),
+                          help="The engine's --gi switch: off measures the same build without GI (docs/GlobalIlluminationDesign.md, G7); "
+                          "passed only when given, so builds from before GI still run")
+    edits = modes.add_parser("gi-edits", help="How fast global illumination follows an edit "
+                             "(docs/GlobalIlluminationDesign.md, G8, measurement 4)")
+    edits.add_argument("label")
+    edits.add_argument("--edit", action="append", choices=tuple(GI_EDITS))
+    edits.add_argument("--settle", type=float, default=4, help="Seconds before and after the edit")
+    edits.add_argument("--repeats", type=int, default=2)
     sprites = modes.add_parser("sprites", help="The 10k-sprite budget scene against its control (M6B B1)")
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
@@ -468,7 +482,8 @@ def run_showcase(args, report):
             for case, options, place in cases(display, ["auto-fifo"], trial):
                 row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
-                                                  "--sharpening", args.sharpening, *(["--edit"] if args.edit else [])])
+                                                  "--sharpening", args.sharpening, *(["--gi", args.gi] if args.gi else []),
+                                                  *(["--edit"] if args.edit else [])])
                 log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
                 check("Swapchain created: {} x {},".format(*display.pixels) in log,
                       "The renderer did not use the selected display resolution")
@@ -497,7 +512,8 @@ def run_scale(args, report):
         for name, options, place in cases(display, selected, trial):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
-            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening]
+            options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening,
+                        *(["--gi", args.gi] if args.gi else [])]
             row = profile(host.executable(runtime(source), "RavenEngine"), report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")
@@ -530,8 +546,112 @@ def run_validate(args, report):
     return result
 
 
+# Global illumination's response to an edit (docs/GlobalIlluminationDesign.md, G6 and G8, measurement 4): the
+# GI scenes, each edit a designer's change made while the game runs. Keys are the Samples' light edits
+# (Games/Samples/Source/LightEdits.cpp); "glow-off" saves the test room's glowing material with no light.
+GI_SCENES = {**SHOWCASE, "TestRoom": "e86cdb2f-93c2-45f0-ad91-dc280b57c9d4"}
+GLOW = "Materials/Glow.ravenmaterial"
+GI_EDITS = {
+    "lights-off": ("Hall", "L", b"Local lights off"),
+    "lights-moved": ("Hall", "J", b"Local lights moved"),
+    "sun-turned": ("Overlook", "K", b"Sun turned"),
+    "glow-off": ("TestRoom", None, b"Replaced material"),
+}
+# The screenshot layer saves a frame about 20 frames after it queues it, so the edit's frame is read from the
+# engine's log: the last frame queued before the engine logged the edit.
+QUEUED = re.compile(rb"Queued screeshot for frame: (\d+)")
+# TAA cycles eight jitter positions, so a frame is compared only with frames a multiple of eight away; every
+# second frame is captured.
+JITTER = 8
+STRIDE = 2
+PPM_HEADER = re.compile(rb"P6\s+\d+\s+\d+\s+\d+\s")
+
+
+def image_values(path):
+    """Every eighth pixel's channels of a screenshot, enough for a mean difference."""
+    data = path.read_bytes()
+    pixels = data[PPM_HEADER.match(data).end():]
+    return [pixels[channel::24] for channel in range(3)]
+
+
+def mean_difference(a, b):
+    return sum(abs(x - y) for channels in zip(a, b) for x, y in zip(*channels)) / sum(len(c) for c in a)
+
+
+def captures(directory):
+    return sorted((int(path.stem), path) for path in (directory / "frames").glob("*.ppm"))
+
+
+def engine_edit_frame(log, marker):
+    queued = None
+    for line in log.read_bytes().splitlines():
+        if marker in line:
+            break
+        if match := QUEUED.search(line):
+            queued = int(match.group(1))
+    else:
+        queued = None
+    check(queued is not None, f"The engine never logged the edit ({marker.decode()}) after a queued frame")
+    return queued
+
+
+def gi_edit_profile(executable, directory, source, scene, key, marker, settle):
+    with SMOKE["run_sample"](executable, directory, ["--scene", GI_SCENES[scene], "--quality", "high"], capture=True,
+                             screenshot_frames=f"0-1000000-{STRIDE}") as app:
+        log = app.log
+        app.resize(*EXTENT)
+        app.marker(f"Loaded level '{scene}.ravenscene'".encode())
+        select_view(app, "indirect light")
+        time.sleep(settle)
+        for number, path in captures(directory)[:-2 * JITTER]:
+            path.unlink(missing_ok=True)
+        edited = captures(directory)[-1][0]
+        if key:
+            app.tap(key)
+        else:
+            glow = source / CONTENT / GLOW
+            SMOKE["save"](glow, re.sub(rb"(?m)^emissive-luminance \S+", b"emissive-luminance 0", glow.read_bytes()))
+        time.sleep(settle)
+    frames = captures(directory)
+    engine_edit = engine_edit_frame(log, marker)
+    before = [(n, image_values(p)) for n, p in frames if n <= edited][-JITTER // STRIDE:]
+    after = [(n, image_values(p)) for n, p in frames if n > edited]
+    settled = after[-JITTER // STRIDE:]
+    phase = lambda n, group: next(values for m, values in group if (n - m) % JITTER == 0)
+    noise = statistics.mean(mean_difference(values, phase(n, settled)) for n, values in after[-2 * JITTER // STRIDE:-JITTER // STRIDE])
+    change = statistics.mean(mean_difference(values, phase(n, settled)) for n, values in before)
+    check(change > 4 * noise, f"{scene}: the edit changed too little to time ({change:.3f} against noise {noise:.3f})")
+    # The first frame that shows the edit, then each later frame's distance from the settled image.
+    first = next(n for n, values in after if mean_difference(values, phase(n, before)) > max(3 * noise, change / 10))
+    left = {n - first: mean_difference(values, phase(n, settled)) for n, values in after if n >= first}
+    settle_frames = next((frame for frame, value in sorted(left.items()) if value <= max(change / 10, 2 * noise)), None)
+    for number, path in frames:
+        path.unlink(missing_ok=True)
+    return {"scene": scene, "edit": key or "glow-off", "change": round(change, 3), "noise": round(noise, 3),
+            "first_changed_frame_after_edit": first - engine_edit,
+            "left": {str(frame): round(value, 3) for frame, value in sorted(left.items()) if frame <= 32},
+            "frames_to_10_percent": settle_frames}
+
+
+def run_gi_edits(args, report):
+    source = build_snapshot(report)
+    executable = host.executable(runtime(source), "RavenEngine")
+    samples = []
+    for trial in range(1, args.repeats + 1):
+        for name in args.edit or list(GI_EDITS):
+            scene, key, marker = GI_EDITS[name]
+            row = gi_edit_profile(executable, report / f"{name}-{trial}", source, scene, key, marker, args.settle)
+            samples.append({"run": f"{name}-{trial}", **row})
+            print(f"{name} {trial}: change {row['change']:.2f} of 255, first shown {row['first_changed_frame_after_edit']} "
+                  f"frames after the edit, within 10% after {row['frames_to_10_percent']} more", flush=True)
+            # Each run edits the snapshot's glowing material; the next starts from the original.
+            if key is None:
+                (source / CONTENT / GLOW).write_bytes((ROOT / CONTENT / GLOW).read_bytes())
+    return {"label": args.label, "resolution": EXTENT, "samples": samples}
+
+
 MODES = {"measure": run_measure, "sprites": run_sprites, "showcase": run_showcase, "reload": run_reload,
-         "scale": run_scale, "validate": run_validate}
+         "scale": run_scale, "validate": run_validate, "gi-edits": run_gi_edits}
 
 
 def main():

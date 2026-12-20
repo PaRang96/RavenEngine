@@ -23,7 +23,9 @@
 #include "Renderer/Vulkan/VulkanBloom.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
+#include "Renderer/Vulkan/VulkanProbes.hpp"
 #include "Renderer/Vulkan/VulkanRenderGraph.hpp"
+#include "Renderer/Vulkan/VulkanVoxels.hpp"
 
 #include <array>
 #include <cstdint>
@@ -59,6 +61,8 @@ namespace Raven
 		static constexpr VkFormat OutlineFormat = VK_FORMAT_R8G8B8A8_UNORM;
 		// The outline view's culling list, after every shadow view's (V8).
 		static constexpr std::uint32_t OutlineCullView = FirstLocalShadowView + MaxShadowedLights;
+		// The culling list of the voxel copy's level being filled (docs/GlobalIlluminationDesign.md, G1), after it.
+		static constexpr std::uint32_t VoxelCullView = OutlineCullView + 1;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
 
@@ -298,7 +302,7 @@ namespace Raven
 			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
 			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
-			VulkanBloom& bloom, VulkanOutlines& outlines, const Shaders& shaders,
+			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
 		LitPipelineFactory GetLitPipelineFactory() const;
@@ -366,6 +370,11 @@ namespace Raven
 			std::vector<VkDeviceSize> Uploads;
 			// The camera's and each shadow cascade's culling planes.
 			std::array<VkDeviceSize, FirstLocalShadowView + MaxShadowedLights> CullPlanes{};
+			// The voxel copy's level this frame fills, if any, and its box's culling planes (G1).
+			std::optional<VulkanVoxels::Selection> Voxelized;
+			VkDeviceSize VoxelPlanes = 0;
+			// The probe grids this frame keeps and updates (G2).
+			VulkanProbes::Plan Probed;
 		};
 
 		// What the passes record for the frame being recorded; valid only during Record.
@@ -406,7 +415,8 @@ namespace Raven
 		// readaptation.
 		static bool MeasuresExposure(RenderView view) noexcept
 		{
-			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe;
+			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
+				view == RenderView::Probes || view == RenderView::ProbeAge;
 		}
 		// What the frame uniform's debug word asks the shaded program for: the views that draw with the shaded
 		// pipelines and change only what RavenShade returns (T14).
@@ -418,21 +428,76 @@ namespace Raven
 			case RenderView::AmbientOcclusion: return VulkanFrameDebugView::AmbientOcclusion;
 			case RenderView::Roughness: return VulkanFrameDebugView::Roughness;
 			case RenderView::Metallic: return VulkanFrameDebugView::Metallic;
+			case RenderView::Reflections: return VulkanFrameDebugView::Reflections;
+			case RenderView::Indirect: return VulkanFrameDebugView::Indirect;
 			default: return VulkanFrameDebugView::None;
 			}
+		}
+		// Whether the view draws the shaded scene, perhaps with something over it: the probe views' spheres, or the shaded
+		// scene without GI.
+		static bool ShadesLikeShaded(RenderView view) noexcept
+		{
+			return view == RenderView::Probes || view == RenderView::ProbeAge || view == RenderView::WithoutGlobalIllumination;
 		}
 		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines, and the overdraw view,
 		// which counts what they shade).
 		static bool UsesDepthPrepass(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::Wireframe || view == RenderView::Overdraw ||
-				GetDebugView(view) != VulkanFrameDebugView::None;
+				ShadesLikeShaded(view) || GetDebugView(view) != VulkanFrameDebugView::None;
 		}
 		// Whether the output pass shows the scene image's values as they are rather than through the camera's look:
 		// the views of material and occlusion values (T14).
 		static bool ShowsValues(RenderView view) noexcept
 		{
-			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic;
+			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic ||
+				view == RenderView::Voxels;
+		}
+		// The views that show GI's parts, which turn them on at any tier (T8).
+		static bool ShowsGlobalIllumination(RenderView view) noexcept
+		{
+			return view == RenderView::Voxels || view == RenderView::Probes || view == RenderView::Reflections ||
+				view == RenderView::Indirect || view == RenderView::ProbeAge;
+		}
+		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or a GI view shows it.
+		bool KeepsVoxels(RenderView view) const noexcept
+		{
+			return m_Voxels.IsAvailable() && (m_Quality.Voxels || ShowsGlobalIllumination(view));
+		}
+		// The probe grids the frame keeps and how many probes it updates: the tier's (T7), or high's while the probe or
+		// reflection view shows them; none without the voxel copy.
+		std::array<std::uint32_t, 2> GetProbeBudget(RenderView view) const noexcept
+		{
+			if (!m_Probes.IsAvailable() || !KeepsVoxels(view))
+				return { 0, 0 };
+			if (ShowsGlobalIllumination(view) && view != RenderView::Voxels && m_Quality.ProbeCascades == 0)
+				return { RAVEN_PROBE_CASCADES, RAVEN_PROBE_MAX_UPDATES };
+			return { m_Quality.ProbeCascades, m_Quality.ProbeUpdates };
+		}
+		// GI's placement for the frame (G5b): the camera, its centre ray's direction, and the depths a recent frame drew,
+		// turned into points on the centre ray by unproject.
+		GlobalIlluminationView PlaceGlobalIllumination(const Vec3& camera, const Vec3& forward,
+			const std::function<Vec3(float)>& unproject);
+		// Tells the probes where the frame's light changed since the last (G6): everywhere when the sun or the sky did,
+		// near each local light that appeared, moved, changed or went.
+		void ForgetChangedLight(const FrameUniformData& frameData, std::span<const LocalLight> lights);
+		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
+		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
+		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
+		// The passes on the view's surfaces at ambient occlusion's size: the probes' light (G3) and the reflections (G5).
+		void RecordSurfacePass(const VulkanRenderGraph::PassContext& context, VulkanProbes::SurfacePass pass) const;
+		// Whether the frame lights its surfaces from the probes (G3): it keeps probe grids and has the depth prepass the
+		// light pass reads, unless the view shows the scene without GI.
+		bool LightsFromProbes(RenderView view) const noexcept
+		{
+			return UsesDepthPrepass(view) && view != RenderView::WithoutGlobalIllumination && GetProbeBudget(view)[0] != 0;
+		}
+		// Whether it traces glossy reflections (G5): the tier has them or a view of GI's parts shows them, and the probes
+		// light the surfaces.
+		bool Reflects(RenderView view) const noexcept
+		{
+			return (m_Quality.Reflections || view == RenderView::Reflections || view == RenderView::Indirect) &&
+				LightsFromProbes(view);
 		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
@@ -477,10 +542,28 @@ namespace Raven
 		VulkanAmbientOcclusion& m_Ambient;
 		VulkanBloom& m_Bloom;
 		VulkanOutlines& m_Outlines;
+		VulkanVoxels& m_Voxels;
+		VulkanProbes& m_Probes;
 		// The local lights and decals each slot's frame lists (V6, V8); none skips the cluster pass.
 		std::array<std::uint32_t, VulkanRenderGraph::FrameSlots> m_LightCounts{};
 		std::optional<float> m_MeasuredEv100;
 		std::optional<VulkanDepthRange::Range> m_DrawnDepth;
+		// GI's placement (G5b): the nearest depth drawn and the centre's, followed over frames, in metres along the
+		// view's centre ray, and how much the centre counts (PlaceGlobalIllumination).
+		float m_GiNearest = 0.0f;
+		float m_GiCentre = 0.0f;
+		float m_GiCentreWeight = 0.0f;
+		// What the last frame's probes were lit by (G6), to find what changed: the sun's direction and light and the sky's
+		// light, and each local light's key and the box it reaches, sorted by key.
+		struct GiLight
+		{
+			std::uint64_t Key = 0;
+			Vec3 Low;
+			Vec3 High;
+		};
+		std::optional<std::array<Vec4, 3>> m_GiSun;
+		std::vector<GiLight> m_GiLights;
+		std::vector<GiLight> m_GiLightsNext;
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
@@ -506,6 +589,9 @@ namespace Raven
 		// Ambient occlusion, traced and blurred (V7).
 		VulkanRenderGraph::ImageId m_AmbientTraced = 0;
 		VulkanRenderGraph::ImageId m_AmbientBlurred = 0;
+		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
+		VulkanRenderGraph::ImageId m_ProbeLight = 0;
+		VulkanRenderGraph::ImageId m_Reflections = 0;
 		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
@@ -525,5 +611,7 @@ namespace Raven
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;
+		// Frames rendered, which turns the reflections' rays (G5).
+		std::uint32_t m_FrameCount = 0;
 	};
 }

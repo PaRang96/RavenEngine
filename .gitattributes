@@ -7,6 +7,7 @@
 *.hpp text eol=lf
 *.h text eol=lf
 *.mm text eol=lf
+*.m text eol=lf
 *.hlsl text eol=lf
 *.hlsli text eol=lf
 *.cmake text eol=lf
@@ -28,6 +29,9 @@ CMakePresets.json text eol=lf
 # Text-based engine content.
 *.ravenlevel text eol=lf
 *.ravenproject text eol=lf
+*.ravenmaterial text eol=lf
+*.ravensound text eol=lf
+*.ravenasset text eol=lf
 
 # Engine assets are binary; Git should not normalize their contents.
 *.png binary
