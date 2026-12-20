@@ -126,9 +126,10 @@ namespace Raven
 			return shader;
 		}
 
-		// A model part decodes its node's mesh; every other asset its whole file (FD-23). The file's bytes are kept with
-		// the result, moved rather than copied, so a large file is not held twice while it decodes.
-		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path,
+		// A model part decodes its node's mesh, a model's skeleton and clips theirs; every other asset its whole file
+		// (FD-23). The file's bytes are kept with the result, moved rather than copied, so a large file is not held twice
+		// while it decodes.
+		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path, AssetKind kind,
 			const std::string& part = {}, std::stop_token stop = {})
 		{
 			DecodedAsset result;
@@ -136,7 +137,11 @@ namespace Raven
 			const std::span<const std::byte> bytes = result.Bytes;
 			result.BytesHash = ReloadService::HashContent(bytes);
 			const auto extension = LowercaseExtension(path);
-			if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
+			if (kind == AssetKind::Skeleton)
+				result.Data = ReadModelSkeleton(bytes, path);
+			else if (kind == AssetKind::Animation)
+				result.Data = DecodeModelClip(bytes, path, part);
+			else if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
 				result.Data = DecodeModelMesh(bytes, path, part);
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
 				result.Data = Images::DecodeTextureImage(bytes, path);
@@ -189,6 +194,8 @@ namespace Raven
 		Material.swap(candidate.Material);
 		Shader.swap(candidate.Shader);
 		Sky.swap(candidate.Sky);
+		Skeleton.swap(candidate.Skeleton);
+		Animation.swap(candidate.Animation);
 		++Revision;
 		std::swap(Record, candidate.Record);
 		std::swap(ColorSpace, candidate.ColorSpace);
@@ -204,6 +211,7 @@ namespace Raven
 		struct BackgroundLoad
 		{
 			std::filesystem::path Source;
+			AssetKind Kind = AssetKind::Unknown;
 			std::string Part;
 			std::optional<DecodedAsset> Decoded;
 			std::string Error;
@@ -230,7 +238,7 @@ namespace Raven
 			const auto start = std::chrono::steady_clock::now();
 			try
 			{
-				load.Decoded = DecodeAsset(ReadAsset(load.Source), load.Source, load.Part);
+				load.Decoded = DecodeAsset(ReadAsset(load.Source), load.Source, load.Kind, load.Part);
 			}
 			catch (const std::exception& error)
 			{
@@ -318,7 +326,7 @@ namespace Raven
 			const auto& record = result->Record;
 			result->Source = ResolveAssetPath(Root, record.SourcePath);
 			if (!decoded)
-				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Part);
+				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part);
 			if (record.Kind == AssetKind::Mesh)
 			{
 				const auto& mesh = std::get<ModelMesh>(decoded->Data);
@@ -348,26 +356,36 @@ namespace Raven
 				result->Shader = std::make_shared<const MaterialShader>(std::get<MaterialShader>(std::move(decoded->Data)));
 			else if (record.Kind == AssetKind::Sky)
 				result->Sky = std::make_shared<const SkyImage>(std::get<SkyImage>(std::move(decoded->Data)));
+			else if (record.Kind == AssetKind::Skeleton)
+			{
+				auto skeleton = std::get<ModelSkeleton>(std::move(decoded->Data));
+				if (skeleton.Joints.empty())
+					throw std::runtime_error(PathToUtf8(result->Source) + " has no skeleton");
+				result->Skeleton = std::make_shared<const ModelSkeleton>(std::move(skeleton));
+			}
+			else if (record.Kind == AssetKind::Animation)
+				result->Animation = std::make_shared<const ModelClip>(std::get<ModelClip>(std::move(decoded->Data)));
 			else
 				throw std::invalid_argument("Asset kind cannot be acquired by a scene");
 			result->BytesSize = decoded->Bytes.size();
 			result->BytesHash = decoded->BytesHash;
-			// Content watching covers textures, and with them audio clips, sound events (C8) and materials.
+			// Content watching covers textures, and with them audio clips, sound events (C8) and materials; models'
+			// skeletons and clips follow their meshes.
+			const bool mesh = record.Kind == AssetKind::Mesh || record.Kind == AssetKind::Skeleton ||
+				record.Kind == AssetKind::Animation;
 			const bool sound = record.Kind == AssetKind::Audio || record.Kind == AssetKind::Sound;
 			const bool material = record.Kind == AssetKind::Material;
 			const bool shader = record.Kind == AssetKind::Shader;
 			const bool sky = record.Kind == AssetKind::Sky;
-			if ((record.Kind == AssetKind::Mesh && WatchMeshes) ||
-				((record.Kind == AssetKind::Texture || sound || material || shader || sky) && WatchTextures))
+			if ((mesh && WatchMeshes) || ((record.Kind == AssetKind::Texture || sound || material || shader || sky) && WatchTextures))
 			{
-				const bool mesh = record.Kind == AssetKind::Mesh;
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
 					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky : ImporterVersion::Png, ReadAsset,
-					[part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path,
+					[kind = record.Kind, part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path,
 						std::stop_token stop)
 					{
-						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, part, stop);
+						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, kind, part, stop);
 					}, std::move(decoded->Bytes), false, result->BytesHash, std::move(decoded->Inputs),
 					std::move(decoded->InputContents));
 				Log(LogLevel::Info, "Watching asset " + id.ToString() + " " + PathToUtf8(result->Source));
@@ -473,6 +491,7 @@ namespace Raven
 		asset->State = AssetLoadState::Loading;
 		auto load = std::make_shared<BackgroundLoad>();
 		load->Source = source;
+		load->Kind = kind;
 		load->Part = asset->Record.Part;
 		m_Impl->Loads.push_back({ asset, load });
 		auto job = std::make_unique<LoadJob>(LoadJob{ load, m_Impl->Tracker });
@@ -618,6 +637,16 @@ namespace Raven
 	const MaterialShader* AssetLease::GetMaterialShader() const noexcept
 	{
 		return m_Asset ? m_Asset->Shader.get() : nullptr;
+	}
+
+	std::shared_ptr<const ModelSkeleton> AssetLease::GetSkeleton() const noexcept
+	{
+		return m_Asset ? m_Asset->Skeleton : nullptr;
+	}
+
+	std::shared_ptr<const ModelClip> AssetLease::GetAnimation() const noexcept
+	{
+		return m_Asset ? m_Asset->Animation : nullptr;
 	}
 
 	std::uint64_t AssetLease::GetRevision() const noexcept

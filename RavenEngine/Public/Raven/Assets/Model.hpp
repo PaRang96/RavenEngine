@@ -38,10 +38,14 @@ namespace Raven
 		AssetId Id;
 		// Parents first.
 		std::vector<ModelNode> Nodes;
+		// The model's skeleton (docs/SkeletalAnimationDesign.md, T1), posed in the model's space: an AnimatorComponent on
+		// the entity that holds the nodes. Nil for a model without joints.
+		AssetId Skeleton;
 	};
 
 	// The model file at `source` (an FBX or glTF beside its sidecar), with each part's ID from the sidecar. A file
-	// with one mesh is one node holding the file's own ID. Throws when the file has a part its sidecar does
-	// not list yet: the development content scan, or RavenSceneTool import-model, adds it.
+	// with one mesh is one node holding the file's own ID; a file with joints also names its skeleton. Throws when
+	// the file has a part its sidecar does not list yet: the development content scan, or RavenSceneTool
+	// import-model, adds it.
 	RAVEN_API ModelDescription ReadModel(const std::filesystem::path& source);
 }

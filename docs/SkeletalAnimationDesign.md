@@ -182,3 +182,52 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 | The M1's compute throughput | The Mac falls further below 60 FPS in the RTS scene | Measured each step and recorded as the Mac's limit; tiers are not lowered for it (owner, 2026-12-11) |
 | A new dependency | Its updates and build on three platforms | Vendored unchanged like the other libraries, with a manifest; ACL and RTM are headers only (AN-C) |
 | Raven's own runtime part (AN-C (c)) | Blending, masks and local-to-model for 2,000 units slower than a tuned library | Structure-of-arrays with RTM's SIMD types, timed at A2 and A6 against AN-D's CPU budget |
+
+## 10. Implementation record
+
+### A1 — Import (2026-12-20, built on macOS)
+
+**Reading models** (`Assets/ModelFile.hpp`, with `FbxMesh.cpp` and `GltfModel.cpp` behind it):
+
+- **Skeleton.** `ReadModelSkeleton` returns a model's joints, parents first, each with its name, name path and rest pose (translation, rotation, scale). A joint is a node a skin binds to, a node marked as a bone, or an ancestor of either. At most 256 joints (T2).
+- **Clips.** `ListModelClips` names the clips: FBX animation stacks and glTF animations, named by `NameClips`, whose rule is a file format and never changes. Empty names become `(unnamed)`, repeats get `#2`, and `#` and `\` are escaped. `DecodeModelClip` samples one clip at 30 Hz, from its first frame to its last, which falls exactly on its end, as one pose per joint per frame. Clips are at most 300 seconds long. glTF's step, linear and cubic-spline curves are all read; channels on nodes outside the skeleton and morph-target weights are skipped. Clips stay raw samples here; ACL compresses them at A2, where they are first played, which moves T3's load-time measurement to A2 too.
+- **Skin.** A skinned mesh decodes with an 8-byte skin stream beside its vertices (T4) and a palette: per entry, a skeleton joint and the inverse bind matrix from the stored vertices to that joint.
+  - `PackSkinWeights` keeps a vertex's 4 largest weights and rounds them to 255ths summing to 255, by the largest remainder.
+  - Entries with the same joint and bind merge. A vertex without weights follows the first joint, with a warning.
+  - A static mesh merged into a skinned model binds rigidly to its nearest ancestor joint.
+- **Spaces.** Skinning math runs in the space a part decodes in, where FBX bind matrices are already in metres. A merged FBX decode of a skinned file therefore uses part space too. The mesh, the skeleton and the clips of one file agree, and a test proves it: skinning the stored mesh with the rest pose gives the mesh back.
+- **What is rejected or warned about.** FBX blend shapes and caches are now skipped with a warning, where before the whole file was refused as not static. A joint that does not inherit its parent's scale (segment scale compensation) also gets a warning. Over 256 joints, non-finite transforms and over-long clips are errors.
+- **Fixed in passing.** glTF normals in a merged decode were transformed by the inverse of the node's matrix instead of its inverse transpose. That turned the normals of rotated nodes the wrong way. The fix changes the shading of glTF models whose merged nodes are rotated.
+
+**Sub-assets (T1).**
+
+- **Sidecar lines.** A model with joints gets `skeleton <uuid>` and one `clip "<name>" <uuid>` per clip in its sidecar. The IDs derive from the model's (`skeleton`, `clip/<name>`), as parts' do. A clip or skeleton the file no longer has keeps its line and is reported, so a rename is repaired by editing the name on that line. A model without joints records no clips (node animation is not skeletal).
+- **Asset kinds.** `Skeleton` and `Animation` have project keywords and are scene dependencies. Their rows say they live inside a model file (`InsideModel`), so no sidecar or scan treats them as a file's own kind. An animation's record names its clip as a mesh part names its path. The word that does so is the row's `NameKey`, so a project or player record reads `animation <id> "Meshes/Walker.fbx" clip "Walk"`.
+- **Loading.** The asset store loads skeletons and clips on the CPU (`AssetLease::GetSkeleton`, `GetAnimation`). They reload with their model file, as its meshes do.
+
+**Showing them.**
+
+- **Component.** `AnimatorComponent { AssetRef<SkeletonAsset> Skeleton }` puts a skeleton on the entity that holds a model's nodes. `ReadModel` names the skeleton, and the Samples scene builder adds the component. A2 adds what plays on it.
+- **Joint view.** Shift+F10 turns on the joint view (T14). Each joint gets a line to its parent and an axis cross (X red, Y green, Z blue), in the rest pose for now. The lines are drawn over the scene through a second debug-line pipeline that skips the depth test, since joints lie inside their meshes. The developer line list became a `DebugLineSet` of depth-tested and on-top lines.
+- **Mesh.** Skinned meshes still draw as stored, in the bind pose, until A3.
+
+**The test character (AN-F).** `SamplesTool create-walker-model <file.fbx|file.gltf>` writes the walker. It has 11 joints and a body of boxes; its arms hang 20 degrees out and its knees blend half and half. It has two clips: "Walk" (1 s) and "Idle" (2 s), keyed at 30 Hz with known values. The same character is written as ASCII FBX (Y up, centimetres) and as glTF (Y up, metres, one embedded buffer). `Meshes/Walker.fbx` and `Walker.gltf` are in the Samples content, and the Physics scene places one of each (`character-fbx`, `character-gltf`).
+
+**Checks.**
+
+- `SkeletalImportTests` reads both files and checks the following against the walker's known answers, mapped by the one axis rule both formats now share: the joint paths and parents, rest positions, the bind-pose round trip (whole file and part), frame counts, and sampled joint positions mid-walk. It also checks the weight packing, the clip names, and the sidecar lines: derivation, round trip, a renamed clip, a lost skeleton, and rejected lines.
+- Each check was shown failing once on broken input (rule 13): glTF's rotation axis mapping changed, and the clip ID prefix changed.
+- Debug and Release: 15 of 15 tests pass; the platform check is clean.
+- The joint view in the Physics scene ran under synchronization validation with no message.
+- Scenes without animated characters do no new work (two empty line lists), so the Mac's showcase numbers are not remeasured.
+
+**Open after A1.**
+
+- **A real character.** The step's exit asks for a real character's skeleton drawn over its mesh. That needs a CC0 character, which is not downloaded yet; the owner decides its source and size (AN-F).
+
+**Facing across formats (decided 2026-12-20, owner: "accept a2").**
+
+- **What was wrong.** Since glTF arrived (M8's V2), an FBX and a glTF of one character faced opposite ways. FBX kept Blender's world, as the coordinate contract asks, while glTF stood half turned against it.
+- **The fix.** glTF now keeps Blender's world too: glTF (x, y, z) becomes engine (x, −z, y). The map is one table in `GltfModel.cpp` that points, matrices, rotations and scales all read. So a model's front faces −Y in both formats, the *model front* recorded in [CoordinateSystem.md](CoordinateSystem.md#world-axes). The reference forward stays +Y for cameras and engine APIs, as in Godot. A4's root motion and steering read a character's front as −Y.
+- **Checks.** `SkeletalImportTests` now checks both files against one axis rule; restoring the old glTF map fails 4 of its checks.
+- **Scenes.** The Materials and Sponza scenes turn their glTF models half round, so their views are unchanged. Their first frames match the old ones within the capture tolerance (`Compare-Captures.py`): 0.0013% and 0.07% of pixels beyond 2/255, against a 0.1% limit. The Physics scene's two walkers now face the same way.

@@ -17,6 +17,8 @@ The basis satisfies `X cross Y = Z`. Positive rotations follow the right-hand ru
 
 Reference forward gives engine APIs and samples a common direction. It does not require every model or camera to face +Y in its local space.
 
+**Model front: −Y** (owner, 2026-12-20). An imported model's front faces −Y in its own space, as in Blender, whose front view looks at it from −Y. FBX and glTF both import in Blender's world, so a model exported from Blender keeps its positions and its facing in either format. A model's front is opposite the reference forward. Godot keeps the same split: its model front, `Vector3.MODEL_FRONT`, is opposite a camera's forward. To move a character the way it faces, use its −Y axis.
+
 ## Cameras and 2D coordinates
 
 The first camera implementation targets perspective projection and simple 3D geometry to support the Blender/FBX direction. Orthographic projection follows for the 2D sample. Both use the same world axes, object transforms, and camera view math; the projection defines how the view maps into clip space.

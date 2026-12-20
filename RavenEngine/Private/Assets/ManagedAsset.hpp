@@ -29,7 +29,8 @@ namespace Raven
 		// after a reload what that import read of each (SettledFileWatch).
 		std::vector<std::filesystem::path> Inputs;
 		std::vector<std::vector<std::byte>> InputContents;
-		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage> Data;
+		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage, ModelSkeleton,
+			ModelClip> Data;
 	};
 
 	struct ManagedAsset
@@ -55,6 +56,9 @@ namespace Raven
 		std::shared_ptr<const MaterialShader> Shader;
 		// A sky stays decoded on the CPU; the renderer builds its lighting from it (docs/VisualQualityDesign.md, V4).
 		std::shared_ptr<const SkyImage> Sky;
+		// A model's skeleton and clips stay on the CPU; the animation runtime samples them (docs/SkeletalAnimationDesign.md).
+		std::shared_ptr<const ModelSkeleton> Skeleton;
+		std::shared_ptr<const ModelClip> Animation;
 		// Bumped by every committed reload and by a background load's arrival, so holders of a lease can
 		// tell new contents.
 		std::uint64_t Revision = 0;

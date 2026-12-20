@@ -253,6 +253,7 @@ namespace Raven
 			std::shared_ptr<const LitPipelines> Lit;
 			std::shared_ptr<const SpritePipelines> Sprites;
 			std::shared_ptr<const VulkanDebugLinePipeline> DebugLines;
+			std::shared_ptr<const VulkanDebugLinePipeline> DebugLinesOnTop;
 			std::shared_ptr<const VulkanOverlayPipeline> Overlay;
 			std::shared_ptr<const VulkanFullscreenPipeline> ToneMap;
 			std::shared_ptr<const VulkanFullscreenPipeline> Temporal;
@@ -261,7 +262,7 @@ namespace Raven
 
 			bool IsComplete() const noexcept
 			{
-				return Lit && Sprites && DebugLines && Overlay && ToneMap && Temporal && Smaa && Sky;
+				return Lit && Sprites && DebugLines && DebugLinesOnTop && Overlay && ToneMap && Temporal && Smaa && Sky;
 			}
 		};
 
@@ -366,6 +367,7 @@ namespace Raven
 		struct RingOffsets
 		{
 			VkDeviceSize DebugLines = 0;
+			VkDeviceSize DebugLinesOnTop = 0;
 			VkDeviceSize Overlay = 0;
 			std::vector<VkDeviceSize> Uploads;
 			// The camera's and each shadow cascade's culling planes.

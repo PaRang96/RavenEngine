@@ -3,6 +3,7 @@
 
 #include "Raven/Core/PathText.hpp"
 #include "CartModel.hpp"
+#include "WalkerModel.hpp"
 #include "SampleSceneBuilder.hpp"
 
 #include "Raven/Assets/Model.hpp"
@@ -38,6 +39,9 @@ namespace
 	const AssetId SelectionRing = AssetId::Parse("6c3d60fe-a1e4-4c88-8045-c393a6a10656");
 	const AssetId Sphere = AssetId::Parse("79607ed4-7591-4672-b47b-7107b21ac4ac");
 	const AssetRef<AudioAsset> Win{ AssetId::Parse("ef451c5a-02db-4d81-89a1-ec2ea98ed719") };
+
+	// Radians: a half turn about Z.
+	constexpr float HalfTurn = std::numbers::pi_v<float>;
 
 	ECS::TransformComponent Pose(Vec3 position, Vec3 scale = { 1, 1, 1 }, Vec3 rotation = {})
 	{
@@ -527,6 +531,9 @@ namespace
 		scene.Mesh("cart-whole", model.Id, Pose({ -5.5f, 4, 0 }, { 1.5f, 1.5f, 1.5f }), { .85f, .3f, .25f, 1 }, paint);
 		scene.Model("cart-parts", cart, Pose({ 5.5f, 4, 0 }, { 1.5f, 1.5f, 1.5f }), { .2f, .22f, .25f, 1 }, paint,
 			{ { "Body", { .85f, .3f, .25f, 1 } } });
+		// The skeletal test character (docs/SkeletalAnimationDesign.md, A1) from both formats, its joints shown by Shift+F10.
+		scene.Model("character-fbx", contentRoot / "Meshes/Walker.fbx", Pose({ -1.2f, 3.5f, 0 }), { .9f, .75f, .55f, 1 }, paint);
+		scene.Model("character-gltf", contentRoot / "Meshes/Walker.gltf", Pose({ 1.2f, 3.5f, 0 }), { .55f, .7f, .9f, 1 }, paint);
 		scene.Camera("main", Pose({ 0, -4, 5 }, { 1, 1, 1 }, { -.42f, 0, 0 }), {}, { 0, 10, 1 });
 		scene.Lighting("sun", {});
 		return scene.Finish();
@@ -929,11 +936,13 @@ namespace
 		scene.OmitDemoExtras();
 		const auto paint = Material(true);
 		scene.Mesh("floor", Cube, Pose({ 0, 1, -.15f }, { 12, 8, .3f }), { 1, 1, 1, 1 }, FileMaterial(HallFloorMaterial));
+		// Each model turned half round, so its front faces the camera: glTF fronts face -Y (Blender's, docs/CoordinateSystem.md).
 		scene.Model("spheres", KhronosModel(contentRoot, "MetalRoughSpheres/MetalRoughSpheres.glb"),
-			Pose({ -2.4f, 1.2f, .45f }, { .3f, .3f, .3f }), { 1, 1, 1, 1 }, paint);
+			Pose({ -2.4f, 1.2f, .45f }, { .3f, .3f, .3f }, { 0, 0, HalfTurn }), { 1, 1, 1, 1 }, paint);
 		scene.Model("helmet", KhronosModel(contentRoot, "FlightHelmet/FlightHelmet.gltf"),
-			Pose({ .4f, 0, 0 }, { 1.6f, 1.6f, 1.6f }), { 1, 1, 1, 1 }, paint);
-		scene.Model("car", KhronosModel(contentRoot, "ToyCar/ToyCar.glb"), Pose({ 2.5f, -.4f, 0 }, { 20, 20, 20 }), { 1, 1, 1, 1 }, paint);
+			Pose({ .4f, 0, 0 }, { 1.6f, 1.6f, 1.6f }, { 0, 0, HalfTurn }), { 1, 1, 1, 1 }, paint);
+		scene.Model("car", KhronosModel(contentRoot, "ToyCar/ToyCar.glb"), Pose({ 2.5f, -.4f, 0 }, { 20, 20, 20 }, { 0, 0, HalfTurn }),
+			{ 1, 1, 1, 1 }, paint);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 60.0f;
 		scene.Camera("main", Pose({ 0, -3.6f, 1.15f }, { 1, 1, 1 }, { -.1f, 0, 0 }), lens, {});
@@ -949,7 +958,9 @@ namespace
 	{
 		SampleSceneBuilder scene;
 		scene.OmitDemoExtras();
-		scene.Model("sponza", KhronosModel(contentRoot, "Sponza/Sponza.gltf"), Pose({ 0, 0, 0 }), { 1, 1, 1, 1 }, Material(true));
+		// Turned half round, so the camera below looks down the atrium as it did before glTF kept Blender's axes.
+		scene.Model("sponza", KhronosModel(contentRoot, "Sponza/Sponza.gltf"), Pose({ 0, 0, 0 }, { 1, 1, 1 }, { 0, 0, HalfTurn }),
+			{ 1, 1, 1, 1 }, Material(true));
 		ECS::CameraComponent lens;
 		lens.FarPlane = 80.0f;
 		lens.ExposureEv100 = 14.0f;
@@ -1024,7 +1035,8 @@ namespace
 		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
 			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
 			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
-			"  create-cart-model <output.fbx>";
+			"  create-cart-model <output.fbx>\n"
+			"  create-walker-model <output.fbx|output.gltf>";
 		return text;
 	}
 
@@ -1057,6 +1069,15 @@ namespace
 			// Then `RavenSceneTool <Content> import-model Meshes/Cart.fbx` writes its sidecar and part table.
 			const auto text = Samples::CreateCartModel();
 			Files::WriteAtomic(arguments[2], std::as_bytes(std::span(text.data(), text.size())));
+			std::cout << "Saved model " << arguments[2] << '\n';
+			return;
+		}
+		if (command == "create-walker-model" && arguments.size() == 3)
+		{
+			// Then `RavenSceneTool <Content> import-model Meshes/Walker.fbx` (and .gltf) writes its sidecar.
+			const std::filesystem::path output = arguments[2];
+			const auto text = output.extension() == ".gltf" ? Samples::CreateWalkerGltf() : Samples::CreateWalkerFbx();
+			Files::WriteAtomic(output, std::as_bytes(std::span(text.data(), text.size())));
 			std::cout << "Saved model " << arguments[2] << '\n';
 			return;
 		}

@@ -34,6 +34,8 @@ namespace Raven
 		// With the editor, F8 plays the edited world and this stops it (docs/EditorDesign.md, section 3.3).
 		inline constexpr std::string_view StopPlay = "StopPlay";
 		inline constexpr std::string_view ToggleColliders = "ToggleColliders";
+		// The joint view (docs/SkeletalAnimationDesign.md, T14).
+		inline constexpr std::string_view ToggleJoints = "ToggleJoints";
 		// The developer quick-save (docs/GameServicesDesign.md, FD-33).
 		inline constexpr std::string_view QuickSave = "QuickSave";
 		inline constexpr std::string_view QuickLoad = "QuickLoad";

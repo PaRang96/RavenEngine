@@ -44,6 +44,8 @@ namespace Raven
 		std::span<const Decal> Decals;
 		// Developer lines, borrowed for the frame (FD-32 collider view).
 		std::span<const DebugLineVertex> DebugLines;
+		// Drawn after DebugLines, over the scene's depth.
+		std::span<const DebugLineVertex> DebugLinesOnTop;
 		// Screen-space 2D quads drawn last (docs/UIDesign.md, section 4), borrowed for the frame.
 		std::span<const OverlayQuad> Overlay;
 		// Texture regions written before drawing, such as new glyphs; pixels borrowed for the frame.

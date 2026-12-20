@@ -2,6 +2,7 @@
 #include "Assets/MeshTangents.hpp"
 
 #include "Raven/Core/Files.hpp"
+#include "Raven/Core/Log.hpp"
 #include "Raven/Core/PathText.hpp"
 
 #include <ufbx.h>
@@ -11,8 +12,10 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace Raven
@@ -32,9 +35,17 @@ namespace Raven
 		// Model space keeps the conversion to the engine's axes and metres in the root, so every mesh is
 		// baked into one model, as the file's own ID has always drawn it. Part space folds the conversion
 		// into the nodes and geometry, so each node's transform relative to its parent is what an entity
-		// holds and each part's vertices are in that node's own space (FD-23).
-		SceneHandle LoadScene(std::span<const std::byte> bytes, const std::filesystem::path& path, bool partSpace,
-			bool geometry)
+		// holds and each part's vertices are in that node's own space (FD-23). Skeletons, skins and clips
+		// always use part space: there the joints' transforms, the skins' bind matrices and the animated
+		// transforms all carry metres, where model space leaves them in the file's units under a scaled root.
+		struct LoadOptions
+		{
+			bool PartSpace = false;
+			bool Geometry = true;
+			bool Animation = false;
+		};
+
+		SceneHandle LoadScene(std::span<const std::byte> bytes, const std::filesystem::path& path, LoadOptions load)
 		{
 			if (bytes.empty())
 				FbxError(path, "file is empty");
@@ -42,13 +53,13 @@ namespace Raven
 				FbxError(path, "file exceeds the import size limit");
 			ufbx_load_opts options{};
 			options.file_format = UFBX_FILE_FORMAT_FBX;
-			options.ignore_animation = true;
+			options.ignore_animation = !load.Animation;
 			options.generate_missing_normals = true;
 			options.ignore_embedded = true;
-			options.ignore_geometry = !geometry;
+			options.ignore_geometry = !load.Geometry;
 			options.target_axes = ufbx_axes_right_handed_z_up;
 			options.target_unit_meters = 1.0;
-			if (partSpace)
+			if (load.PartSpace)
 				options.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY;
 			options.node_depth_limit = 128;
 			options.temp_allocator.memory_limit = MaxParserBytes;
@@ -124,6 +135,165 @@ namespace Raven
 			return static_cast<float>(std::clamp(value, ufbx_real{0}, ufbx_real{1}));
 		}
 
+		bool FiniteFloat(double value) noexcept
+		{
+			return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+		}
+
+		// A node's transform relative to its parent, checked; `what` names it in the error.
+		JointPose ToPose(const ufbx_transform& transform, const std::filesystem::path& path, const std::string& what)
+		{
+			const auto& t = transform.translation;
+			const auto& r = transform.rotation;
+			const auto& s = transform.scale;
+			if (!FiniteFloat(t.x) || !FiniteFloat(t.y) || !FiniteFloat(t.z) || !FiniteFloat(s.x) || !FiniteFloat(s.y) ||
+				!FiniteFloat(s.z) || !FiniteFloat(r.x) || !FiniteFloat(r.y) || !FiniteFloat(r.z) || !FiniteFloat(r.w))
+				FbxError(path, what + " has a non-finite transform");
+			const double length = std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);
+			if (!(length > 0.0))
+				FbxError(path, what + " has a zero rotation");
+			return { { static_cast<float>(t.x), static_cast<float>(t.y), static_cast<float>(t.z) },
+				{ static_cast<float>(r.x / length), static_cast<float>(r.y / length), static_cast<float>(r.z / length),
+					static_cast<float>(r.w / length) },
+				{ static_cast<float>(s.x), static_cast<float>(s.y), static_cast<float>(s.z) } };
+		}
+
+		Mat4 ToMat4(const ufbx_matrix& matrix, const std::filesystem::path& path)
+		{
+			Mat4 result = Mat4::Identity();
+			for (std::size_t column = 0; column < 4; ++column)
+				for (std::size_t row = 0; row < 3; ++row)
+				{
+					const double value = matrix.cols[column].v[row];
+					if (!FiniteFloat(value))
+						FbxError(path, "a skin's bind matrix is non-finite");
+					result(row, column) = static_cast<float>(value);
+				}
+			return result;
+		}
+
+		// The file's joints (docs/SkeletalAnimationDesign.md, A1): every node a skin cluster binds or ufbx gives a
+		// bone attribute (LimbNode, Root), and their ancestors, in NameNodes' order. Joint i of the skeleton, of
+		// every palette and of every clip is Nodes[i].
+		struct Joints
+		{
+			std::vector<NamedNode> Named;
+			// Per joint, its entry in Named.
+			std::vector<std::size_t> Nodes;
+			std::unordered_map<const ufbx_node*, std::uint32_t> Index;
+		};
+
+		Joints FindJoints(const ufbx_scene& scene, const std::filesystem::path& path)
+		{
+			Joints result;
+			result.Named = NameNodes(scene);
+			std::unordered_map<const ufbx_node*, std::size_t> named;
+			for (std::size_t index = 0; index < result.Named.size(); ++index)
+				named.emplace(result.Named[index].Node, index);
+			std::vector<bool> joint(result.Named.size(), false);
+			const auto mark = [&](const ufbx_node* node)
+			{
+				if (const auto found = named.find(node); found != named.end())
+					joint[found->second] = true;
+			};
+			for (const auto* cluster : scene.skin_clusters)
+				mark(cluster->bone_node);
+			for (const auto& entry : result.Named)
+				if (entry.Node->bone)
+					mark(entry.Node);
+			// Children follow their parents in the list, so walking it backwards reaches every ancestor.
+			for (std::size_t index = result.Named.size(); index-- > 0;)
+				if (joint[index] && result.Named[index].Parent >= 0)
+					joint[static_cast<std::size_t>(result.Named[index].Parent)] = true;
+			for (std::size_t index = 0; index < result.Named.size(); ++index)
+				if (joint[index])
+				{
+					result.Index.emplace(result.Named[index].Node, static_cast<std::uint32_t>(result.Nodes.size()));
+					result.Nodes.push_back(index);
+				}
+			if (result.Nodes.size() > MaxSkeletonJoints)
+				FbxError(path, "its skeleton has " + std::to_string(result.Nodes.size()) + " joints; at most " +
+					std::to_string(MaxSkeletonJoints) + " are supported");
+			return result;
+		}
+
+		// How one mesh's vertices name palette entries (T4): per cluster of its skin, or one joint the whole mesh
+		// follows (a static mesh under a joint, in a merge with skinned meshes). Neither for a static mesh.
+		struct MeshSkin
+		{
+			const ufbx_skin_deformer* Skin = nullptr;
+			std::vector<std::uint32_t> ClusterEntries;
+			std::optional<std::uint32_t> RigidEntry;
+
+			bool IsSkinned() const noexcept
+			{
+				return Skin || RigidEntry;
+			}
+		};
+
+		bool HasSkin(const ufbx_mesh& mesh) noexcept
+		{
+			return mesh.skin_deformers.count != 0 && mesh.skin_deformers[0]->clusters.count != 0;
+		}
+
+		// `geometry` maps the mesh's own vertices to the space the decode stores them in, so each cluster's matrix
+		// from mesh vertices to its bone becomes one from stored vertices to the bone.
+		MeshSkin BindMesh(const ufbx_node& node, const ufbx_matrix& geometry, const Joints& joints,
+			SkinPaletteBuilder& palette, const std::filesystem::path& path)
+		{
+			const auto& mesh = *node.mesh;
+			if (mesh.skin_deformers.count > 1)
+				FbxError(path, "a mesh has more than one skin");
+			MeshSkin result;
+			const auto toGeometry = ufbx_matrix_invert(&geometry);
+			if (HasSkin(mesh))
+			{
+				result.Skin = mesh.skin_deformers[0];
+				for (const auto* cluster : result.Skin->clusters)
+				{
+					const auto joint = cluster->bone_node ? joints.Index.find(cluster->bone_node) : joints.Index.end();
+					if (joint == joints.Index.end())
+						FbxError(path, "a skin cluster has no bone");
+					const auto inverseBind = ufbx_matrix_mul(&cluster->geometry_to_bone, &toGeometry);
+					result.ClusterEntries.push_back(palette.Add(joint->second, ToMat4(inverseBind, path), path));
+				}
+				return result;
+			}
+			// A static mesh in a skinned merge follows its nearest joint, as it would as that joint's child.
+			for (const auto* parent = &node; parent; parent = parent->parent)
+				if (const auto joint = joints.Index.find(parent); joint != joints.Index.end())
+				{
+					const auto inverseBind = ufbx_matrix_invert(&parent->node_to_world);
+					result.RigidEntry = palette.Add(joint->second, ToMat4(inverseBind, path), path);
+					return result;
+				}
+			FbxError(path, "it merges skinned meshes with a static mesh under no joint (" + std::string(node.name.data,
+				node.name.length) + "); place the model's parts instead of the whole file");
+		}
+
+		SkinVertex ReadSkin(const ufbx_mesh& mesh, const MeshSkin& skin, std::uint32_t corner,
+			std::vector<SkinInfluence>& influences, std::size_t& unweighted)
+		{
+			if (skin.RigidEntry)
+				return { { static_cast<std::uint8_t>(*skin.RigidEntry) }, { 255 } };
+			influences.clear();
+			const auto vertex = mesh.vertex_indices[corner];
+			if (vertex < skin.Skin->vertices.count)
+			{
+				const auto& weights = skin.Skin->vertices[vertex];
+				for (std::uint32_t index = 0; index < weights.num_weights; ++index)
+				{
+					const auto& weight = skin.Skin->weights[weights.weight_begin + index];
+					influences.push_back({ skin.ClusterEntries[weight.cluster_index], static_cast<float>(weight.weight) });
+				}
+			}
+			if (const auto packed = PackSkinWeights(influences))
+				return *packed;
+			// A vertex no cluster weighs follows the skin's first joint, so it never collapses to the origin.
+			++unweighted;
+			return { { static_cast<std::uint8_t>(skin.ClusterEntries[0]) }, { 255 } };
+		}
+
 		ColorVertex ReadVertex(const ufbx_mesh& mesh, const ufbx_matrix& geometry, const ufbx_matrix& normalMatrix,
 			std::uint32_t corner, const std::filesystem::path& path)
 		{
@@ -147,13 +317,22 @@ namespace Raven
 			};
 		}
 
+		// Unwelded triangle corners, with their influences when the decode is skinned.
+		struct Corners
+		{
+			std::vector<ColorVertex> Vertices;
+			std::vector<SkinVertex> Skin;
+		};
+
 		// Appends a node's mesh, transformed by `geometry` (to the model or to the node's own space).
-		void AppendMesh(const ufbx_node& node, const ufbx_matrix& geometry, std::vector<ColorVertex>& vertices,
+		void AppendMesh(const ufbx_node& node, const ufbx_matrix& geometry, const MeshSkin& skin, Corners& corners,
 			std::size_t& triangles, const std::filesystem::path& path)
 		{
 			const auto& mesh = *node.mesh;
-			if (mesh.all_deformers.count != 0)
-				FbxError(path, "expected a static mesh");
+			const auto name = std::string(node.name.data, node.name.length);
+			if (mesh.blend_deformers.count != 0 || mesh.cache_deformers.count != 0)
+				Log(LogLevel::Warning, PathToUtf8(path) + ": mesh " + name + " has blend shapes or a vertex cache, which "
+					"Raven does not import yet; it draws its base shape");
 			triangles += mesh.num_triangles;
 			if (!mesh.vertex_position.exists || mesh.num_triangles == 0 || triangles > MaxModelTriangles)
 				FbxError(path, "mesh is empty or exceeds the triangle limit");
@@ -161,8 +340,10 @@ namespace Raven
 			if (!std::isfinite(determinant) || determinant == 0)
 				FbxError(path, "mesh transform is singular or non-finite");
 			const auto normalMatrix = ufbx_matrix_for_normals(&geometry);
-			vertices.reserve(vertices.size() + mesh.num_triangles * 3);
+			corners.Vertices.reserve(corners.Vertices.size() + mesh.num_triangles * 3);
 			std::vector<std::uint32_t> faceIndices(mesh.max_face_triangles * 3);
+			std::vector<SkinInfluence> influences;
+			std::size_t unweighted = 0;
 			for (const auto face : mesh.faces)
 			{
 				if (face.num_indices < 3)
@@ -175,55 +356,119 @@ namespace Raven
 					if (determinant < 0)
 						std::swap(faceIndices[index + 1], faceIndices[index + 2]);
 					for (std::size_t corner = 0; corner < 3; ++corner)
-						vertices.push_back(ReadVertex(mesh, geometry, normalMatrix, faceIndices[index + corner], path));
+					{
+						corners.Vertices.push_back(ReadVertex(mesh, geometry, normalMatrix, faceIndices[index + corner], path));
+						if (skin.IsSkinned())
+							corners.Skin.push_back(ReadSkin(mesh, skin, faceIndices[index + corner], influences, unweighted));
+					}
 				}
 			}
+			if (unweighted != 0)
+				Log(LogLevel::Warning, PathToUtf8(path) + ": mesh " + name + " has " + std::to_string(unweighted) +
+					" vertex corners no joint weighs; they follow the skin's first joint");
+		}
+
+		// MikkTSpace tangents on the unwelded triangles (docs/VisualQualityDesign.md, T7), then complete vertex tuples,
+		// influences included, merged while preserving normal, UV, color, tangent and weight seams.
+		ModelMesh Weld(Corners corners, std::vector<SkinJoint> palette, const std::filesystem::path& path)
+		{
+			ModelMesh result;
+			result.Vertices = std::move(corners.Vertices);
+			result.Skin = std::move(corners.Skin);
+			GenerateTangents(result.Vertices);
+			ufbx_error error{};
+			const ufbx_vertex_stream streams[] = {
+				{ result.Vertices.data(), result.Vertices.size(), sizeof(ColorVertex) },
+				{ result.Skin.data(), result.Skin.size(), sizeof(SkinVertex) } };
+			std::vector<std::uint32_t> indices(result.Vertices.size());
+			const ufbx_allocator_opts allocator{ .memory_limit = MaxParserBytes };
+			const auto unique = ufbx_generate_indices(streams, result.Skin.empty() ? 1 : 2, indices.data(), indices.size(),
+				&allocator, &error);
+			// 32-bit indices (R6): the triangle limit bounds the vertex count well below the index range.
+			if (unique == 0)
+				FbxError(path, "cannot index mesh");
+			result.Vertices.resize(unique);
+			if (!result.Skin.empty())
+			{
+				result.Skin.resize(unique);
+				result.Palette = std::move(palette);
+			}
+			result.Indices.assign(indices.begin(), indices.end());
+			return result;
+		}
+
+		// Every mesh of the file merged in model space; skinned when any of them is.
+		ModelMesh DecodeWholeFile(std::span<const std::byte> bytes, const std::filesystem::path& path)
+		{
+			auto scene = LoadScene(bytes, path, {});
+			// Skins bind in part space (LoadOptions), so a skinned file merges in it.
+			const bool skinned = std::any_of(scene->nodes.begin(), scene->nodes.end(),
+				[](const ufbx_node* node) { return node->mesh && HasSkin(*node->mesh); });
+			if (skinned)
+				scene = LoadScene(bytes, path, { .PartSpace = true });
+			std::optional<Joints> joints;
+			if (skinned)
+				joints = FindJoints(*scene, path);
+			Corners corners;
+			SkinPaletteBuilder palette;
+			std::size_t triangles = 0;
+			for (const auto* node : scene->nodes)
+				if (node->mesh)
+				{
+					const auto skin = skinned ? BindMesh(*node, node->geometry_to_world, *joints, palette, path) : MeshSkin{};
+					AppendMesh(*node, node->geometry_to_world, skin, corners, triangles, path);
+				}
+			if (triangles == 0)
+				FbxError(path, "expected a mesh object");
+			return Weld(std::move(corners), palette.Take(), path);
+		}
+
+		// An animation stack of the file with its clip name (NameClips).
+		struct NamedStack
+		{
+			const ufbx_anim_stack* Stack = nullptr;
+			std::string Name;
+		};
+
+		std::vector<NamedStack> NameStacks(const ufbx_scene& scene)
+		{
+			std::vector<std::string> names;
+			for (const auto* stack : scene.anim_stacks)
+				names.emplace_back(stack->name.data, stack->name.length);
+			names = NameClips(names);
+			std::vector<NamedStack> result;
+			for (std::size_t index = 0; index < names.size(); ++index)
+				result.push_back({ scene.anim_stacks[index], std::move(names[index]) });
+			return result;
 		}
 	}
 
 	ModelMesh DecodeFbxMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part)
 	{
-		const auto scene = LoadScene(bytes, path, !part.empty(), true);
-		ModelMesh result;
-		std::size_t triangles = 0;
 		if (part.empty())
-		{
-			for (const auto* node : scene->nodes)
-				if (node->mesh)
-					AppendMesh(*node, node->geometry_to_world, result.Vertices, triangles, path);
-			if (triangles == 0)
-				FbxError(path, "expected a mesh object");
-		}
-		else
-		{
-			const auto nodes = NameNodes(*scene);
-			const auto found = std::find_if(nodes.begin(), nodes.end(),
-				[&](const NamedNode& node) { return node.Path == part && node.Node->mesh; });
-			if (found == nodes.end())
-				FbxError(path, "the file has no part \"" + std::string(part) + "\"; if it was renamed, repair its ID with "
-					"RavenSceneTool rename-part");
-			AppendMesh(*found->Node, found->Node->geometry_to_node, result.Vertices, triangles, path);
-		}
-
-		// MikkTSpace tangents on the unwelded triangles (docs/VisualQualityDesign.md, T7), then merge complete
-		// vertex tuples while preserving normal, UV, color and tangent seams.
-		GenerateTangents(result.Vertices);
-		ufbx_error error{};
-		const ufbx_vertex_stream stream{result.Vertices.data(), result.Vertices.size(), sizeof(ColorVertex)};
-		std::vector<std::uint32_t> indices(result.Vertices.size());
-		const ufbx_allocator_opts allocator{ .memory_limit = MaxParserBytes };
-		const auto unique = ufbx_generate_indices(&stream, 1, indices.data(), indices.size(), &allocator, &error);
-		// 32-bit indices (R6): the triangle limit bounds the vertex count well below the index range.
-		if (unique == 0)
-			FbxError(path, "cannot index mesh");
-		result.Vertices.resize(unique);
-		result.Indices.assign(indices.begin(), indices.end());
-		return result;
+			return DecodeWholeFile(bytes, path);
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true });
+		const auto nodes = NameNodes(*scene);
+		const auto found = std::find_if(nodes.begin(), nodes.end(),
+			[&](const NamedNode& node) { return node.Path == part && node.Node->mesh; });
+		if (found == nodes.end())
+			FbxError(path, "the file has no part \"" + std::string(part) + "\"; if it was renamed, repair its ID with "
+				"RavenSceneTool rename-part");
+		const auto& node = *found->Node;
+		// A part draws in its node's own space; a skinned part's palette maps from there to its joints.
+		Corners corners;
+		SkinPaletteBuilder palette;
+		MeshSkin skin;
+		if (HasSkin(*node.mesh))
+			skin = BindMesh(node, node.geometry_to_node, FindJoints(*scene, path), palette, path);
+		std::size_t triangles = 0;
+		AppendMesh(node, node.geometry_to_node, skin, corners, triangles, path);
+		return Weld(std::move(corners), palette.Take(), path);
 	}
 
 	std::vector<ModelFileNode> ReadFbxNodes(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
-		const auto scene = LoadScene(bytes, path, true, false);
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false });
 		const auto named = NameNodes(*scene);
 		// Keep the nodes on the way to a mesh: a parent is kept when any descendant is.
 		std::vector<bool> keep(named.size(), false);
@@ -242,23 +487,14 @@ namespace Raven
 			if (!keep[index])
 				continue;
 			const auto& node = *named[index].Node;
-			const auto transform = ufbx_matrix_to_transform(&node.node_to_parent);
-			const auto finite = [](double value) { return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max(); };
-			if (!finite(transform.translation.x) || !finite(transform.translation.y) || !finite(transform.translation.z) ||
-				!finite(transform.scale.x) || !finite(transform.scale.y) || !finite(transform.scale.z) ||
-				!finite(transform.rotation.x) || !finite(transform.rotation.y) || !finite(transform.rotation.z) ||
-				!finite(transform.rotation.w))
-				FbxError(path, "node " + named[index].Path + " has a non-finite transform");
+			const auto pose = ToPose(ufbx_matrix_to_transform(&node.node_to_parent), path, "node " + named[index].Path);
 			ModelFileNode entry;
 			entry.Path = named[index].Path;
 			entry.Name = std::string(node.name.data, node.name.length);
 			entry.Parent = named[index].Parent >= 0 ? remap[static_cast<std::size_t>(named[index].Parent)] : -1;
-			entry.Position = { static_cast<float>(transform.translation.x), static_cast<float>(transform.translation.y),
-				static_cast<float>(transform.translation.z) };
-			entry.Rotation = { static_cast<float>(transform.rotation.x), static_cast<float>(transform.rotation.y),
-				static_cast<float>(transform.rotation.z), static_cast<float>(transform.rotation.w) };
-			entry.Scale = { static_cast<float>(transform.scale.x), static_cast<float>(transform.scale.y),
-				static_cast<float>(transform.scale.z) };
+			entry.Position = pose.Position;
+			entry.Rotation = pose.Rotation;
+			entry.Scale = pose.Scale;
 			entry.Mesh = node.mesh != nullptr;
 			remap[index] = static_cast<std::int32_t>(result.size());
 			result.push_back(std::move(entry));
@@ -268,11 +504,74 @@ namespace Raven
 
 	std::vector<std::string> ListFbxParts(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
-		const auto scene = LoadScene(bytes, path, true, false);
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false });
 		std::vector<std::string> result;
 		for (const auto& node : NameNodes(*scene))
 			if (node.Node->mesh)
 				result.push_back(node.Path);
 		return result;
+	}
+
+	ModelSkeleton ReadFbxSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false });
+		const auto joints = FindJoints(*scene, path);
+		ModelSkeleton result;
+		for (const auto index : joints.Nodes)
+		{
+			const auto& named = joints.Named[index];
+			const auto& node = *named.Node;
+			ModelJoint joint;
+			joint.Name = std::string(node.name.data, node.name.length);
+			joint.Path = named.Path;
+			// Every ancestor of a joint is a joint (FindJoints).
+			joint.Parent = named.Parent >= 0
+				? static_cast<std::int32_t>(joints.Index.at(joints.Named[static_cast<std::size_t>(named.Parent)].Node)) : -1;
+			joint.Rest = ToPose(node.local_transform, path, "joint " + named.Path);
+			if (node.inherit_mode != UFBX_INHERIT_MODE_NORMAL)
+				Log(LogLevel::Warning, PathToUtf8(path) + ": joint " + named.Path + " does not inherit its parent's scale "
+					"(segment scale compensation); Raven composes whole transforms, so a scaled parent scales it");
+			result.Joints.push_back(std::move(joint));
+		}
+		return result;
+	}
+
+	std::vector<std::string> ListFbxClips(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false, .Animation = true });
+		std::vector<std::string> result;
+		for (auto& stack : NameStacks(*scene))
+			result.push_back(std::move(stack.Name));
+		return result;
+	}
+
+	ModelClip DecodeFbxClip(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view name)
+	{
+		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false, .Animation = true });
+		const auto stacks = NameStacks(*scene);
+		const auto found = std::find_if(stacks.begin(), stacks.end(), [&](const NamedStack& stack) { return stack.Name == name; });
+		if (found == stacks.end())
+			FbxError(path, "the file has no animation \"" + std::string(name) + "\"");
+		const auto& stack = *found->Stack;
+		const double duration = stack.time_end - stack.time_begin;
+		if (!std::isfinite(duration) || duration < 0.0 || duration > MaxAnimationSeconds)
+			FbxError(path, "animation " + found->Name + " is longer than " + std::to_string(static_cast<int>(MaxAnimationSeconds)) +
+				" seconds or has no valid time range");
+		const auto joints = FindJoints(*scene, path);
+		ModelClip clip;
+		clip.Name = found->Name;
+		for (const auto index : joints.Nodes)
+			clip.Joints.push_back(joints.Named[index].Path);
+		clip.Duration = static_cast<float>(duration);
+		clip.FrameCount = ClipFrameCount(duration);
+		clip.Poses.reserve(static_cast<std::size_t>(clip.FrameCount) * joints.Nodes.size());
+		for (std::uint32_t frame = 0; frame < clip.FrameCount; ++frame)
+		{
+			const double time = stack.time_begin + ClipFrameTime(frame, clip.FrameCount, duration);
+			for (const auto index : joints.Nodes)
+				clip.Poses.push_back(ToPose(ufbx_evaluate_transform(stack.anim, joints.Named[index].Node, time), path,
+					"joint " + joints.Named[index].Path + " in animation " + found->Name));
+		}
+		return clip;
 	}
 }

@@ -1,6 +1,7 @@
 #include "SampleSceneBuilder.hpp"
 
 #include "Raven/Assets/Model.hpp"
+#include "Raven/Components/AnimatorComponent.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 
@@ -86,6 +87,13 @@ namespace Samples
 	{
 		const auto model = ReadModel(file);
 		Group(name, transform);
+		// A character's skeleton poses in the model's space, the group's (docs/SkeletalAnimationDesign.md, T1).
+		if (model.Skeleton.IsValid())
+		{
+			ECS::AnimatorComponent animator;
+			animator.Skeleton.Id = model.Skeleton;
+			m_Registry.Add(Find(name), animator);
+		}
 		std::vector<std::string> names;
 		for (const auto& node : model.Nodes)
 		{

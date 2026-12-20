@@ -134,7 +134,7 @@ namespace Raven
 
 		std::optional<RenderedCameraView> DrawFrameWithView(const CameraViewBuilder& buildView,
 			RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh, const SceneLighting& lighting = {},
-			std::span<const DebugLineVertex> debugLines = {}, const OverlayFrame& overlay = {});
+			const DebugLineSet& debugLines = {}, const OverlayFrame& overlay = {});
 		// The steps of DrawFrameWithView (docs/CodingRules.md, rule 7).
 		float AdaptExposure(const SceneLook& look, float exposure, float delta);
 		VulkanTemporalView NextTemporalView(VkExtent2D extent, bool cut);
@@ -934,7 +934,7 @@ namespace Raven
 
 	std::optional<VulkanContext::RenderedCameraView> VulkanContext::Impl::DrawFrameWithView(
 		const CameraViewBuilder& buildView, RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh,
-		const SceneLighting& lighting, std::span<const DebugLineVertex> debugLines, const OverlayFrame& overlay)
+		const SceneLighting& lighting, const DebugLineSet& debugLines, const OverlayFrame& overlay)
 	{
 		const auto frameStart = std::chrono::steady_clock::now();
 		auto* metrics = GetFrameMetrics();
@@ -968,7 +968,8 @@ namespace Raven
 			temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
 		m_DrawQueue.Sharpening = m_Config.Graphics.Smoothing == AntiAliasing::Temporal ? m_Config.Graphics.Sharpening : 0.0f;
-		m_DrawQueue.DebugLines = debugLines;
+		m_DrawQueue.DebugLines = debugLines.Tested;
+		m_DrawQueue.DebugLinesOnTop = debugLines.OnTop;
 		m_DrawQueue.Overlay = overlay.Quads;
 		// Resolved by the public DrawFrame, which may read texture handles.
 		m_DrawQueue.Uploads.swap(m_ResolvedUploads);
@@ -1285,7 +1286,7 @@ namespace Raven
 
 	std::optional<VulkanContext::RenderedCameraView> VulkanContext::DrawFrame(
 		const CameraViewBuilder& buildView, RenderWorld* world, const SceneLighting& lighting,
-		std::span<const DebugLineVertex> debugLines, const OverlayFrame& overlay)
+		const DebugLineSet& debugLines, const OverlayFrame& overlay)
 	{
 		// Handle resolution belongs to the context, which MeshHandle befriends.
 		const VulkanGpuScene::MeshResolver resolveMesh = [this](MeshHandle handle) -> const VulkanMeshData*

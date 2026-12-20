@@ -10,6 +10,7 @@
 #include "Core/Paths.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
+#include "Animation/JointView.hpp"
 #include "Editor/EditorSession.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
 #include "Input/InputBindingsFile.hpp"
@@ -184,6 +185,9 @@ namespace Raven
 		if (config.Editor)
 			editor.emplace(session, instance, physics, config.EditCheckFrames);
 		std::vector<DebugLineVertex> debugLines;
+		// The joint view's lines, drawn over the meshes (docs/SkeletalAnimationDesign.md, T14).
+		std::vector<DebugLineVertex> jointLines;
+		bool jointView = false;
 		// The engine's records in user data and settings files, registered on the host's registry like the game's.
 		instance.GetRegistry().Register<InputBindingRecord>();
 		instance.GetRegistry().Register<GraphicsSettingsRecord>();
@@ -424,6 +428,11 @@ namespace Raven
 					physics.SetColliderView(!physics.IsColliderViewEnabled());
 					Log(LogLevel::Info, physics.IsColliderViewEnabled() ? "Collider view on" : "Collider view off");
 				}
+				if (router.WasDeveloperPressed(DeveloperInput::ToggleJoints))
+				{
+					jointView = !jointView;
+					Log(LogLevel::Info, jointView ? "Joint view on" : "Joint view off");
+				}
 				// Stop (Ctrl+F8) in a development run without the editor opens it, on the scene as its file holds it
 				// (docs/EditorDesign.md, F5): the game's changes to the running scene are never edited or saved.
 				if (!editor && config.DeveloperInput && requests.StopPlay && !determinism.IsActive())
@@ -627,6 +636,9 @@ namespace Raven
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
+					jointLines.clear();
+					if (jointView)
+						AddJointLines(session.GetScene(), jointLines);
 					// The view rectangle: the whole window, or the probe's, in window points.
 					if (config.ProbeViewRect)
 					{
@@ -640,7 +652,7 @@ namespace Raven
 					}
 					if (editing)
 						editor->GetViewport().AddDebugLines(debugLines, session.GetScene());
-					const auto rendered = session.Render(renderer, activeRender, input, debugLines,
+					const auto rendered = session.Render(renderer, activeRender, input, { debugLines, jointLines },
 						editing ? &editor->GetViewport().GetViewBuilder() : nullptr);
 					if (editing && rendered)
 					{

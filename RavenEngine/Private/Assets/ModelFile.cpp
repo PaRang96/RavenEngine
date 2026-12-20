@@ -6,12 +6,19 @@
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/PathText.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <map>
 #include <stdexcept>
 
 namespace Raven
 {
 	namespace
 	{
+		// Inverse bind matrices of one joint that differ by less than this (in matrix entries, about 0.1 mm of
+		// translation) are rounding: the meshes were bound alike and share a palette entry.
+		constexpr float SameBindTolerance = 1.0e-4f;
+
 		bool IsGltf(const std::filesystem::path& path)
 		{
 			const auto extension = LowercaseExtension(path);
@@ -37,5 +44,144 @@ namespace Raven
 	std::vector<std::string> ListModelParts(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		return IsGltf(path) ? ListGltfParts(bytes, path) : ListFbxParts(bytes, path);
+	}
+
+	ModelSkeleton ReadModelSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		return IsGltf(path) ? ReadGltfSkeleton(bytes, path) : ReadFbxSkeleton(bytes, path);
+	}
+
+	std::vector<std::string> ListModelClips(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		return IsGltf(path) ? ListGltfClips(bytes, path) : ListFbxClips(bytes, path);
+	}
+
+	ModelClip DecodeModelClip(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view name)
+	{
+		return IsGltf(path) ? DecodeGltfClip(bytes, path, name) : DecodeFbxClip(bytes, path, name);
+	}
+
+	std::vector<std::string> NameClips(std::span<const std::string> names)
+	{
+		std::vector<std::string> result;
+		std::map<std::string, std::uint32_t> seen;
+		for (const auto& name : names)
+		{
+			std::string escaped;
+			for (const char character : name)
+			{
+				if (character == '#' || character == '\\')
+					escaped += '\\';
+				escaped += character;
+			}
+			if (escaped.empty())
+				escaped = "(unnamed)";
+			if (const auto repeat = ++seen[escaped]; repeat > 1)
+				escaped += '#' + std::to_string(repeat);
+			result.push_back(std::move(escaped));
+		}
+		return result;
+	}
+
+	std::uint32_t ClipFrameCount(double duration) noexcept
+	{
+		// A clip whose length is a whole number of frames, give or take rounding, ends on its last whole frame.
+		constexpr double Rounding = 1.0e-4;
+		return static_cast<std::uint32_t>(std::ceil(std::max(duration, 0.0) * ClipSampleRate - Rounding)) + 1;
+	}
+
+	double ClipFrameTime(std::uint32_t frame, std::uint32_t frameCount, double duration) noexcept
+	{
+		return frame + 1 >= frameCount ? std::max(duration, 0.0) : frame / static_cast<double>(ClipSampleRate);
+	}
+
+	Mat4 JointPoseMatrix(const JointPose& pose) noexcept
+	{
+		const auto [x, y, z, w] = pose.Rotation;
+		Mat4 result = Mat4::Identity();
+		const Vec3 columns[3] = {
+			{ 1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + z * w), 2.0f * (x * z - y * w) },
+			{ 2.0f * (x * y - z * w), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + x * w) },
+			{ 2.0f * (x * z + y * w), 2.0f * (y * z - x * w), 1.0f - 2.0f * (x * x + y * y) } };
+		const float scale[3] = { pose.Scale.X, pose.Scale.Y, pose.Scale.Z };
+		for (std::size_t column = 0; column < 3; ++column)
+		{
+			result(0, column) = columns[column].X * scale[column];
+			result(1, column) = columns[column].Y * scale[column];
+			result(2, column) = columns[column].Z * scale[column];
+		}
+		result(0, 3) = pose.Position.X;
+		result(1, 3) = pose.Position.Y;
+		result(2, 3) = pose.Position.Z;
+		return result;
+	}
+
+	std::optional<SkinVertex> PackSkinWeights(std::span<const SkinInfluence> influences)
+	{
+		std::array<SkinInfluence, MaxSkinInfluences> kept{};
+		std::size_t count = 0;
+		for (const auto& influence : influences)
+		{
+			if (!std::isfinite(influence.Weight) || influence.Weight <= 0.0f)
+				continue;
+			// Insertion into the largest few, largest first; a later equal weight does not displace an earlier one.
+			std::size_t at = count;
+			while (at > 0 && kept[at - 1].Weight < influence.Weight)
+				--at;
+			if (at >= MaxSkinInfluences)
+				continue;
+			for (std::size_t move = std::min(count, MaxSkinInfluences - 1); move > at; --move)
+				kept[move] = kept[move - 1];
+			kept[at] = influence;
+			count = std::min(count + 1, MaxSkinInfluences);
+		}
+		if (count == 0)
+			return std::nullopt;
+		double total = 0.0;
+		for (std::size_t index = 0; index < count; ++index)
+			total += kept[index].Weight;
+		// Rounded down, then the units left over go to the largest remainders, so the weights sum to exactly 255.
+		SkinVertex result;
+		std::array<double, MaxSkinInfluences> remainder{};
+		int assigned = 0;
+		for (std::size_t index = 0; index < count; ++index)
+		{
+			const double share = kept[index].Weight / total * 255.0;
+			const auto whole = static_cast<int>(std::floor(share));
+			result.Joints[index] = static_cast<std::uint8_t>(kept[index].Entry);
+			result.Weights[index] = static_cast<std::uint8_t>(whole);
+			remainder[index] = share - whole;
+			assigned += whole;
+		}
+		for (; assigned < 255; ++assigned)
+		{
+			std::size_t best = 0;
+			for (std::size_t index = 1; index < count; ++index)
+				if (remainder[index] > remainder[best])
+					best = index;
+			++result.Weights[best];
+			remainder[best] = -1.0;
+		}
+		return result;
+	}
+
+	std::uint32_t SkinPaletteBuilder::Add(std::uint32_t joint, const Mat4& inverseBind, const std::filesystem::path& path)
+	{
+		for (std::size_t index = 0; index < m_Palette.size(); ++index)
+		{
+			if (m_Palette[index].Joint != joint)
+				continue;
+			float difference = 0.0f;
+			for (std::size_t column = 0; column < 4; ++column)
+				for (std::size_t row = 0; row < 4; ++row)
+					difference = std::max(difference, std::abs(m_Palette[index].InverseBind(row, column) - inverseBind(row, column)));
+			if (difference <= SameBindTolerance)
+				return static_cast<std::uint32_t>(index);
+		}
+		if (m_Palette.size() >= MaxSkinPalette)
+			throw std::runtime_error("Cannot import model " + PathToUtf8(path) + ": one mesh is bound to more than " +
+				std::to_string(MaxSkinPalette) + " joints");
+		m_Palette.push_back({ joint, inverseBind });
+		return static_cast<std::uint32_t>(m_Palette.size() - 1);
 	}
 }

@@ -51,7 +51,7 @@ The Windows Perspective sample loads [Cube.fbx](../Content/Meshes/Cube.fbx) and 
 
 Both fixtures were exported with Blender 5.2.3 LTS as selected mesh objects, with -Z forward, +Y up, metric scene units, and linear preview vertex colors. The cube is one meter per side and the UV sphere has a one-meter diameter with 16 segments and 8 rings. The import path uses the vendored [ufbx release](../ThirdParty/ufbx/README.md) to convert axes and units to Raven's right-handed Z-up meter convention. It applies the FBX mesh node transform, triangulates polygons, and preserves outward winding under reflection. Linear RGB vertex colors, normalized normals and UVs feed the mesh pipeline. Missing colors use white, missing normals are generated, and normal/UV seams survive deduplication. Level records assign ECS material values. See [mesh materials and scene lighting](MeshMaterials.md).
 
-The importer accepts one static mesh object per FBX and checks the existing 16-bit index limit. *Since M6B's B7 (2026-11-28), a file may hold several mesh nodes: its own ID draws them merged, and each node is a part with its own ID from the sidecar's part table ([RenderingContentDesign.md, B7](RenderingContentDesign.md#b7--models-with-parts-2026-11-28)); indices are 32-bit since M2.* Material assignment comes from the level file. Skinning and multi-object FBX import remain future work. Initial loads are synchronous and cached for the renderer's lifetime. Startup and reload both pass bounded file bytes to the same private FBX decoder, which returns Raven vertex and index arrays. Only the decoder implementation uses ufbx types.
+The importer accepts one static mesh object per FBX and checks the existing 16-bit index limit. *Since M6B's B7 (2026-11-28), a file may hold several mesh nodes: its own ID draws them merged, and each node is a part with its own ID from the sidecar's part table ([RenderingContentDesign.md, B7](RenderingContentDesign.md#b7--models-with-parts-2026-11-28)); indices are 32-bit since M2.* Material assignment comes from the level file. *Skeletons, skins and clips are read since A1 (2026-12-20, [below](#skeletons-and-clips-2026-12-20)).* Initial loads are synchronous and cached for the renderer's lifetime. Startup and reload both pass bounded file bytes to the same private FBX decoder, which returns Raven vertex and index arrays. Only the decoder implementation uses ufbx types.
 
 **Model limits (owner decision Q1, 2026-12-02).** FBX and glTF models share one triangle limit, 16,777,216 (16M) per model file, so the same model loads in either format. The model file itself (`.fbx`, `.gltf`, or `.glb` with its embedded buffers) may be up to 64 MiB, and each external `.bin` buffer of a `.gltf` up to 1 GiB. Models decode at load in shipped games too, and a model at the triangle limit takes about 2.9 GB of memory while it loads. The limits are `MaxModelTriangles` and `MaxModelFileBytes` in `Private/Assets/ModelFile.hpp`.
 
@@ -145,12 +145,21 @@ Computer use verified texture display and F1 order switching in both actual Debu
 
 M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-based-materials-2026-11-30)) adds glTF 2.0 beside FBX:
 - **Files:** a model asset (`kind mesh`) may be `.fbx`, `.gltf` (external or embedded buffers) or `.glb`, through `Assets/ModelFile.hpp`, which picks ufbx or cgltf by extension.
-- **Axes:** glTF meshes arrive in the engine's axes (glTF +Y up and +Z forward become +Z up and +Y forward).
+- **Axes:** glTF meshes arrive in the engine's axes (glTF +Y up and +Z forward become +Z up and +Y forward). *Since 2026-12-20 glTF keeps Blender's world, as FBX does: glTF (x, y, z) becomes (x, −z, y), so a model's front (+Z) faces −Y, its model front ([CoordinateSystem.md](CoordinateSystem.md#world-axes)). Before, glTF content stood half turned against Blender and FBX; the Materials and Sponza scenes turn their models half round to keep their views.*
 - **Parts:** follow FD-23. A node with a mesh of several primitives becomes a group with one part per primitive (`<node path>/Primitive<n>`), so every part has one material.
 - **Materials and images:** importing a glTF model (the development content scan, or `RavenSceneTool <Content> import-model <file>`) also writes each glTF material as `<stem>.materials/<n>.ravenmaterial`, and each embedded image as `<stem>.images/<n>.png|jpg` with a sidecar. Images beside the model keep their sidecars, or get one with the color space their use needs. `ReadModel` gives each glTF part its material (`ModelNode::Material`).
 - **Stable IDs:** new parts, the generated materials and extracted images get IDs derived from the model's (`DeriveAssetId`), so every machine that imports the same file gets the same IDs. Parts recorded before keep theirs.
 - **Not supported yet:** Draco and meshopt compression, data URIs in images, `KHR_texture_transform`, separate occlusion textures (only occlusion packed into the metallic-roughness texture is read), and sorted transparency (blended materials draw cut out at 0.5). Edits to a `.gltf`'s external `.bin` are not watched; save the `.gltf` too, or use `.glb`.
 - **JPEG:** textures may be `.jpg` or `.jpeg` as well as `.png`; a stream is decoded only once it is complete (start and end markers), like PNG.
+
+## Skeletons and clips (2026-12-20)
+
+Skeletal animation's A1 ([SkeletalAnimationDesign.md](SkeletalAnimationDesign.md#a1--import-2026-12-20-built-on-macos)) reads a model's skeleton, its skinned meshes and its clips, from FBX and glTF alike:
+
+- **Sidecar.** A model with joints gets `skeleton <uuid>` and `clip "<name>" <uuid>` lines, with IDs derived from the model's, as parts' are. A vanished clip keeps its line and is reported.
+- **Kinds.** `skeleton` and `animation` assets live inside their model file. An animation's project record names its clip: `animation <id> "<model>" clip "<name>"`.
+- **Limits.** 256 joints, 4 weights a vertex, clips sampled at 30 Hz and at most 300 seconds long. Blend shapes and caches are skipped with a warning.
+- **Test character.** `SamplesTool create-walker-model` writes the walker character (`Meshes/Walker.fbx`, `Walker.gltf`).
 
 ## Sky photographs (2026-11-30)
 

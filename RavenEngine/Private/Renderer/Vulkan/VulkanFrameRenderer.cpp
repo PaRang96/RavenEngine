@@ -251,11 +251,14 @@ namespace Raven
 	void VulkanFrameRenderer::ReplaceDebugLinePipeline(std::span<const std::uint32_t> vertex,
 		std::span<const std::uint32_t> fragment)
 	{
-		auto candidate = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
-			m_DepthFormat,
-			m_FrameLayout, vertex, fragment);
+		auto tested = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
+			m_DepthFormat, m_FrameLayout, vertex, fragment, false);
+		auto onTop = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
+			m_DepthFormat, m_FrameLayout, vertex, fragment, true);
 		m_Timeline.Retire(std::move(m_Pipelines.DebugLines));
-		m_Pipelines.DebugLines = std::move(candidate);
+		m_Timeline.Retire(std::move(m_Pipelines.DebugLinesOnTop));
+		m_Pipelines.DebugLines = std::move(tested);
+		m_Pipelines.DebugLinesOnTop = std::move(onTop);
 	}
 
 	void VulkanFrameRenderer::ReplaceOverlayPipeline(std::span<const std::uint32_t> vertex,
@@ -922,9 +925,11 @@ namespace Raven
 		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
 		const auto uniform = std::as_bytes(std::span(&frameData, 1));
 		const auto lines = std::as_bytes(queue.DebugLines);
+		const auto linesOnTop = std::as_bytes(queue.DebugLinesOnTop);
 		const auto overlay = std::as_bytes(queue.Overlay);
-		VkDeviceSize required = VulkanUploadRing::Align(VulkanUploadRing::Align(
-			VulkanUploadRing::Align(uniform.size()) + lines.size()) + overlay.size()) + m_Scene.GetPlannedBytes();
+		VkDeviceSize required = VulkanUploadRing::Align(VulkanUploadRing::Align(VulkanUploadRing::Align(
+			VulkanUploadRing::Align(uniform.size()) + lines.size()) + linesOnTop.size()) + overlay.size()) +
+			m_Scene.GetPlannedBytes();
 		for (const auto& upload : queue.Uploads)
 			required += VulkanUploadRing::Align(upload.Pixels.size());
 		required += (1 + MaxShadowCascades) * VulkanUploadRing::Align(MaxShadowCullPlanes * sizeof(Vec4));
@@ -951,6 +956,7 @@ namespace Raven
 		offsets.Voxelized = voxelized;
 		offsets.Probed = probed;
 		offsets.DebugLines = frame.Ring.Push(lines);
+		offsets.DebugLinesOnTop = frame.Ring.Push(linesOnTop);
 		offsets.Overlay = frame.Ring.Push(overlay);
 		offsets.Uploads.clear();
 		for (const auto& upload : queue.Uploads)
@@ -1283,11 +1289,15 @@ namespace Raven
 				m_Probes.RecordView(commands, recording.Bindless, frameSet, constants);
 			}
 		}
-		// Developer lines last, tested against the depth of the scene (FD-32 collider view).
+		// Developer lines last, tested against the depth of the scene (FD-32 collider view), then those drawn over it
+		// (the joint view).
 		const auto& queue = *recording.Queue;
 		if (!queue.DebugLines.empty() && view != RenderView::Overdraw)
 			m_Pipelines.DebugLines->Record(commands, frameSet, recording.Slot->Ring.Get(), recording.Offsets->DebugLines,
 				static_cast<std::uint32_t>(queue.DebugLines.size()));
+		if (!queue.DebugLinesOnTop.empty() && view != RenderView::Overdraw)
+			m_Pipelines.DebugLinesOnTop->Record(commands, frameSet, recording.Slot->Ring.Get(),
+				recording.Offsets->DebugLinesOnTop, static_cast<std::uint32_t>(queue.DebugLinesOnTop.size()));
 	}
 
 	void VulkanFrameRenderer::ForgetChangedLight(const FrameUniformData& frameData, std::span<const LocalLight> lights)

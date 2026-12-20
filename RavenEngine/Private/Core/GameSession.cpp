@@ -1158,7 +1158,7 @@ namespace Raven
 	}
 
 	std::optional<VulkanContext::RenderedCameraView> GameSession::Render(VulkanContext& renderer, RenderWorld& world,
-		const InputState& input, std::span<const DebugLineVertex> debugLines, const VulkanContext::CameraViewBuilder* editorView)
+		const InputState& input, const DebugLineSet& debugLines, const VulkanContext::CameraViewBuilder* editorView)
 	{
 		auto& scene = GetScene();
 		const auto access = scene.GetAccess();

@@ -3,6 +3,7 @@
 #include "Raven/Math/Transform.hpp"
 
 #include <cstdint>
+#include <span>
 #include <type_traits>
 
 namespace Raven
@@ -17,6 +18,14 @@ namespace Raven
 	};
 
 	static_assert(std::is_trivially_copyable_v<DebugLineVertex> && sizeof(DebugLineVertex) == 16);
+
+	// A frame's developer lines: those tested against the scene's depth, and those drawn over it, such as the joint
+	// view (docs/SkeletalAnimationDesign.md, T14), whose lines lie inside the meshes they belong to.
+	struct DebugLineSet
+	{
+		std::span<const DebugLineVertex> Tested;
+		std::span<const DebugLineVertex> OnTop;
+	};
 
 	constexpr std::uint32_t PackDebugColor(float red, float green, float blue, float alpha = 1.0f) noexcept
 	{

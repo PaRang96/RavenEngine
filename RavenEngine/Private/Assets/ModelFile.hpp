@@ -1,11 +1,14 @@
 #pragma once
 
+#include "Raven/Core/Api.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13,11 +16,126 @@
 
 namespace Raven
 {
+	// Per vertex of a skinned mesh, beside its ColorVertex (docs/SkeletalAnimationDesign.md, T4): up to
+	// MaxSkinInfluences entries of the mesh's palette and their weights in 255ths, summing to 255. Unused entries
+	// have weight 0.
+	struct SkinVertex
+	{
+		std::array<std::uint8_t, 4> Joints{};
+		std::array<std::uint8_t, 4> Weights{};
+
+		bool operator==(const SkinVertex&) const = default;
+	};
+
+	static_assert(sizeof(SkinVertex) == 8);
+
+	// One joint a skinned mesh's vertices name: the skeleton's joint, and the matrix from the space the mesh's
+	// vertices are stored in to that joint's space when the mesh was bound. A joint's model transform times its
+	// inverse bind matrix moves a bound vertex with the joint.
+	struct SkinJoint
+	{
+		std::uint32_t Joint = 0;
+		Mat4 InverseBind = Mat4::Identity();
+	};
+
 	// What the model formats Raven imports (FBX through ufbx, glTF 2.0 through cgltf) decode to.
 	struct ModelMesh
 	{
 		std::vector<ColorVertex> Vertices;
 		std::vector<std::uint32_t> Indices;
+		// A skinned mesh's influences, one per vertex, and the joints they name (at most MaxSkinPalette); both
+		// empty for a static mesh.
+		std::vector<SkinVertex> Skin;
+		std::vector<SkinJoint> Palette;
+	};
+
+	// A joint's transform relative to its parent, in the engine's axes and metres: scale, then rotate, then
+	// translate.
+	struct JointPose
+	{
+		Vec3 Position{};
+		Quat Rotation{};
+		Vec3 Scale{ 1.0f, 1.0f, 1.0f };
+	};
+
+	// One joint of a model file's skeleton (docs/SkeletalAnimationDesign.md, A1).
+	struct ModelJoint
+	{
+		std::string Name;
+		// The node's name path in the file, as parts name theirs (FD-23); clips name their joints by it.
+		std::string Path;
+		// An earlier joint of the list; -1 for a joint at the model's root.
+		std::int32_t Parent = -1;
+		// The file's rest pose, which its meshes are bound in.
+		JointPose Rest;
+	};
+
+	// Every node a skin of the file binds or the file marks as a bone, with their ancestors, parents first. The
+	// joint indices of palettes and the joint order of clips are this list's. Empty for a file without bones.
+	struct ModelSkeleton
+	{
+		std::vector<ModelJoint> Joints;
+	};
+
+	// One animation of a model file, sampled at ClipSampleRate (T2): frame f is at f / ClipSampleRate seconds,
+	// except the last, which is at Duration. Poses holds every joint of frame 0, then of frame 1, and so on.
+	struct ModelClip
+	{
+		std::string Name;
+		// The name paths of the joints the poses are for: the file's skeleton, in its order.
+		std::vector<std::string> Joints;
+		float Duration = 0.0f;
+		std::uint32_t FrameCount = 0;
+		std::vector<JointPose> Poses;
+	};
+
+	// The skeletal limits every model format shares (docs/SkeletalAnimationDesign.md, T2); docs/AssetSystem.md lists
+	// them for designers.
+	// Joints per skeleton: the common real-time limit, and every palette index fits a byte.
+	inline constexpr std::size_t MaxSkeletonJoints = 256;
+	// Joints per skinned vertex: the largest are kept and renormalized.
+	inline constexpr std::size_t MaxSkinInfluences = 4;
+	// Palette entries per skinned mesh: a SkinVertex names them in a byte.
+	inline constexpr std::size_t MaxSkinPalette = 256;
+	// One sampling rate for every clip, so the runtime samples them alike; ACL compresses the samples (AN-C).
+	inline constexpr float ClipSampleRate = 30.0f;
+	// The longest clip: 5 minutes at 30 Hz of a 256-joint skeleton is 92 MB of samples before compression.
+	inline constexpr double MaxAnimationSeconds = 300.0;
+
+	// Clip names as sidecars record them, from the names in the file in file order (file format; never change): '#'
+	// and '\\' are escaped with a backslash, an empty name is "(unnamed)", and a repeated name gets "#2", "#3".
+	RAVEN_API std::vector<std::string> NameClips(std::span<const std::string> names);
+
+	// The frames of a clip `duration` seconds long (at least 1), and the time of one of them: f / ClipSampleRate,
+	// except the last frame, which is at the end.
+	RAVEN_API std::uint32_t ClipFrameCount(double duration) noexcept;
+	RAVEN_API double ClipFrameTime(std::uint32_t frame, std::uint32_t frameCount, double duration) noexcept;
+
+	// A joint pose as a matrix (translation * rotation * scale).
+	RAVEN_API Mat4 JointPoseMatrix(const JointPose& pose) noexcept;
+
+	// One influence on a vertex before packing: a palette entry and its weight, in any scale.
+	struct SkinInfluence
+	{
+		std::uint32_t Entry = 0;
+		float Weight = 0.0f;
+	};
+
+	// Packs a vertex's influences: the MaxSkinInfluences largest positive weights, renormalized and rounded to
+	// 255ths that sum to 255. Nothing when no weight is positive and finite.
+	RAVEN_API std::optional<SkinVertex> PackSkinWeights(std::span<const SkinInfluence> influences);
+
+	// A decoded mesh's palette while its importer reads skins: one entry per skeleton joint and inverse bind
+	// matrix, so the meshes of a merged decode that were bound alike share entries.
+	class SkinPaletteBuilder
+	{
+	public:
+		// The entry for a joint bound with this matrix; throws past MaxSkinPalette.
+		std::uint32_t Add(std::uint32_t joint, const Mat4& inverseBind, const std::filesystem::path& path);
+		std::vector<SkinJoint> Take() noexcept { return std::move(m_Palette); }
+
+	private:
+		std::vector<SkinJoint> m_Palette;
 	};
 
 	// One node of a model file (docs/RenderingContentDesign.md, FD-23): its name path, its parent in
@@ -48,8 +166,16 @@ namespace Raven
 
 	// Every model format by extension (.fbx, .gltf, .glb): the same calls FbxMesh.hpp and GltfModel.hpp make
 	// for one format.
-	std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path);
-	ModelMesh DecodeModelMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part = {});
-	std::vector<ModelFileNode> ReadModelNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	RAVEN_API std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path);
+	RAVEN_API ModelMesh DecodeModelMesh(std::span<const std::byte> bytes, const std::filesystem::path& path,
+		std::string_view part = {});
+	RAVEN_API std::vector<ModelFileNode> ReadModelNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	std::vector<std::string> ListModelParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	// The file's skeleton; no joints for a file without bones.
+	RAVEN_API ModelSkeleton ReadModelSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	// The names of the file's animations, in file order; a repeated name gets "#2", as nodes do.
+	RAVEN_API std::vector<std::string> ListModelClips(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	// One animation of the file, sampled over the file's skeleton. Throws when the file has no animation `name`.
+	RAVEN_API ModelClip DecodeModelClip(std::span<const std::byte> bytes, const std::filesystem::path& path,
+		std::string_view name);
 }

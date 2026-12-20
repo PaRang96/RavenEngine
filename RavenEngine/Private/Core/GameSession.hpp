@@ -125,7 +125,7 @@ namespace Raven
 		// `input` (the game's view, after input contexts) are picked against it. With `editorView`, the editor's camera
 		// (docs/EditorDesign.md, section 3.5) is drawn in place of the scene's, and the editor picks for itself.
 		std::optional<VulkanContext::RenderedCameraView> Render(VulkanContext& renderer, RenderWorld& world,
-			const InputState& input, std::span<const DebugLineVertex> debugLines = {},
+			const InputState& input, const DebugLineSet& debugLines = {},
 			const VulkanContext::CameraViewBuilder* editorView = nullptr);
 		double GetTracePhase() const noexcept { return m_TracePhase; }
 		// The project's fixed-step rate when the session started.

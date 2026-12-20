@@ -22,6 +22,13 @@ namespace Raven
 	std::vector<ModelFileNode> ReadGltfNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	std::vector<std::string> ListGltfParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
 
+	// Skeletons and clips (docs/SkeletalAnimationDesign.md, A1): the joints are every skin's joints with their
+	// ancestors; clips are the file's animations, with LINEAR, STEP and CUBICSPLINE samplers. Morph-target weights
+	// are not read.
+	ModelSkeleton ReadGltfSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	std::vector<std::string> ListGltfClips(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	ModelClip DecodeGltfClip(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view name);
+
 	// A glTF material as a Raven material file (MaterialFile.hpp), with the images it samples.
 	struct GltfMaterial
 	{

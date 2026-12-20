@@ -23,6 +23,8 @@ namespace Raven
 	struct SoundEvent;
 	struct MaterialDefinition;
 	struct MaterialShader;
+	struct ModelSkeleton;
+	struct ModelClip;
 
 	// Host-owned lease. It must die before the renderer; it is never retained in ECS data.
 	class AssetLease
@@ -49,6 +51,10 @@ namespace Raven
 		RAVEN_API std::shared_ptr<const PcmClip> GetClip() const noexcept;
 		// A material shader asset's compiled program and parameters; null for other kinds.
 		RAVEN_API const MaterialShader* GetMaterialShader() const noexcept;
+		// A skeleton asset's joints and rest pose, and an animation asset's sampled clip; null for other kinds and
+		// before they load (docs/SkeletalAnimationDesign.md, T1).
+		RAVEN_API std::shared_ptr<const ModelSkeleton> GetSkeleton() const noexcept;
+		RAVEN_API std::shared_ptr<const ModelClip> GetAnimation() const noexcept;
 		// Changes with every reload committed to the asset, and when a background load arrives; holders
 		// compare it to notice new contents.
 		RAVEN_API std::uint64_t GetRevision() const noexcept;

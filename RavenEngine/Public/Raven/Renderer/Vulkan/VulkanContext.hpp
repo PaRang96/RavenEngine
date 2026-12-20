@@ -140,11 +140,11 @@ namespace Raven
 		// B0 contract 4); null draws none, and its mesh handles and textures must belong to this context.
 		// Meshes and opaque and cut-out sprites are culled and drawn on the GPU; blended sprites follow,
 		// in ascending layer and order, then far-to-near camera depth, with first appearance breaking ties.
-		// Debug lines (vertex pairs) are drawn depth-tested against the scene; the overlay's screen-space
+		// Debug lines (vertex pairs) are drawn depth-tested against the scene, then those drawn on top; the overlay's screen-space
 		// quads are drawn last, after its texture regions are written (docs/UIDesign.md, section 4).
 		RAVEN_API std::optional<RenderedCameraView> DrawFrame(const CameraViewBuilder& buildView,
 			RenderWorld* world, const SceneLighting& lighting = {},
-			std::span<const DebugLineVertex> debugLines = {}, const OverlayFrame& overlay = {});
+			const DebugLineSet& debugLines = {}, const OverlayFrame& overlay = {});
 		// The element of a texture in the bindless array that overlay quads name; zero (white) when
 		// the handle does not resolve.
 		RAVEN_API std::uint32_t GetBindlessIndex(TextureHandle texture) const noexcept;
