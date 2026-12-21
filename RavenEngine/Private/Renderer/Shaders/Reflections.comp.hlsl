@@ -145,7 +145,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const int block = ReducedBlock(size.x);
 	const ReducedSurface surface = ReducedSurfaceAt(int2(id.xy), block);
 	// A surface outside the copy sees only the sky, and a rough one needs nothing traced; one ray's start is the voxel in
-	// front of its surface's, so it does not hit its own.
+	// front of its surface's, so it does not hit its own: the middle of that voxel, a voxel and a half along the normal.
+	// A face on a voxel boundary (a floor on a whole metre) also covers the voxel above it, so a start one voxel out
+	// would sit on that voxel's face, and the rounding of the jittered depth would put it inside in some of TAA's
+	// positions and outside in others, a flicker in eight-frame cycles (docs/GlobalIlluminationDesign.md, section 11,
+	// "The reflections' start").
 	const float voxel = surface.Found && NeedsReflection(surface.Position, block) ?
 		RavenVoxelSizeAt(surface.Position, RavenFrameData.VoxelLevels) : 0.0;
 	if (voxel <= 0.0)
@@ -157,7 +161,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float3 side = normalize(cross(mirror, abs(mirror.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
 	const float2 turn = DiscPoint(id.xy, Constants.Frame) * Spread;
 	const float3 direction = normalize(mirror + side * turn.x + cross(mirror, side) * turn.y);
-	const float3 origin = surface.Position + surface.Normal * voxel;
+	const float3 origin = surface.Position + surface.Normal * (1.5 * voxel);
 	// The cone grows no faster than the ray rises from its surface, or a coarser voxel around a grazing ray would hold
 	// the surface it left (G5b).
 	const float rise = dot(direction, surface.Normal);

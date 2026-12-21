@@ -311,7 +311,7 @@ Hall keeps the guard; Overlook misses it by 2.7 FPS at 512 updates and by 0.9 FP
 
 Measured again with 512, GI off and on alternating, two trials each: Overlook 63.6–64.2 FPS off, 55.8–56.1 on (15.0–15.1 against 17.4 ms); Hall 52.5–52.6 off, 46.5–47.3 on (18.5 against 20.8–21.1 ms). The Mac ran faster this time than in the runs above, the passes GI does not touch included (Temporal 1.9 against 2.2 ms), so these numbers pass section 9's floors while the earlier ones did not: the same build's frame rate moves by about 10% between sessions on this Mac. Within each set of runs, GI at 512 updates costs Overlook 12–13% of its frame rate (2.3–2.4 ms) and Hall 10–12% (2.3–2.6 ms); at 256 it cost both 9–11%.
 
-Frames with GI were first thought to shimmer: two screenshots a second apart differed in 2% of their values. The same happened with the probes frozen and a GPU-only load in their place, and not at a steady 60 FPS. Screenshots 20 frames apart land on opposite halves of TAA's eight jitter positions, whose settled images differ this much in any build; at 120 Hz the two had happened to land 120 frames apart. Compared on the same jitter position, GI adds the small noise above.
+Frames with GI were first thought to shimmer: two screenshots a second apart differed in 2% of their values. The same happened with the probes frozen and a GPU-only load in their place, and not at a steady 60 FPS. Screenshots 20 frames apart land on opposite halves of TAA's eight jitter positions, whose settled images differ this much in any build; at 120 Hz the two had happened to land 120 frames apart. Compared on the same jitter position, GI adds the small noise above. *(2026-12-21: comparing on one jitter position also hid a flicker that GI's reflections added in step with the eight positions on floors at whole metres; see "The reflections' start" below G8. With GI off, the Physics scene's settled images move by at most 0.1 of 255 between the positions, except at edges.)*
 
 What G3 and G4 leave for later: the light pass does not see normal maps; probes inside walls are still not moved or switched off (Hall's floor probes are dark, but their distance maps keep them from lighting anything); a moving sun and a torch are not yet shown (the exit checklist's item 2); the Windows build and its timings.
 
@@ -545,3 +545,29 @@ GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their upload
 **Owner decision (2026-12-20):** accept GI's 0.2–0.3 ms of CPU preparation in the 50k field for now.
 
 **Where G8 stands (2026-12-20, Windows).** Measurements 1–3 (G7), 4 and 5 are recorded; checklist items 2 (measurement 4), 5 (captures and validation; the owner's look at the sheets pending) and 6 (the Lighting guide) are done, and item 3's test room passes for GI and local lights. Still open: the owner's look review of the sheets with checklist item 1, the hand check of an RTS-height pan for crawl (item 3), and the Mac's guard (measurement 6), which needs the Mac.
+
+### The reflections' start (2026-12-21, macOS)
+
+**The flicker.** The Physics scene's floor flickered in its shadows, fast and region-wide, in bands a few pixels to many wide; noticed by the owner with the Knight added, but the scene without it flickered the same. Measured paused in a close view of the ramp's shadow, its darkest part read 18.3 of 255 for three frames and 14.5 for the next five, repeating every eight frames: TAA's jitter cycle (V-C). It stopped with GI off, with SMAA instead of TAA (no jitter), and with the reflections pass writing a constant; it stayed with the probe light pass writing a constant, with the normal forced upright in either pass, and with the moving objects paused.
+
+**The cause.** The floor's top lies at 0 m, on a voxel boundary, and a face on a boundary also covers the voxel above it (as G8 found for probes). Each reflection ray started one voxel along its surface's normal, which put the start exactly on that covered voxel's top face. The surface is rebuilt from the jittered depth, and its rounding, far below a millimetre, set the start inside the voxel in some of TAA's positions, where the ray hit the floor at once and brought back its dark colour, and outside in others, where it went on to the sky and the ramp. The rounding falls either way in bands across the floor, and a whole band changes together, so TAA's neighbourhood clip keeps each frame's value instead of averaging it. It shows most in shadow, where the reflection is much of the light.
+
+**The fix.** A ray now starts a voxel and a half along the normal (`Reflections.comp.hlsl`), in the middle of the voxel in front of its surface's, never on a face: a surface at any height covers at most the voxel it lies in and, on a boundary, the one above, and the start clears both by half a voxel. Starting at 1.25 voxels already stopped the flicker. The cost is reflections of what lies within 0.375 m of a surface instead of 0.25 m, which the 0.25 m voxels blur anyway; the pass does the same work.
+
+**Checked on the Mac** (M1 Pro, Release, 2560 × 1440, high unless named, TAA, 48 frames paused at frame 900, the old start and the new in back-to-back builds). "Cycle" counts the pixels whose mean over each of the eight jitter positions spans more than 2 of 255; folding the same frames on a period of seven instead, which no jitter follows, gives the random noise for comparison.
+
+| View | Old start | New start | GI off |
+| --- | --- | --- | --- |
+| Physics, the ramp's shadow, darkest part | 18.3 ↔ 14.5 | 18.4 every frame | 28.3 every frame |
+| Physics, the ramp's shadow: cycle | 2.77% | 0.48% | 0.33% |
+| Physics, the default camera: cycle | 4.52% | 1.80% | 1.39% |
+| The same at medium | 4.98% | 2.28% | — |
+| The same with SMAA | 0.61% | 0.65% | — |
+| Overlook: cycle | 3.07% | 2.68% | — |
+| Hall: cycle | 15.31% | 14.90% | 13.35% |
+
+What remains above GI off is edges, mostly of moving objects that paused in other poses in each run, and the reflections' random turn; no floor region is left. Hall's floor changed together by up to 0.89 of 255 per region with the old start and by at most 0.11 with the new, as with GI off; Hall's high count in every build is its textures under TAA's cycle. The test room's floor patch under the green panel is that noise, not the cycle.
+
+The settled look changes where floors lie on whole metres: their rays no longer stop in their own voxel, so they reflect a little more of the room (on average 0.41 of 255 in the Physics scene's default view, 0.45 in Hall, 0.13 in Overlook and 0.59 in the test room, whose floor now shows the green panel's reflection; average brightness moves by 0.4 at most). The closed test room with every light off (G8) is identical with either start: every reflection ray there hits a surface, and every surface is dark (a build that drew rays without a hit bright green showed none). It reads 0.15 of 255 on the Mac in both, not the 0.0 recorded on Windows, a faint light of about 1 of 255 on its east wall and floor that this change does not touch and that was not looked into.
+
+CPU tests pass 15 of 15 in Debug and Release, and `Test-Live3D.py` passes in both, with its validated TAA and SMAA runs. Not yet checked: the Windows build, and a look at the scene on screen.
