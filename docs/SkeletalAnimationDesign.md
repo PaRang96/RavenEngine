@@ -221,9 +221,17 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 - The joint view in the Physics scene ran under synchronization validation with no message.
 - Scenes without animated characters do no new work (two empty line lists), so the Mac's showcase numbers are not remeasured.
 
+**The real character (2026-12-20, built on macOS).** The owner chose KayKit's Adventurers pack (CC0, itch.io's free tier, 12 MB; owner: "Yes, download it", then "Add the Knight"), after Quaternius's Universal Animation Library and base characters, and Kenney's packs (all CC0, all made in Blender), and the engines' own mannequins (licensed for their own engine only). The Knight is in `Meshes/KayKit` as binary FBX 7400 and as glTF binary, unmodified, with the source, license and SHA-256 of each file in its README; the Physics scene places one of each (`knight-fbx`, `knight-gltf`), and the FBX, whose texture path is the artist's own, takes the glTF's material.
+
+- **What the pack holds.** Six characters on one rig, Rig_Medium: 23 joints (24 with the armature node), at most 4 weights a vertex, every vertex's weights summing to 1, no blend shapes. The characters hold no clips. The pack's 26 clips (idle, walk, run, jump, hit, death, throw and others) are in two separate files on the same rig, over a mannequin mesh.
+- **Import.** A throwaway probe over the importer read the Knight, the Barbarian and both clip files in both formats with no error: skeletons, meshes and all 26 clips. FBX and glTF agree in model space to the millimetre at rest and on frame 16 of Walking_A, though they split the hips' local transform differently. The Knight faces −Y with its right hand on −X, as the model front asks. `import-model` wrote both sidecars (9 parts and a skeleton each) and the glTF's material and embedded image.
+- **Shown.** Both Knights draw textured, with Shift+F10's joints over their meshes in the bind pose; 15 of 15 tests pass in Debug and Release. The Physics scene with both Knights and the joint view ran in Release under synchronization validation with no message (2026-12-21).
+
 **Open after A1.**
 
-- **A real character.** The step's exit asks for a real character's skeleton drawn over its mesh. That needs a CC0 character, which is not downloaded yet; the owner decides its source and size (AN-F).
+- **Clips from another file (for A2).** All six characters share the clip files' joint name paths and rest pose exactly, so those clips fit them unchanged; but each file lists its joints in its own order, so a clip must be matched to a skeleton by joint path, not by index. T1 assumes one source file per character with its clips inside, as the walker is; KayKit, Quaternius and Mixamo all ship clips apart from their characters. Playing a clip from another model file is put to the owner when A2 starts.
+- **Pose clips.** A zero-length clip is 1 frame in glTF but 2 frames (1/30 s) in FBX, and the two formats list the clips in different orders.
+- **More than one tool.** Every CC0 candidate found was made in Blender, so the risk table's "rigs from different tools" stays open.
 
 **Facing across formats (decided 2026-12-20, owner: "accept a2").**
 

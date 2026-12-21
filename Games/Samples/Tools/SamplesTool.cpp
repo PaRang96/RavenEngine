@@ -534,6 +534,19 @@ namespace
 		// The skeletal test character (docs/SkeletalAnimationDesign.md, A1) from both formats, its joints shown by Shift+F10.
 		scene.Model("character-fbx", contentRoot / "Meshes/Walker.fbx", Pose({ -1.2f, 3.5f, 0 }), { .9f, .75f, .55f, 1 }, paint);
 		scene.Model("character-gltf", contentRoot / "Meshes/Walker.gltf", Pose({ 1.2f, 3.5f, 0 }), { .55f, .7f, .9f, 1 }, paint);
+		// A real rigged character (AN-F), the CC0 KayKit Knight (Meshes/KayKit/README.md), from both formats. The FBX
+		// names its texture by the artist's own path, so it borrows the glTF's material.
+		const auto knightGltf = contentRoot / "Meshes/KayKit/Knight.glb";
+		auto knightMaterial = paint;
+		for (const auto& node : ReadModel(knightGltf).Nodes)
+			if (node.Material.IsValid())
+			{
+				knightMaterial.Material.Id = node.Material;
+				break;
+			}
+		scene.Model("knight-fbx", contentRoot / "Meshes/KayKit/Knight.fbx", Pose({ -3.0f, 3.5f, 0 }), { 1, 1, 1, 1 },
+			knightMaterial);
+		scene.Model("knight-gltf", knightGltf, Pose({ 3.0f, 3.5f, 0 }), { 1, 1, 1, 1 }, paint);
 		scene.Camera("main", Pose({ 0, -4, 5 }, { 1, 1, 1 }, { -.42f, 0, 0 }), {}, { 0, 10, 1 });
 		scene.Lighting("sun", {});
 		return scene.Finish();

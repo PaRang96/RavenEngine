@@ -159,7 +159,7 @@ Skeletal animation's A1 ([SkeletalAnimationDesign.md](SkeletalAnimationDesign.md
 - **Sidecar.** A model with joints gets `skeleton <uuid>` and `clip "<name>" <uuid>` lines, with IDs derived from the model's, as parts' are. A vanished clip keeps its line and is reported.
 - **Kinds.** `skeleton` and `animation` assets live inside their model file. An animation's project record names its clip: `animation <id> "<model>" clip "<name>"`.
 - **Limits.** 256 joints, 4 weights a vertex, clips sampled at 30 Hz and at most 300 seconds long. Blend shapes and caches are skipped with a warning.
-- **Test character.** `SamplesTool create-walker-model` writes the walker character (`Meshes/Walker.fbx`, `Walker.gltf`).
+- **Test characters.** `SamplesTool create-walker-model` writes the walker character (`Meshes/Walker.fbx`, `Walker.gltf`). The KayKit Knight (CC0, `Meshes/KayKit`, recorded in its README) is a real rigged character in both formats.
 
 ## Sky photographs (2026-11-30)
 
