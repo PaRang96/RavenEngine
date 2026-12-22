@@ -271,28 +271,35 @@ namespace Raven
 		m_Pipelines.Overlay = std::move(candidate);
 	}
 
-	void VulkanFrameRenderer::ReplaceToneMapPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareToneMapPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, GetToneMapFormat(),
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(ToneMapConstants)), "tone map");
-		m_Timeline.Retire(std::move(m_Pipelines.ToneMap));
-		m_Pipelines.ToneMap = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.ToneMap));
+			m_Pipelines.ToneMap = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceSkyPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareSkyPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		// Inside the scene pass: the scene's color, motion and depth.
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, SceneColorFormat,
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(SkyConstants)), "sky",
 			VulkanFullscreenPipeline::SceneTargets{ SceneMotionFormat, m_DepthFormat, m_FrameLayout });
-		m_Timeline.Retire(std::move(m_Pipelines.Sky));
-		m_Pipelines.Sky = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Sky));
+			m_Pipelines.Sky = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> edges, std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend)
+	void VulkanFrameRenderer::PrepareSmaaPipelines(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> edges, std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend,
+		VulkanPipelineSwaps& swaps)
 	{
 		const auto layout = m_Bindless.GetBindlessLayout();
 		constexpr auto bytes = static_cast<std::uint32_t>(sizeof(SmaaConstants));
@@ -303,19 +310,47 @@ namespace Raven
 			layout, vertex, weights, bytes, "SMAA weights");
 		candidate->Blend = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, m_OutputFormat, layout, vertex,
 			blend, bytes, "SMAA blend");
-		m_Timeline.Retire(std::move(m_Pipelines.Smaa));
-		m_Pipelines.Smaa = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Smaa));
+			m_Pipelines.Smaa = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceTemporalPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareTemporalPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		// The resolved image keeps the scene's HDR format.
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, SceneColorFormat,
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(TemporalConstants)),
 			"temporal anti-aliasing");
-		m_Timeline.Retire(std::move(m_Pipelines.Temporal));
-		m_Pipelines.Temporal = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Temporal));
+			m_Pipelines.Temporal = std::move(next);
+		});
+	}
+
+	void VulkanFrameRenderer::CreatePipelines(const Shaders& shaders, const Pipelines* reuse)
+	{
+		if (reuse && reuse->Set.IsComplete() && reuse->Smoothing == m_AntiAliasing.Mode &&
+			reuse->OutputFormat == m_OutputFormat && reuse->DepthFormat == m_DepthFormat)
+		{
+			// Resizing keeps the attachment formats, so the existing pipelines remain valid.
+			m_Pipelines = reuse->Set;
+			return;
+		}
+		UseLitPipelines(GetLitPipelineFactory().Create(shaders.Lit));
+		ReplaceSpritePipelines(shaders.SpriteVertex, shaders.SpriteFragment);
+		ReplaceDebugLinePipeline(shaders.DebugLineVertex, shaders.DebugLineFragment);
+		ReplaceOverlayPipeline(shaders.OverlayVertex, shaders.OverlayFragment);
+		VulkanPipelineSwaps fullScreen;
+		PrepareToneMapPipeline(shaders.ToneMapVertex, shaders.ToneMapFragment, fullScreen);
+		PrepareTemporalPipeline(shaders.ToneMapVertex, shaders.TemporalFragment, fullScreen);
+		PrepareSmaaPipelines(shaders.ToneMapVertex, shaders.SmaaEdgesFragment, shaders.SmaaWeightsFragment,
+			shaders.SmaaBlendFragment, fullScreen);
+		PrepareSkyPipeline(shaders.ToneMapVertex, shaders.SkyFragment, fullScreen);
+		fullScreen.Commit();
 	}
 
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
@@ -350,22 +385,7 @@ namespace Raven
 			m_DepthFormat = SelectDepthFormat(physicalDevice);
 			m_Voxels.UseSceneFormats(SceneColorFormat, SceneMotionFormat, m_DepthFormat);
 			m_Probes.UseSceneFormats(SceneColorFormat, SceneMotionFormat, m_DepthFormat);
-			if (reuse && reuse->Set.IsComplete() && reuse->Smoothing == m_AntiAliasing.Mode &&
-				reuse->OutputFormat == m_OutputFormat && reuse->DepthFormat == m_DepthFormat)
-				// Resizing keeps the attachment formats, so the existing pipelines remain valid.
-				m_Pipelines = reuse->Set;
-			else
-			{
-				UseLitPipelines(GetLitPipelineFactory().Create(shaders.Lit));
-				ReplaceSpritePipelines(shaders.SpriteVertex, shaders.SpriteFragment);
-				ReplaceDebugLinePipeline(shaders.DebugLineVertex, shaders.DebugLineFragment);
-				ReplaceOverlayPipeline(shaders.OverlayVertex, shaders.OverlayFragment);
-				ReplaceToneMapPipeline(shaders.ToneMapVertex, shaders.ToneMapFragment);
-				ReplaceTemporalPipeline(shaders.ToneMapVertex, shaders.TemporalFragment);
-				ReplaceSmaaPipelines(shaders.ToneMapVertex, shaders.SmaaEdgesFragment, shaders.SmaaWeightsFragment,
-					shaders.SmaaBlendFragment);
-				ReplaceSkyPipeline(shaders.ToneMapVertex, shaders.SkyFragment);
-			}
+			CreatePipelines(shaders, reuse);
 
 			m_ImageCount = swapchain.GetImages().size();
 			if (m_ImageCount != swapchain.GetImageViews().size())

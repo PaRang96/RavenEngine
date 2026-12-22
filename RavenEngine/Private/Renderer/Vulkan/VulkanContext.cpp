@@ -123,7 +123,15 @@ namespace Raven
 		void ResetSwapchain();
 		// Drops the frame renderer, keeping the swapchain; the next PrepareSwapchain builds it again (V10).
 		void ResetRenderer();
+		void BuildRenderer(const VkRect2D& area);
+		void UseGraphics(const GraphicsSettings& settings);
+		// After a failed build of changed settings: back to m_FallbackGraphics, once. False when there is nothing to go
+		// back to: the settings built before, or the failed ones are the fallback itself.
+		bool RevertGraphics(const char* reason);
 		void ApplyShaderReloads();
+		// Builds one reload group's pipelines, swaps them in together and records its programs.
+		void PublishShaderGroup(const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
+			const std::function<void(VulkanPipelineSwaps&)>& replace);
 		void UpdateLitBuild();
 		VulkanFrameRenderer::LitShaders GetLitShaders() const;
 		void CollectResources() noexcept;
@@ -169,11 +177,15 @@ namespace Raven
 			setup.Mode = m_Config.Graphics.Smoothing;
 			if (setup.Mode == AntiAliasing::Smaa)
 			{
+				// Each on its own: a failure between them falls back (RevertGraphics), and choosing SMAA again goes on here.
 				if (!m_SmaaArea)
 				{
 					const auto area = GetSmaaAreaTexture();
-					const auto search = GetSmaaSearchTexture();
 					m_SmaaArea = &CreateTexture({ area.Width, area.Height, area.Pixels, TextureColorSpace::Linear });
+				}
+				if (!m_SmaaSearch)
+				{
+					const auto search = GetSmaaSearchTexture();
 					m_SmaaSearch = &CreateTexture({ search.Width, search.Height, search.Pixels, TextureColorSpace::Linear });
 				}
 				setup.SmaaArea = m_SmaaArea->GetBindlessIndex();
@@ -287,6 +299,8 @@ namespace Raven
 		void UpdateMaterialPipelines();
 		// Pipelines kept across swapchain recreation while attachment formats match (R2).
 		std::optional<VulkanFrameRenderer::Pipelines> m_RetainedPipelines;
+		// The settings before a change that has not been built yet (RevertGraphics).
+		std::optional<GraphicsSettings> m_FallbackGraphics;
 	};
 
 	VulkanContext::Impl::Impl(const Window& window, const RendererConfig& config)
@@ -399,21 +413,7 @@ namespace Raven
 		}
 		try
 		{
-			const VulkanFrameRenderer::Shaders shaders{ GetLitShaders(),
-				m_Shaders.Get(ShaderProgram::SpriteVertex), m_Shaders.Get(ShaderProgram::SpriteFragment),
-				m_Shaders.Get(ShaderProgram::DebugLineVertex), m_Shaders.Get(ShaderProgram::DebugLineFragment),
-				m_Shaders.Get(ShaderProgram::OverlayVertex), m_Shaders.Get(ShaderProgram::OverlayFragment),
-				m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ToneMapFragment),
-				m_Shaders.Get(ShaderProgram::TemporalFragment), m_Shaders.Get(ShaderProgram::SmaaEdgesFragment),
-				m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
-				m_Shaders.Get(ShaderProgram::SkyFragment) };
-			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
-				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
-				m_Bloom, m_Outlines, m_Voxels, m_Probes, shaders,
-				m_Timeline,
-				m_Tier, GetAntiAliasingSetup(),
-				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
-			m_RetainedPipelines.reset();
+			BuildRenderer(area);
 		}
 		catch (...)
 		{
@@ -511,6 +511,33 @@ namespace Raven
 			m_Shaders.Get(ShaderProgram::ShadowFragment), m_Shaders.Get(ShaderProgram::OutlineFragment) };
 	}
 
+	void VulkanContext::Impl::PublishShaderGroup(const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
+		const std::function<void(VulkanPipelineSwaps&)>& replace)
+	{
+		if (candidates.empty())
+			return;
+		// A group builds every pipeline first and swaps them in together, so a failure part-way through
+		// leaves the whole group on its last good version (H7). An owner that builds all of a group's
+		// pipelines in one call replaces them directly.
+		try
+		{
+			const auto start = std::chrono::steady_clock::now();
+			VulkanPipelineSwaps swaps;
+			replace(swaps);
+			swaps.Commit();
+			const std::chrono::duration<double, std::milli> pipelines = std::chrono::steady_clock::now() - start;
+			m_ShaderReports.push_back({ group, ProgramNames(candidates), Triggers(candidates), MaxCompile(candidates),
+				pipelines.count() });
+			for (auto& candidate : candidates)
+				m_Shaders.Set(candidate.Program, std::move(candidate.Words), pipelines);
+		}
+		catch (const std::exception& error)
+		{
+			Log(LogLevel::Warning, std::string("Cannot replace ") + group + " pipelines for " +
+				ProgramNames(candidates) + ": " + error.what());
+		}
+	}
+
 	void VulkanContext::Impl::ApplyShaderReloads()
 	{
 		if (!m_Shaders.IsWatching())
@@ -550,59 +577,40 @@ namespace Raven
 			default: throw std::logic_error("A shader program has an unknown reload group");
 			}
 		}
-		const auto publish = [&](const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
-			const std::function<void()>& replace)
-		{
-			if (candidates.empty())
-				return;
-			try
-			{
-				const auto start = std::chrono::steady_clock::now();
-				replace();
-				const std::chrono::duration<double, std::milli> pipelines = std::chrono::steady_clock::now() - start;
-				m_ShaderReports.push_back({ group, ProgramNames(candidates), Triggers(candidates), MaxCompile(candidates),
-					pipelines.count() });
-				for (auto& candidate : candidates)
-					m_Shaders.Set(candidate.Program, std::move(candidate.Words), pipelines);
-			}
-			catch (const std::exception& error)
-			{
-				Log(LogLevel::Warning, std::string("Cannot replace ") + group + " pipelines for " +
-					ProgramNames(candidates) + ": " + error.what());
-			}
-		};
-		publish("Sprite", sprites, [&]
+		const auto publish = [this](const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
+			const std::function<void(VulkanPipelineSwaps&)>& replace) { PublishShaderGroup(group, candidates, replace); };
+		publish("Sprite", sprites, [&](VulkanPipelineSwaps&)
 		{
 			m_Renderer->ReplaceSpritePipelines(WordsOf(m_Shaders, sprites, ShaderProgram::SpriteVertex),
 				WordsOf(m_Shaders, sprites, ShaderProgram::SpriteFragment));
 		});
-		publish("GPU scene", compute, [&]
+		publish("GPU scene", compute, [&](VulkanPipelineSwaps&)
 		{
 			m_GpuScene.ReplacePipelines(WordsOf(m_Shaders, compute, ShaderProgram::Scatter),
 				WordsOf(m_Shaders, compute, ShaderProgram::Cull));
 		});
-		publish("Debug line", debugLines, [&]
+		publish("Debug line", debugLines, [&](VulkanPipelineSwaps&)
 		{
 			m_Renderer->ReplaceDebugLinePipeline(WordsOf(m_Shaders, debugLines, ShaderProgram::DebugLineVertex),
 				WordsOf(m_Shaders, debugLines, ShaderProgram::DebugLineFragment));
 		});
-		publish("Overlay", overlay, [&]
+		publish("Overlay", overlay, [&](VulkanPipelineSwaps&)
 		{
 			m_Renderer->ReplaceOverlayPipeline(WordsOf(m_Shaders, overlay, ShaderProgram::OverlayVertex),
 				WordsOf(m_Shaders, overlay, ShaderProgram::OverlayFragment));
 		});
-		publish("Full-screen", toneMap, [&]
+		publish("Full-screen", toneMap, [&](VulkanPipelineSwaps& swaps)
 		{
-			m_Renderer->ReplaceToneMapPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
-				WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapFragment));
-			m_Renderer->ReplaceTemporalPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
-				WordsOf(m_Shaders, toneMap, ShaderProgram::TemporalFragment));
-			m_Renderer->ReplaceSmaaPipelines(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+			m_Renderer->PrepareToneMapPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapFragment), swaps);
+			m_Renderer->PrepareTemporalPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::TemporalFragment), swaps);
+			m_Renderer->PrepareSmaaPipelines(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
 				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaEdgesFragment),
 				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaWeightsFragment),
-				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaBlendFragment));
-			m_Renderer->ReplaceSkyPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
-				WordsOf(m_Shaders, toneMap, ShaderProgram::SkyFragment));
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SmaaBlendFragment), swaps);
+			m_Renderer->PrepareSkyPipeline(WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex),
+				WordsOf(m_Shaders, toneMap, ShaderProgram::SkyFragment), swaps);
 			// Replacing the environment's pipelines re-bakes the sky maps, so only their own programs do.
 			const bool environment = std::any_of(toneMap.begin(), toneMap.end(), [](const ShaderLibrary::Candidate& candidate)
 			{
@@ -612,49 +620,49 @@ namespace Raven
 					program == ShaderProgram::EnvironmentDiffuseFragment || program == ShaderProgram::EnvironmentTableFragment;
 			});
 			if (environment)
-				m_Environment.ReplacePipelines(GetEnvironmentPrograms(&toneMap));
+				m_Environment.PreparePipelines(GetEnvironmentPrograms(&toneMap), swaps);
 			// The voxel and probe views draw the same triangle.
 			if (std::any_of(toneMap.begin(), toneMap.end(), [](const ShaderLibrary::Candidate& candidate)
 				{ return candidate.Program == ShaderProgram::ToneMapVertex; }))
 			{
 				const auto triangle = WordsOf(m_Shaders, toneMap, ShaderProgram::ToneMapVertex);
-				m_Voxels.ReplacePipelines({ {}, {}, triangle, {} });
-				m_Probes.ReplacePipelines({ {}, {}, triangle, {} });
+				m_Voxels.PreparePipelines({ {}, {}, triangle, {} }, swaps);
+				m_Probes.PreparePipelines({ {}, {}, triangle, {} }, swaps);
 			}
 		});
-		publish("Measurement", depthRange, [&]
+		publish("Measurement", depthRange, [&](VulkanPipelineSwaps& swaps)
 		{
-			m_DepthRange.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::DepthRange));
-			m_Exposure.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::ExposureHistogram));
-			m_Lights.ReplacePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::LightClusters));
+			m_DepthRange.PreparePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::DepthRange), swaps);
+			m_Exposure.PreparePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::ExposureHistogram), swaps);
+			m_Lights.PreparePipeline(WordsOf(m_Shaders, depthRange, ShaderProgram::LightClusters), swaps);
 		});
-		publish("Ambient occlusion", ambient, [&]
+		publish("Ambient occlusion", ambient, [&](VulkanPipelineSwaps&)
 		{
 			m_Ambient.ReplacePipelines(WordsOf(m_Shaders, ambient, ShaderProgram::AmbientTrace),
 				WordsOf(m_Shaders, ambient, ShaderProgram::AmbientBlur));
 		});
-		publish("Bloom", bloom, [&]
+		publish("Bloom", bloom, [&](VulkanPipelineSwaps&)
 		{
 			m_Bloom.ReplacePipelines(WordsOf(m_Shaders, bloom, ShaderProgram::BloomDown),
 				WordsOf(m_Shaders, bloom, ShaderProgram::BloomUp));
 		});
-		publish("Outline", outlines, [&]
+		publish("Outline", outlines, [&](VulkanPipelineSwaps&)
 		{
 			m_Outlines.ReplacePipeline(WordsOf(m_Shaders, outlines, ShaderProgram::OutlineEdges));
 		});
-		publish("Voxel", voxels, [&]
+		publish("Voxel", voxels, [&](VulkanPipelineSwaps& swaps)
 		{
-			m_Voxels.ReplacePipelines({ WordsOf(m_Shaders, voxels, ShaderProgram::VoxelizeVertex),
+			m_Voxels.PreparePipelines({ WordsOf(m_Shaders, voxels, ShaderProgram::VoxelizeVertex),
 				WordsOf(m_Shaders, voxels, ShaderProgram::VoxelizeFragment), {},
-				WordsOf(m_Shaders, voxels, ShaderProgram::VoxelViewFragment) });
+				WordsOf(m_Shaders, voxels, ShaderProgram::VoxelViewFragment) }, swaps);
 		});
-		publish("Probe", probes, [&]
+		publish("Probe", probes, [&](VulkanPipelineSwaps& swaps)
 		{
-			m_Probes.ReplacePipelines({ WordsOf(m_Shaders, probes, ShaderProgram::ProbeTrace),
+			m_Probes.PreparePipelines({ WordsOf(m_Shaders, probes, ShaderProgram::ProbeTrace),
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeBlend), {},
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment),
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeLight),
-				WordsOf(m_Shaders, probes, ShaderProgram::Reflections) });
+				WordsOf(m_Shaders, probes, ShaderProgram::Reflections) }, swaps);
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -817,6 +825,67 @@ namespace Raven
 	{
 		ResetRenderer();
 		m_Swapchain.reset();
+	}
+
+	void VulkanContext::Impl::BuildRenderer(const VkRect2D& area)
+	{
+		const VulkanFrameRenderer::Shaders shaders{ GetLitShaders(),
+			m_Shaders.Get(ShaderProgram::SpriteVertex), m_Shaders.Get(ShaderProgram::SpriteFragment),
+			m_Shaders.Get(ShaderProgram::DebugLineVertex), m_Shaders.Get(ShaderProgram::DebugLineFragment),
+			m_Shaders.Get(ShaderProgram::OverlayVertex), m_Shaders.Get(ShaderProgram::OverlayFragment),
+			m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ToneMapFragment),
+			m_Shaders.Get(ShaderProgram::TemporalFragment), m_Shaders.Get(ShaderProgram::SmaaEdgesFragment),
+			m_Shaders.Get(ShaderProgram::SmaaWeightsFragment), m_Shaders.Get(ShaderProgram::SmaaBlendFragment),
+			m_Shaders.Get(ShaderProgram::SkyFragment) };
+		const auto build = [&]
+		{
+			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
+				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
+				m_Bloom, m_Outlines, m_Voxels, m_Probes, shaders,
+				m_Timeline,
+				m_Tier, GetAntiAliasingSetup(),
+				m_RetainedPipelines ? &*m_RetainedPipelines : nullptr);
+		};
+		try
+		{
+			build();
+		}
+		catch (const VulkanDeviceLostError&)
+		{
+			throw;
+		}
+		catch (const std::runtime_error& error)
+		{
+			// A driver or memory error. Host memory exhaustion (std::bad_alloc) and engine bugs (std::logic_error) stay
+			// fatal (docs/DataModelDesign.md, FD-06). No frame uses what the failed build made.
+			if (!RevertGraphics(error.what()))
+				throw;
+			build();
+		}
+		m_RetainedPipelines.reset();
+		m_FallbackGraphics.reset();
+	}
+
+	void VulkanContext::Impl::UseGraphics(const GraphicsSettings& settings)
+	{
+		m_Config.Graphics = settings;
+		m_Tier = GetQualityTier(settings.Quality, m_Config.GlobalIllumination);
+		// A new anti-aliasing mode starts without jitter steps or history.
+		m_TemporalFrame = 0;
+		m_PreviousViewProjection.reset();
+	}
+
+	bool VulkanContext::Impl::RevertGraphics(const char* reason)
+	{
+		const auto fallback = std::exchange(m_FallbackGraphics, std::nullopt);
+		const auto failed = m_Config.Graphics;
+		if (!fallback || (fallback->Quality == failed.Quality && fallback->Smoothing == failed.Smoothing))
+			return false;
+		UseGraphics(*fallback);
+		Log(LogLevel::Warning, std::format("This GPU cannot build graphics quality {} with anti-aliasing {}; going back to {} "
+			"with {}: {}", GetQualityName(failed.Quality), GetAntiAliasingName(failed.Smoothing),
+			GetQualityName(fallback->Quality), GetAntiAliasingName(fallback->Smoothing), reason));
+		return true;
 	}
 
 	void VulkanContext::Impl::ResetRenderer()
@@ -1268,13 +1337,12 @@ namespace Raven
 		const auto tier = GetQualityTier(settings.Quality, impl.m_Config.GlobalIllumination);
 		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
 			throw std::invalid_argument("Unknown graphics quality");
+		// What this GPU built last, kept through several changes before the next frame.
+		if (impl.m_Renderer || !impl.m_FallbackGraphics)
+			impl.m_FallbackGraphics = impl.m_Config.Graphics;
 		// The frames in flight finish with the old renderer; the next frame builds the new one.
 		impl.ResetRenderer();
-		impl.m_Config.Graphics = settings;
-		impl.m_Tier = tier;
-		// A new anti-aliasing mode starts without jitter steps or history.
-		impl.m_TemporalFrame = 0;
-		impl.m_PreviousViewProjection.reset();
+		impl.UseGraphics(settings);
 		Log(LogLevel::Info, std::format("Graphics quality {}, anti-aliasing {}, sharpening {:.2f}",
 			GetQualityName(settings.Quality), GetAntiAliasingName(settings.Smoothing), settings.Sharpening));
 	}

@@ -64,13 +64,22 @@ namespace Raven
 		std::string LastError;
 	};
 
+	// What an import reports besides its output.
+	struct ReloadImport
+	{
+		// New inputs for the subscription (a shader's includes after a compile), or none to keep them.
+		// The service applies them when Import returns or throws, as SetInputs does, so a consumer never
+		// calls its own subscription from a reload worker.
+		std::optional<std::vector<ReloadInput>> Inputs;
+	};
+
 	class ReloadConsumer
 	{
 	public:
 		// Runs on a reload worker once every input has been unchanged for the settle time. Returns
 		// a short description of the output for the record; throw to keep the last-good result,
-		// and the service reports the error.
-		virtual std::string Import(const ReloadSnapshot& snapshot, std::stop_token stop) = 0;
+		// and the service reports the error. Inputs set in `report` apply either way.
+		virtual std::string Import(const ReloadSnapshot& snapshot, ReloadImport& report, std::stop_token stop) = 0;
 		// After a successful Import: Accept when the inputs still match the snapshot, otherwise
 		// Discard and wait for the newer contents to settle. The record already describes this import.
 		virtual void Accept(const ReloadRecord& record) = 0;
@@ -95,8 +104,8 @@ namespace Raven
 		// Retry a failed import after another settle time, for inputs that may become valid
 		// without changing (a referenced file that appears later).
 		bool RetryFailures = false;
-		// Start paused, for a consumer that calls its own subscription from Import: it stores the
-		// subscription first, and SetPaused(false) publishes it to the reload workers.
+		// Start paused, for a consumer that finishes setting up after subscribing (its first
+		// SetInputs): SetPaused(false) then publishes it to the reload workers.
 		bool StartPaused = false;
 		std::chrono::milliseconds Settle{ 100 };
 	};
@@ -108,8 +117,9 @@ namespace Raven
 		ReloadSubscription(const ReloadSubscription&) = delete;
 		ReloadSubscription& operator=(const ReloadSubscription&) = delete;
 
-		// Replaces the inputs (for example, a shader's includes after a compile). The current
-		// contents become the new baseline, so the change itself does not import again.
+		// Replaces the inputs. The current contents become the new baseline, so the change itself
+		// does not import again. Not from Import, which reports new inputs through ReloadImport:
+		// destroying a subscription waits for its import, so the import must not use it.
 		void SetInputs(std::vector<ReloadInput> inputs);
 		// A paused subscription's inputs are not read, for example while a linker writes them.
 		// Resuming compares the inputs with the last observation as usual.

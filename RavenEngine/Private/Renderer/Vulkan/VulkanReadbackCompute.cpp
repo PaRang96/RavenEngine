@@ -159,11 +159,13 @@ namespace Raven
 		return pipeline;
 	}
 
-	void VulkanReadbackCompute::ReplacePipeline(std::span<const std::uint32_t> words)
+	void VulkanReadbackCompute::PreparePipeline(std::span<const std::uint32_t> words, VulkanPipelineSwaps& swaps)
 	{
-		auto next = CreatePipeline(words);
-		m_Timeline.Retire(std::move(m_Pipeline));
-		m_Pipeline = std::move(next);
+		swaps.Add([this, next = CreatePipeline(words)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipeline));
+			m_Pipeline = std::move(next);
+		});
 	}
 
 	void VulkanReadbackCompute::Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless,

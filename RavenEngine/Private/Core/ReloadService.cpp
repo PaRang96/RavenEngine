@@ -259,6 +259,18 @@ namespace Raven
 				m_Wake.request_stop();
 			}
 
+			// SetInputs, and the inputs an import reported.
+			void SetInputs(State& state, std::vector<ReloadInput> inputs)
+			{
+				{
+					// The record keeps the inputs of its hashes until the next import or rebase.
+					const std::scoped_lock lock(state.Mutex);
+					state.Inputs = std::move(inputs);
+					state.Rebase = true;
+				}
+				Changed();
+			}
+
 			std::vector<ReloadRecord> Records() const
 			{
 				std::vector<std::shared_ptr<State>> states;
@@ -462,15 +474,19 @@ namespace Raven
 				bool imported = false;
 				if (error.empty())
 				{
+					ReloadImport report;
 					try
 					{
-						output = state.Consumer->Import(job.Snapshot, stop);
+						output = state.Consumer->Import(job.Snapshot, report, stop);
 						imported = true;
 					}
 					catch (const std::exception& exception)
 					{
 						error = exception.what();
 					}
+					// A failed compile still follows its includes, so they apply either way.
+					if (report.Inputs)
+						SetInputs(state, std::move(*report.Inputs));
 				}
 				const auto finished = Clock::now();
 				// A save can supersede the snapshot while the import runs.
@@ -622,13 +638,7 @@ namespace Raven
 
 	void ReloadSubscription::SetInputs(std::vector<ReloadInput> inputs)
 	{
-		{
-			// The record keeps the inputs of its hashes until the next import or rebase.
-			const std::scoped_lock lock(m_State->Mutex);
-			m_State->Inputs = std::move(inputs);
-			m_State->Rebase = true;
-		}
-		std::static_pointer_cast<Service>(m_Service)->Changed();
+		std::static_pointer_cast<Service>(m_Service)->SetInputs(*m_State, std::move(inputs));
 	}
 
 	void ReloadSubscription::SetPaused(bool paused)

@@ -105,7 +105,8 @@ namespace Raven
 
 		// The quality tier and anti-aliasing (docs/VisualQualityDesign.md, T15, V10). A change applies from the next
 		// frame: the frame renderer and its render graph are built again, after the GPU has finished the frames in
-		// flight; a change of anti-aliasing also builds its pipelines again. Call it between frames.
+		// flight; a change of anti-aliasing also builds its pipelines again. Settings this GPU cannot build are given up
+		// for the last ones it built, with a warning. Call it between frames.
 		RAVEN_API void SetGraphicsSettings(const GraphicsSettings& settings);
 		RAVEN_API GraphicsSettings GetGraphicsSettings() const noexcept;
 

@@ -37,7 +37,10 @@ namespace Raven
 		VulkanDepthRange(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout, std::span<const std::uint32_t> words);
 
 		static ShaderInterface GetInterface();
-		void ReplacePipeline(std::span<const std::uint32_t> words) { m_Pass.ReplacePipeline(words); }
+		void PreparePipeline(std::span<const std::uint32_t> words, VulkanPipelineSwaps& swaps)
+		{
+			m_Pass.PreparePipeline(words, swaps);
+		}
 
 		// Outside rendering, after the scene pass: reduces the depth image into the slot's result.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, const Constants& constants) const;

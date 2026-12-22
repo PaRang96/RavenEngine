@@ -125,11 +125,13 @@ namespace Raven
 		return pipeline;
 	}
 
-	void VulkanLights::ReplacePipeline(std::span<const std::uint32_t> words)
+	void VulkanLights::PreparePipeline(std::span<const std::uint32_t> words, VulkanPipelineSwaps& swaps)
 	{
-		auto next = CreatePipeline(words);
-		m_Timeline.Retire(std::move(m_Pipeline));
-		m_Pipeline = std::move(next);
+		swaps.Add([this, next = CreatePipeline(words)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipeline));
+			m_Pipeline = std::move(next);
+		});
 	}
 
 	std::array<VkDescriptorBufferInfo, VulkanLights::BufferCount> VulkanLights::GetBuffers(std::size_t slot) const

@@ -113,8 +113,10 @@ namespace Raven
 		// blending the old view in for a frame or two. A new scene or another active camera is a cut on its own.
 		virtual void CutCamera() noexcept = 0;
 		// Graphics settings for the game's settings menu (docs/VisualQualityDesign.md, T15, V10): the quality tier,
-		// the anti-aliasing and its sharpening. A change applies from the next frame and is saved in the player's
-		// profile, which the engine reads at start-up. A game sets its own starting settings, used until the player
+		// the anti-aliasing and its sharpening. A change applies from the next frame. Once a frame has been shown with
+		// it, it is saved in the player's profile, which the engine reads at start-up. If the GPU cannot build it, the
+		// engine logs a warning, goes back to the settings before it and saves nothing, so a menu reads the settings
+		// again after the change. A game sets its own starting settings, used until the player
 		// saves a choice, with `graphics-defaults` in its project file; `--quality`, `--anti-aliasing` and
 		// `--sharpening` on the command line win over both for that run. A new tier or anti-aliasing rebuilds the renderer's
 		// frame graph (expect one slow frame), so call it when the player confirms a choice rather than while they

@@ -10,6 +10,7 @@
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 
 #include <array>
 #include <initializer_list>
@@ -115,8 +116,9 @@ namespace Raven
 		static std::vector<ShaderImageBinding> GetSetImages();
 		static ShaderInterface GetVoxelizeFragmentInterface();
 		static ShaderInterface GetViewFragmentInterface();
-		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
-		void ReplacePipelines(const Programs& programs);
+		// Builds the pipelines and adds their swap; frames in flight keep the previous ones (R3). Empty spans keep a
+		// program as it is.
+		void PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps);
 		// The scene pass's colour, motion and depth formats, which the voxel view writes. Builds the view's pipeline
 		// when they are new.
 		void UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth);
@@ -200,6 +202,19 @@ namespace Raven
 		std::optional<Selection> SweepFill(std::uint32_t level, std::uint32_t cells) const noexcept;
 		void CreateImage(Image& image, VkFormat format, std::uint32_t extent, const char* name);
 		void BuildViewPipeline();
+		// The view's pipeline from these programs; null until the scene formats and both programs are known.
+		std::shared_ptr<const ViewPipeline> CreateViewPipeline(std::span<const std::uint32_t> vertex,
+			std::span<const std::uint32_t> fragment) const;
+		// The new view programs and their pipeline, built by PreparePipelines; none when neither program changed.
+		struct PreparedView
+		{
+			std::vector<std::uint32_t> Vertex;
+			std::vector<std::uint32_t> Fragment;
+			std::shared_ptr<const ViewPipeline> Pipeline;
+		};
+		std::optional<PreparedView> PrepareView(std::span<const std::uint32_t> vertex,
+			std::span<const std::uint32_t> fragment) const;
+		void UseView(PreparedView view) noexcept;
 		// Moves every image to the general layout, cleared, the first time a frame uses them.
 		void RecordFirstUse(VkCommandBuffer commands) const;
 		void Destroy() noexcept;

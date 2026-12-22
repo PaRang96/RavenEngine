@@ -38,9 +38,10 @@ namespace Raven
 		const std::filesystem::path& GetRoot() const noexcept { return m_Root; }
 
 		// Writes bytes as the scene's copy taken at `time`, then removes its oldest copies beyond `keep` (at least one
-		// stays). Throws when the write fails.
+		// stays). The copy at `offered`, which the user has not answered yet, stays and is not counted. Throws when the
+		// write fails.
 		RAVEN_API std::filesystem::path Write(AssetId scene, std::span<const std::byte> bytes, Clock::time_point time,
-			std::uint32_t keep);
+			std::uint32_t keep, const std::filesystem::path& offered = {});
 		// The scene's copies, oldest first.
 		RAVEN_API std::vector<Copy> List(AssetId scene) const;
 		RAVEN_API std::optional<Copy> FindNewest(AssetId scene) const;

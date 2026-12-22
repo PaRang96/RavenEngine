@@ -14,6 +14,7 @@
 #include "Renderer/Vulkan/VulkanFullscreenPipeline.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
@@ -313,11 +314,15 @@ namespace Raven
 		void ReplaceSpritePipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceDebugLinePipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceOverlayPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceToneMapPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceTemporalPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
-			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend);
+		// The full-screen pipelines reload as one group: each builds its candidate and adds the swap.
+		void PrepareToneMapPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareTemporalPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
+			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend, VulkanPipelineSwaps& swaps);
 		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters, depth
 		// prepass and outline pipelines likewise, null for materials without a vertex offset, which use the lit ones.
 		void SetMaterialPipelines(std::vector<std::shared_ptr<const VulkanColorPipeline>> pipelines,
@@ -349,6 +354,8 @@ namespace Raven
 		VulkanFrameRenderer& operator=(const VulkanFrameRenderer&) = delete;
 
 	private:
+		// The constructor's pipelines: `reuse`'s when the attachment formats allow, otherwise built from `shaders`.
+		void CreatePipelines(const Shaders& shaders, const Pipelines* reuse);
 		struct Frame
 		{
 			VkCommandBuffer Commands = VK_NULL_HANDLE;

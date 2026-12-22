@@ -8,6 +8,7 @@
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 #include "Renderer/Vulkan/VulkanTextureDescriptors.hpp"
 
 #include <array>
@@ -159,8 +160,9 @@ namespace Raven
 		static ShaderInterface GetBlendInterface();
 		static ShaderInterface GetViewFragmentInterface();
 		static ShaderInterface GetSurfaceInterface(SurfacePass pass);
-		// Replaces the pipelines; frames in flight keep the previous ones (R3). Empty spans keep a program as it is.
-		void ReplacePipelines(const Programs& programs);
+		// Builds the pipelines and adds their swap; frames in flight keep the previous ones (R3). Empty spans keep a
+		// program as it is.
+		void PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps);
 		// The scene pass's colour, motion and depth formats, which the probe view draws into.
 		void UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth);
 
@@ -218,6 +220,19 @@ namespace Raven
 
 		void CreateAtlas(Atlas& atlas, std::uint32_t tile, VkFormat storage, VkFormat sampled, const char* name);
 		void BuildViewPipeline();
+		// The view's pipeline from these programs; null until the scene formats and both programs are known.
+		std::shared_ptr<const ViewPipeline> CreateViewPipeline(std::span<const std::uint32_t> vertex,
+			std::span<const std::uint32_t> fragment) const;
+		// The new view programs and their pipeline, built by PreparePipelines; none when neither program changed.
+		struct PreparedView
+		{
+			std::vector<std::uint32_t> Vertex;
+			std::vector<std::uint32_t> Fragment;
+			std::shared_ptr<const ViewPipeline> Pipeline;
+		};
+		std::optional<PreparedView> PrepareView(std::span<const std::uint32_t> vertex,
+			std::span<const std::uint32_t> fragment) const;
+		void UseView(PreparedView view) noexcept;
 		// Whether plan gives the slot at index of cascade a cell other than the one it held last frame, or clears it.
 		bool TakesNewCell(const Plan& plan, std::uint32_t cascade, std::uint32_t index) const noexcept;
 		// Moves both atlases to the general layout, cleared, the first time a frame uses them.

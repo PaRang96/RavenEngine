@@ -130,6 +130,12 @@ namespace
 		store.Write(scene, Bytes("same time"), start + std::chrono::minutes(6), 5);
 		RAVEN_CHECK(Raven::Files::ReadBinary(store.FindNewest(scene)->Path) == Bytes("same time"));
 		RAVEN_CHECK(store.List(scene).size() == 5);
+		// A copy still offered to the user is neither replaced nor counted.
+		const auto offered = store.List(scene).front().Path;
+		store.Write(scene, Bytes("newer"), start + std::chrono::minutes(7), 5, offered);
+		RAVEN_CHECK(store.List(scene).size() == 6 && store.List(scene).front().Path == offered);
+		store.Write(scene, Bytes("newest"), start + std::chrono::minutes(8), 5);
+		RAVEN_CHECK(store.List(scene).size() == 5 && !std::filesystem::exists(offered));
 
 		// Other files in a scene's folder are not copies and are left alone.
 		Raven::Files::WriteAtomic(folder.Path / scene.ToString() / "notes.txt", Bytes("mine"));

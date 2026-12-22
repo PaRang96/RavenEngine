@@ -9,6 +9,7 @@
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 
 #include <array>
 #include <cstdint>
@@ -59,8 +60,8 @@ namespace Raven
 		~VulkanLights();
 
 		static ShaderInterface GetInterface();
-		// Frames in flight keep the previous pipeline (R3).
-		void ReplacePipeline(std::span<const std::uint32_t> words);
+		// Builds the pipeline and adds its swap; frames in flight keep the previous one (R3).
+		void PreparePipeline(std::span<const std::uint32_t> words, VulkanPipelineSwaps& swaps);
 
 		// The frame set's bindings 1 to BufferCount for a slot.
 		std::array<VkDescriptorBufferInfo, BufferCount> GetBuffers(std::size_t slot) const;

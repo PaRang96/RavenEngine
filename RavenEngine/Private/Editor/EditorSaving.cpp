@@ -57,7 +57,7 @@ namespace Raven
 	}
 
 	std::filesystem::path RecoveryStore::Write(AssetId scene, std::span<const std::byte> bytes, Clock::time_point time,
-		std::uint32_t keep)
+		std::uint32_t keep, const std::filesystem::path& offered)
 	{
 		const auto folder = GetFolder(scene);
 		std::filesystem::create_directories(folder);
@@ -70,6 +70,7 @@ namespace Raven
 		const auto path = folder / std::format("{:015}{}", milliseconds, CopyExtension);
 		Files::WriteAtomic(path, bytes);
 		auto all = ListFolder(folder);
+		std::erase_if(all, [&](const Copy& copy) { return copy.Path == offered; });
 		const auto excess = all.size() - std::min<std::size_t>(all.size(), std::max<std::uint32_t>(keep, 1));
 		for (std::size_t index = 0; index < excess; ++index)
 		{

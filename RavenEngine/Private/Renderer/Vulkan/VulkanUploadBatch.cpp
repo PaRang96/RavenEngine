@@ -56,10 +56,11 @@ namespace Raven
 
 	VulkanUploadBatch::~VulkanUploadBatch()
 	{
-		// The context waits for the device first; an unsubmitted batch is simply dropped.
+		// The context waits for the device first; an unsubmitted batch is simply dropped. Its commands go before the
+		// queries they write: KosmicKrisp ends an open recording here, and crashed on the freed queries.
+		vkDestroyCommandPool(m_Device, m_Pool, nullptr);
 		if (m_Queries != VK_NULL_HANDLE)
 			vkDestroyQueryPool(m_Device, m_Queries, nullptr);
-		vkDestroyCommandPool(m_Device, m_Pool, nullptr);
 	}
 
 	VkCommandBuffer VulkanUploadBatch::Record()

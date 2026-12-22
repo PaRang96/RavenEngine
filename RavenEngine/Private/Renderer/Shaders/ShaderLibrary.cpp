@@ -235,21 +235,15 @@ namespace Raven
 			ReloadOptions options;
 			options.Name = "shader " + PathToUtf8(m_Source);
 			options.ImporterVersion = ImporterVersion::Hlsl;
-			// Import calls SetInputs on this subscription, so it starts only once stored.
-			options.StartPaused = true;
 			// No baseline: the first compile reports the includes, which then become inputs.
 			m_Subscription = ReloadService::Subscribe({ ReloadInput{ m_Source, ReadSource } }, *this, std::move(options));
-			m_Subscription->SetPaused(false);
 		}
 
 		~Program()
 		{
-			// Destroying the subscription waits for an import in progress, and that import may still
-			// call SetInputs through m_Subscription. unique_ptr::reset clears the pointer before it
-			// deletes, so the import would read null (an access violation when the host quits during
-			// the startup compiles). Delete in place, and release the pointer once the wait is over.
-			delete m_Subscription.get();
-			static_cast<void>(m_Subscription.release());
+			// Destroying the subscription first waits for an import in progress, which compiles into
+			// the scratch folder.
+			m_Subscription.reset();
 			std::error_code ignored;
 			std::filesystem::remove_all(m_Scratch, ignored);
 		}
@@ -259,7 +253,7 @@ namespace Raven
 		void Published(std::chrono::duration<double, std::milli> publish) { m_Subscription->Published(publish); }
 
 	private:
-		std::string Import(const ReloadSnapshot&, std::stop_token stop) override
+		std::string Import(const ReloadSnapshot&, ReloadImport& report, std::stop_token stop) override
 		{
 			const auto& desc = Describe(m_Program);
 			// Another host's sweep may have removed a folder that sat unused for an hour.
@@ -267,7 +261,7 @@ namespace Raven
 			auto compiled = CompileHlsl(m_Source, desc.Profile, desc.Entry, m_Scratch, stop);
 			// Includes join the inputs, so editing one recompiles this program (H2). DXC lists them
 			// before compiling, so a program whose compile fails still follows its includes.
-			FollowIncludes(compiled.Includes);
+			report.Inputs = FollowIncludes(compiled.Includes);
 			if (!compiled.Error.empty())
 				throw std::runtime_error(compiled.Error);
 			m_Library.m_Check(m_Program, compiled.Words);
@@ -276,7 +270,8 @@ namespace Raven
 			return description;
 		}
 
-		void FollowIncludes(const std::vector<std::filesystem::path>& includes)
+		// The subscription's new inputs, only when the include list changes.
+		std::optional<std::vector<ReloadInput>> FollowIncludes(const std::vector<std::filesystem::path>& includes)
 		{
 			std::vector<ReloadInput> inputs{ ReloadInput{ m_Source, ReadSource } };
 			for (const auto& path : includes)
@@ -285,11 +280,10 @@ namespace Raven
 			std::vector<std::filesystem::path> paths;
 			for (const auto& input : inputs)
 				paths.push_back(input.Path);
-			if (paths != m_Inputs)
-			{
-				m_Inputs = std::move(paths);
-				m_Subscription->SetInputs(std::move(inputs));
-			}
+			if (paths == m_Inputs)
+				return std::nullopt;
+			m_Inputs = std::move(paths);
+			return inputs;
 		}
 
 		void Accept(const ReloadRecord& record) override

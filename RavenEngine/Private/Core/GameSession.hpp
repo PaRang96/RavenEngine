@@ -29,6 +29,7 @@ namespace Raven
 {
 	class GameInstance;
 	class JobSystem;
+	class PhysicsWorld;
 	class RenderWorld;
 	struct InputState;
 	struct FrameTime;
@@ -103,7 +104,8 @@ namespace Raven
 		// The active world's pick world, or null without one.
 		PickWorld* GetPicking() const noexcept;
 		const AssetCatalog& GetCatalog() const noexcept;
-		// The context for one phase (review amendment, AA2-GP-02/03). A fixed step gets no picks, no
+		// The context for one phase (review amendment, AA2-GP-02/03); the previous phase's physics query results end with
+		// it. A fixed step gets no picks, no
 		// UI and the seeded random numbers, and the scene draws IDs from its simulation sequence until
 		// EndFixedStep; Control and Update get the presented frame's picks, the live UI, and the
 		// OS-seeded presentation random numbers and IDs.
@@ -141,7 +143,7 @@ namespace Raven
 		// settings apply from it, except those the command line names (V10).
 		void SetUserData(UserDataStore* store);
 		// The host's physics world, which systems query through SystemContext::Physics.
-		void SetPhysics(const PhysicsQueries* physics) noexcept { m_Physics = physics; }
+		void SetPhysics(PhysicsWorld* physics) noexcept { m_Physics = physics; }
 		// The host's text stack and UI contexts (docs/UIDesign.md): the game's, which systems declare into,
 		// and the developer overlay's. Without them, systems get a UI that draws nothing.
 		// Runtime-only asset IDs load on these workers (docs/RenderingContentDesign.md, FD-22); they outlive the session.
@@ -247,6 +249,9 @@ namespace Raven
 		SceneFog GatherFog(const SceneAccess& access);
 		SceneLighting BuildLighting(const SceneAccess& access, ECS::Entity camera);
 		void ReportPresentedReloads(bool rendered);
+		// After a presented frame: the settings the game asked for reach the player's profile only now, so a choice this
+		// GPU cannot build is never saved and applied again at the next start.
+		void SaveShownGraphics();
 		// rendered is the camera and view rectangle the frame was drawn with.
 		void QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input,
 			const VulkanContext::RenderedCameraView& rendered);
@@ -255,7 +260,9 @@ namespace Raven
 		PlayWorld* m_Play = nullptr;
 		double m_TracePhase = 0.0;
 		UserDataStore* m_UserData = nullptr;
-		const PhysicsQueries* m_Physics = nullptr;
+		// Asked for by the game and not yet shown (SaveShownGraphics).
+		std::optional<GraphicsSettings> m_UnsavedGraphics;
+		PhysicsWorld* m_Physics = nullptr;
 		PickWorld* m_Picking = nullptr;
 		Text::TextSystem* m_Text = nullptr;
 		UI::UiContext* m_Ui = nullptr;

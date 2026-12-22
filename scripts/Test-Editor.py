@@ -360,6 +360,66 @@ def check_outside_changes(run):
         raise
 
 
+def check_unsaved_edits(run):
+    """Unsaved edits survive F3, F4, a move of the scene's file, and closing the window."""
+    scene = run.scene("Perspective.ravenscene")
+    moved = run.scene("Perspective-moved.ravenscene")
+    loaded = b"Loaded level '"
+    session = run.session("unsaved", ["--game", "Samples", "--edit"])
+    try:
+        session.marker(b"Editing 'Perspective.ravenscene'")
+        session.next(b"Loaded level 'Perspective.ravenscene'", lambda: session.tap("F3"))
+        session.next(b"Selected 1: cube", lambda: session.click(*CUBE))
+        start = session.arrow(CUBE_HANDLE, X_ARROW)
+        session.next(b"Moved cube by", lambda: session.drag(start, (start[0] + 80, start[1])))
+        loads = session.count(loaded)
+        session.next(b"so the scene was not restarted", lambda: session.tap("F3"))
+        session.next(b"so the scene was not changed", lambda: session.tap("F4"))
+        run.record("Unsaved edits", "F3 reloads with nothing unsaved; F3 and F4 are refused with edits", "passed")
+        session.next(b"The project moved the open scene to", lambda: scene.rename(moved))
+        session.settle(1)
+        check(b"changed on disk while" not in session.text(), "A moved file with the same content asked about a change")
+        session.next(b"Undo: 0 to undo, 1 to redo", lambda: session.tap("Z", SHORTCUT))
+        session.next(b"Redo: 1 to undo, 0 to redo", lambda: session.tap("Z", SHORTCUT + "s"))
+        check(session.count(loaded) == loads, "The edited scene was replaced")
+        run.record("Unsaved edits", "Moving the scene's file keeps them, with their history", "passed")
+        # A choice to load covers one change: when that load fails, the next change waits again.
+        content = moved.read_bytes()
+        waiting = b"changed on disk while it has unsaved edits"
+        session.next(waiting, lambda: moved.write_bytes(content[:len(content) // 2]))
+        session.next(b"keeping the active world until the file changes", lambda: session.tap("L", SHORTCUT + "s"))
+        session.next(waiting, lambda: moved.write_bytes(content))
+        session.next(b"Kept your edits", lambda: session.tap("K", SHORTCUT + "s"))
+        moved.unlink()
+        session.next(b"Not saved: ", lambda: session.tap("S", SHORTCUT))
+        moved.write_bytes(content)
+        session.settle(1)
+        check(session.count(loaded) == loads, "The edited scene was replaced")
+        run.record("Unsaved edits", "A failed load and a missing file keep them", "passed")
+        check(not run.recovery_copies(), "A recovery copy was written before the close")
+        session.close()
+        check(session.count(b"Closing with unsaved edits") == 1 and len(run.recovery_copies()) == 1,
+              f"Closing the window wrote no recovery copy. See {session.log}")
+    except BaseException:
+        session.kill()
+        raise
+    finally:
+        if moved.exists():
+            moved.rename(scene)
+    session = run.session("unsaved-reopened", ["--game", "Samples", "--edit"])
+    try:
+        session.marker(b"A recovery copy of 'Perspective.ravenscene'")
+        session.next(b"Recovered 'Perspective.ravenscene'", lambda: session.tap("R", SHORTCUT + "s"))
+        session.next(b"Saved 'Perspective.ravenscene'", lambda: session.tap("S", SHORTCUT))
+        check(scene.read_bytes() != run.original, "The recovered edit did not reach the saved file")
+        run.record("Unsaved edits", "Closing the window keeps them; the next start recovers them", "passed")
+        session.close()
+        check(not run.recovery_copies(), "Closing with nothing unsaved left a recovery copy")
+    except BaseException:
+        session.kill()
+        raise
+
+
 def check_open_from_game(run):
     """F5: Ctrl+F8 in a development run without --edit opens the editor on the scene's file."""
     session = run.session("open-from-game", ["--game", "Samples"])
@@ -429,8 +489,8 @@ def check_player(run):
 
 
 CHECKS = {"play-stop": check_play_and_stop, "editing": check_editing, "recovery": check_recovery,
-          "outside": check_outside_changes, "open-from-game": check_open_from_game, "large": check_large_scene,
-          "player": check_player}
+          "outside": check_outside_changes, "unsaved": check_unsaved_edits, "open-from-game": check_open_from_game,
+          "large": check_large_scene, "player": check_player}
 
 
 def summary(run, failures):

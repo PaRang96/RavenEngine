@@ -37,13 +37,15 @@ namespace Raven
 	public:
 		// `checkFrames` nonzero runs the Play and Stop check.
 		EditorSession(GameSession& session, GameInstance& edit, PhysicsWorld& physics, std::uint32_t checkFrames = 0);
+		// Edits still unsaved get a last recovery copy, whatever ends the run, and the next start offers it.
 		~EditorSession();
 		EditorSession(const EditorSession&) = delete;
 		EditorSession& operator=(const EditorSession&) = delete;
 
 		// Before the game session's Prepare: F8 plays from editing, Shift+F8 plays a fresh copy, Ctrl+F8 stops. Clears
 		// the requests it takes, so the game session sees only the rest (F8 still pauses and resumes while playing).
-		// True when the active world switched.
+		// Restarting or changing the scene while editing would replace the edited world, so with unsaved edits it is
+		// refused, with one log line. True when the active world switched.
 		bool Prepare(DeveloperRequests& requests);
 		bool IsPlaying() const noexcept { return m_Play != nullptr; }
 		// The render world of the active world: the play world's while playing, otherwise `edit`.
@@ -66,7 +68,8 @@ namespace Raven
 		// copies older than the age limit are removed now, and the open scene's newest copy is offered.
 		void SetSaving(JobSystem* workers, std::filesystem::path recoveryRoot, const EditorUserSettings& settings);
 		// Captures the edited world now and writes its file in the background; the unsaved mark clears when the write
-		// succeeds. A step held open (a drag) ends first. Waits for a write still in progress.
+		// succeeds. A step held open (a drag) ends first. Waits for a write still in progress. When the file is gone, the
+		// first save only says so: a moved file's new path arrives a moment later.
 		void Save();
 		// The two waiting choices, kept for the notices the next milestone draws (S7). Each returns false, logged, when
 		// it has nothing to answer.
@@ -85,6 +88,9 @@ namespace Raven
 		void Report() const;
 
 	private:
+		// Play, Stop and Recover, as asked: true when the active world switched.
+		bool SwitchWorld(DeveloperRequests& requests);
+		void KeepUnsavedEdits();
 		void Play();
 		void Stop();
 		void SyncHistory();
@@ -112,6 +118,8 @@ namespace Raven
 			std::uint64_t Point = 0;
 			std::uint32_t HistorySceneId = 0;
 			AssetId Scene;
+			// The file a save writes; the project may move the scene to another one meanwhile.
+			std::filesystem::path Path;
 			std::string Name;
 			std::size_t Entities = 0;
 			double CaptureMilliseconds = 0.0;
@@ -126,6 +134,8 @@ namespace Raven
 		std::chrono::steady_clock::time_point m_NextCopy{};
 		bool m_RecoverRequested = false;
 		bool m_OutsideReported = false;
+		// The scene's file when a save found it missing: the next save writes it again.
+		std::filesystem::path m_MissingFile;
 		// The user chose to replace the edits (load the changed file, recover a copy): no warning that they are gone.
 		bool m_ReplaceChosen = false;
 		bool m_StopRequested = false;

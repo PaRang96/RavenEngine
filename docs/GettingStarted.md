@@ -93,5 +93,5 @@ To sign the executables for a public release, add `--sign-command` with your own
 - **Configure fails with no compiler:** the prompt is not a Visual Studio developer prompt for x64.
 - **`Vulkan` not found:** install the Vulkan SDK and open a new prompt, so `VULKAN_SDK` is set.
 - **The engine reports "Game contract changed: rebuild and restart the host":** an engine header or build file changed; stop the engine, build, start again.
-- **A game edit does not reload:** read `out/build/x64-debug/RavenEngine/GameBuild/<game>/AutoBuild.log` for the compile error.
+- **A game edit does not reload:** the warning panel and the log show the build's first errors (up to five); the whole output is in `out/build/x64-debug/RavenEngine/GameBuild/<game>/AutoBuild.log`.
 - **The engine stopped:** its log and crash report are in `out/User/<game>/` (development) or the data folder that the player's `README.txt` names, `%LOCALAPPDATA%\RavenEngine\<game>\` unless its profile sets `dataFolder` (players). Open `crash.dmp` in Visual Studio with the build's symbols.

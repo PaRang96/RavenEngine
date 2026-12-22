@@ -116,6 +116,16 @@ namespace RavenTests
 		probe.Position = { -5.0f, -5.0f, 0.5f };
 		const auto overlaps = world.Overlap(probe);
 		RAVEN_CHECK(overlaps.size() == 1 && overlaps[0] == ground);
+		// A result stays valid through further queries, until the next phase releases it.
+		probe.Position = after;
+		for (int query = 0; query < 32; ++query)
+		{
+			const auto others = world.Overlap(probe);
+			RAVEN_CHECK(others.size() == 1 && others[0] == crate && others.data() != overlaps.data());
+		}
+		RAVEN_CHECK(overlaps.size() == 1 && overlaps[0] == ground);
+		world.ReleaseQueryResults();
+		probe.Position = { -5.0f, -5.0f, 0.5f };
 		const auto swept = world.CastShape(probe, { 1.0f, 0.0f, 0.0f }, 20.0f);
 		RAVEN_CHECK(swept && swept->Entity == ground);
 

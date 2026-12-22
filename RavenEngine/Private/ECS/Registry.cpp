@@ -581,9 +581,10 @@ namespace Raven::ECS
 		{
 			if (!IsSameLayout(existing->second, schema))
 				return false;
-			// Display hints are outside the layout: a reloaded module's new labels and ranges replace the old.
-			for (std::size_t index = 0; index < schema.Fields.size() && index < existing->second.Fields.size(); ++index)
-				existing->second.Fields[index].Display = schema.Fields[index].Display;
+			// Defaults, old names, flags and display hints are outside the layout hash: a reloaded
+			// module's schema replaces the registered one whole, so none of them stays from an
+			// earlier generation (rule 2).
+			existing->second = schema;
 			return true;
 		}
 		schemas.emplace(schema.Id, schema);
@@ -598,17 +599,40 @@ namespace Raven::ECS
 
 	namespace
 	{
-		// The registered schema a new one replaces: the same ID, or a registered type the new one
-		// names as an old name. Null when the new schema is new.
-		const ComponentSchema* FindPredecessor(const std::unordered_map<std::uint64_t, ComponentSchema>& schemas,
-			const ComponentSchema& next) noexcept
+		// Whether a registered type names one of `declared`: a type the module still declares is
+		// never renamed, so no type is both a rename's source and another's target.
+		bool IsDeclared(std::span<const ComponentSchema> declared, std::uint64_t id) noexcept
 		{
-			if (const auto found = schemas.find(next.Id); found != schemas.end())
-				return &found->second;
+			return std::any_of(declared.begin(), declared.end(), [id](const ComponentSchema& schema) { return schema.Id == id; });
+		}
+
+		// A registered type, other than the new one itself and not declared again, that the new one
+		// names as an old name.
+		const ComponentSchema* FindRenamed(const std::unordered_map<std::uint64_t, ComponentSchema>& schemas,
+			const ComponentSchema& next, std::span<const ComponentSchema> declared) noexcept
+		{
 			for (const auto& [id, schema] : schemas)
-				if (std::find(next.OldNames.begin(), next.OldNames.end(), schema.Name) != next.OldNames.end())
+				if (id != next.Id && !IsDeclared(declared, id) &&
+					std::find(next.OldNames.begin(), next.OldNames.end(), schema.Name) != next.OldNames.end())
 					return &schema;
 			return nullptr;
+		}
+
+		// The registered schema a new one replaces: the same ID, or a registered type the new one
+		// names as an old name. An old name added on a later reload, after the renamed type was
+		// already registered, takes the old type's values when the new type holds none yet
+		// (docs/HotReloadDesign.md, H6). Null when the new schema is new.
+		template<typename Count>
+		const ComponentSchema* FindPredecessor(const std::unordered_map<std::uint64_t, ComponentSchema>& schemas,
+			const ComponentSchema& next, std::span<const ComponentSchema> declared, const Count& count) noexcept
+		{
+			const auto* renamed = FindRenamed(schemas, next, declared);
+			const auto same = schemas.find(next.Id);
+			if (same == schemas.end())
+				return renamed;
+			if (renamed && count(renamed->Id) != 0 && count(next.Id) == 0)
+				return renamed;
+			return &same->second;
 		}
 
 		// For each new field, the old field it takes its value from (FieldMatching.hpp).
@@ -639,21 +663,32 @@ namespace Raven::ECS
 							" both claim the old type name " + old;
 			std::size_t predecessors = 0;
 			for (const auto& [id, schema] : registered)
-				if (id != next.Id && std::find(next.OldNames.begin(), next.OldNames.end(), schema.Name) != next.OldNames.end())
+				if (id != next.Id && !IsDeclared(schemas, id) &&
+					std::find(next.OldNames.begin(), next.OldNames.end(), schema.Name) != next.OldNames.end())
 					++predecessors;
 			if (predecessors > 1)
 				return "Component " + next.Name + " names several registered types as old names; rename one type at a time";
 		}
+		const auto held = [this](std::uint64_t id) { return CountComponents(id); };
 		for (const auto& next : schemas)
 		{
-			const auto* current = FindPredecessor(registered, next);
+			// Both holding values, the type and its old name would each claim the old name's data (rule 11).
+			if (const auto* renamed = FindRenamed(registered, next, schemas);
+				renamed && registered.contains(next.Id) && held(renamed->Id) != 0 && held(next.Id) != 0)
+				return "Component " + next.Name + " and its old name " + renamed->Name +
+					" both hold values; remove the old name, or save and restart the host";
+			const auto* current = FindPredecessor(registered, next, schemas, held);
 			if (!current || IsSameLayout(*current, next))
 				continue;
 			if (current->Id == next.Id && current->Name != next.Name)
 				return "Component " + next.Name + " has the ID of " + current->Name;
-			// A renamed type moves its old pool to the new ID, which must not hold values already.
-			if (current->Id != next.Id && m_Impl->Components.contains(next.Id))
+			// A renamed type moves its old pool and lifecycle journal to the new ID, which must hold
+			// neither values nor a journal already.
+			if (current->Id != next.Id && held(next.Id) != 0)
 				return "Component " + next.Name + " already has values, so " + current->Name + " cannot be renamed to it";
+			if (current->Id != next.Id && m_Impl->Journals.contains(next.Id))
+				return "Component " + next.Name + " is subscribed already, so " + current->Name +
+					" cannot be renamed to it; restart the host";
 			const auto sources = MapFields(*current, next);
 			for (std::size_t index = 0; index < sources.size(); ++index)
 				if (sources[index] && !SameFieldType(*sources[index], next.Fields[index]))
@@ -680,9 +715,10 @@ namespace Raven::ECS
 			ComponentMigration Report;
 		};
 		std::deque<Plan> plans;
+		const auto held = [this](std::uint64_t id) { return CountComponents(id); };
 		for (const auto& next : schemas)
 		{
-			const auto* current = FindPredecessor(impl.Schemas, next);
+			const auto* current = FindPredecessor(impl.Schemas, next, schemas, held);
 			if (!current || IsSameLayout(*current, next))
 				continue;
 			auto& plan = plans.emplace_back();
@@ -725,6 +761,9 @@ namespace Raven::ECS
 		for (auto& plan : plans)
 		{
 			const auto& next = *plan.Next;
+			// A late old name replaces the new type's own pool, which CheckMigration found empty.
+			if (plan.From != next.Id)
+				impl.Components.erase(next.Id);
 			if (auto node = impl.Components.extract(plan.From))
 			{
 				auto& pool = node.mapped();
@@ -759,6 +798,12 @@ namespace Raven::ECS
 	{
 		const auto found = m_Impl->Schemas.find(id);
 		return found == m_Impl->Schemas.end() ? nullptr : &found->second;
+	}
+
+	std::size_t Registry::CountComponents(std::uint64_t id) const noexcept
+	{
+		const auto found = m_Impl->Components.find(id);
+		return found == m_Impl->Components.end() ? 0 : found->second.Entities.size();
 	}
 
 	std::vector<const ComponentSchema*> Registry::GetSchemas() const

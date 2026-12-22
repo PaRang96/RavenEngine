@@ -55,6 +55,9 @@ namespace Raven
 		RAVEN_API void Clear();
 		// One fixed step of `seconds`, after the game's fixed-step systems and their commands.
 		RAVEN_API void Step(Scene& scene, ECS::Registry& registry, double seconds);
+		// Every Overlap result so far may be overwritten from now on. The game session calls it when a phase's systems
+		// start, so a system keeps all its results until it returns, as PhysicsQueries promises.
+		RAVEN_API void ReleaseQueryResults() noexcept;
 		// Contacts are visible only to fixed-step systems.
 		void SetFixedPhase(bool fixed) noexcept { m_FixedPhase = fixed; }
 		RAVEN_API PhysicsStats GetStats() const noexcept;
