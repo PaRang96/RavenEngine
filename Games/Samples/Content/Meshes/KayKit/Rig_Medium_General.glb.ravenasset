@@ -1,0 +1,25 @@
+raven-asset 1
+id 56247870-2a23-407a-8dc5-5cff15ad0e6c
+kind mesh
+part "Rig_Medium/Mannequin_ArmLeft" 34a6c105-6256-48ca-8191-2971b02087cb
+part "Rig_Medium/Mannequin_ArmRight" d07a7845-49ab-4231-8ee8-f0e258fd0e2d
+part "Rig_Medium/Mannequin_Body" e314e2ca-aab0-4d7e-b1bd-f23808b8a508
+part "Rig_Medium/Mannequin_Head" 592be694-b4c3-46fa-8a84-09104e28cdc5
+part "Rig_Medium/Mannequin_LegLeft" 40f63cef-c548-45c4-a15f-58c4f64f4242
+part "Rig_Medium/Mannequin_LegRight" 11465df6-4c5a-4809-a77b-82cbc31aa2c7
+skeleton c98cec91-f9c5-46d8-8c0b-38599a99509a
+clip "Death_A" 00a9c829-cf5c-4047-82f3-47567b7b2a6b
+clip "Death_A_Pose" 44261f57-b824-46cc-9d9f-4c977100c3e5
+clip "Death_B" 96c1c468-eb44-45a3-9b9c-f6fc30a94d68
+clip "Death_B_Pose" 7d75c067-e94e-4b4d-8a9a-83581e299e5c
+clip "Hit_A" 9c997770-bc6b-48c6-ad7b-20fab029a5b6
+clip "Hit_B" 27606d07-10ad-4582-8bb8-9d2471df31d5
+clip "Idle_A" d94af5f7-9c44-4496-90c9-ad86c086add5
+clip "Idle_B" 4166a6e3-b4ea-4390-bef2-615f1eab533e
+clip "Interact" 894cdbdc-4ba0-4851-ada1-babd353b1ec3
+clip "PickUp" aa5665b7-e0c9-42f4-bcc6-75ada62658d4
+clip "Spawn_Air" 215c0dd0-866a-43f0-84cd-ed6c416d043e
+clip "Spawn_Ground" 93c3c3f5-0cd5-491b-8079-88bea0494678
+clip "T-Pose" 6e61320f-715d-4e02-9884-2ea4097bc0f6
+clip "Throw" f4bb1e73-b0c1-4ba8-852f-df36f7e275a2
+clip "Use_Item" a2a051ef-12d5-489a-baf2-8006c192cba6

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Animation/AnimationClip.hpp"
 #include "Assets/FbxMesh.hpp"
 #include "Assets/SettledFileWatch.hpp"
 #include "Audio/AudioClip.hpp"
@@ -30,7 +31,7 @@ namespace Raven
 		std::vector<std::filesystem::path> Inputs;
 		std::vector<std::vector<std::byte>> InputContents;
 		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage, ModelSkeleton,
-			ModelClip> Data;
+			AnimationClip> Data;
 	};
 
 	struct ManagedAsset
@@ -56,9 +57,10 @@ namespace Raven
 		std::shared_ptr<const MaterialShader> Shader;
 		// A sky stays decoded on the CPU; the renderer builds its lighting from it (docs/VisualQualityDesign.md, V4).
 		std::shared_ptr<const SkyImage> Sky;
-		// A model's skeleton and clips stay on the CPU; the animation runtime samples them (docs/SkeletalAnimationDesign.md).
+		// A model's skeleton and clips stay on the CPU; the animation runtime samples them (docs/SkeletalAnimationDesign.md),
+		// the clips compressed as they load (A2).
 		std::shared_ptr<const ModelSkeleton> Skeleton;
-		std::shared_ptr<const ModelClip> Animation;
+		std::shared_ptr<const AnimationClip> Animation;
 		// Bumped by every committed reload and by a background load's arrival, so holders of a lease can
 		// tell new contents.
 		std::uint64_t Revision = 0;

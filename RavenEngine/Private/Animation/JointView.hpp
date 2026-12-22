@@ -9,6 +9,7 @@
 
 namespace Raven
 {
+	class PoseStore;
 	class Scene;
 	struct JointPose;
 	struct ModelSkeleton;
@@ -21,6 +22,6 @@ namespace Raven
 	// The lines of one skeleton in `pose` (JointModelMatrices), placed by `world`.
 	RAVEN_API void AddSkeletonLines(const ModelSkeleton& skeleton, std::span<const Mat4> pose, const Mat4& world,
 		std::vector<DebugLineVertex>& lines);
-	// Every entity of the scene with an AnimatorComponent whose skeleton the scene holds, in its rest pose (A1).
-	RAVEN_API void AddJointLines(const Scene& scene, std::vector<DebugLineVertex>& lines);
+	// Every character the pose store posed this frame (A2), placed by its entity in the scene.
+	RAVEN_API void AddJointLines(const Scene& scene, const PoseStore& poses, std::vector<DebugLineVertex>& lines);
 }

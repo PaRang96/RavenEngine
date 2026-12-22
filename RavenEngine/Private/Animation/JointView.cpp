@@ -1,5 +1,6 @@
 #include "Animation/JointView.hpp"
 
+#include "Animation/Animators.hpp"
 #include "Assets/ModelFile.hpp"
 #include "Raven/Assets/AssetStore.hpp"
 #include "Raven/Components/AnimatorComponent.hpp"
@@ -64,21 +65,10 @@ namespace Raven
 		}
 	}
 
-	void AddJointLines(const Scene& scene, std::vector<DebugLineVertex>& lines)
+	void AddJointLines(const Scene& scene, const PoseStore& poses, std::vector<DebugLineVertex>& lines)
 	{
-		for (const auto entity : scene.GetEntities())
-		{
-			const auto* animator = scene.FindComponent<ECS::AnimatorComponent>(entity);
-			const auto* world = animator ? scene.FindComponent<ECS::WorldTransformComponent>(entity) : nullptr;
-			const auto* lease = world ? scene.FindAsset(animator->Skeleton.Id) : nullptr;
-			const auto skeleton = lease ? lease->GetSkeleton() : nullptr;
-			if (!skeleton)
-				continue;
-			std::vector<JointPose> rest;
-			rest.reserve(skeleton->Joints.size());
-			for (const auto& joint : skeleton->Joints)
-				rest.push_back(joint.Rest);
-			AddSkeletonLines(*skeleton, JointModelMatrices(*skeleton, rest), world->World, lines);
-		}
+		for (const auto& posed : poses.GetPosed())
+			if (const auto* world = scene.FindComponent<ECS::WorldTransformComponent>(posed.Entity))
+				AddSkeletonLines(*posed.Skeleton, posed.Joints, world->World, lines);
 	}
 }

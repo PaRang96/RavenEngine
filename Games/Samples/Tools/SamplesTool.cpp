@@ -547,6 +547,12 @@ namespace
 		scene.Model("knight-fbx", contentRoot / "Meshes/KayKit/Knight.fbx", Pose({ -3.0f, 3.5f, 0 }), { 1, 1, 1, 1 },
 			knightMaterial);
 		scene.Model("knight-gltf", knightGltf, Pose({ 3.0f, 3.5f, 0 }), { 1, 1, 1, 1 }, paint);
+		// They walk in place (A2): the walkers their own clip, the Knights one from the pack's clip file on their rig, each
+		// from its own format, since FBX and glTF turn the rig's root differently and the binding refuses the other's.
+		scene.Play("character-fbx", contentRoot / "Meshes/Walker.fbx", "Walk");
+		scene.Play("character-gltf", contentRoot / "Meshes/Walker.gltf", "Walk");
+		scene.Play("knight-fbx", contentRoot / "Meshes/KayKit/Rig_Medium_MovementBasic.fbx", "Walking_A");
+		scene.Play("knight-gltf", contentRoot / "Meshes/KayKit/Rig_Medium_MovementBasic.glb", "Walking_A");
 		scene.Camera("main", Pose({ 0, -4, 5 }, { 1, 1, 1 }, { -.42f, 0, 0 }), {}, { 0, 10, 1 });
 		scene.Lighting("sun", {});
 		return scene.Finish();

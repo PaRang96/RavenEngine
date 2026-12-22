@@ -1,0 +1,21 @@
+raven-asset 1
+id 3c75031f-5dd7-4f13-b557-a33c6e1f60e4
+kind mesh
+part "Mannequin_Head" 6c507525-6e61-4e6d-a345-3303e1a065dc
+part "Mannequin_ArmLeft" c71f0573-d69b-4103-8809-f5edb18f3edb
+part "Mannequin_ArmRight" 1cef3e71-9d95-462a-9cde-c8157f54ec65
+part "Mannequin_LegLeft" e8af81b0-57b2-462f-91c7-ee02ce3a054a
+part "Mannequin_LegRight" bbda6c94-6ac4-4406-b34d-12415f7503ac
+part "Mannequin_Body" f7a6b621-91df-4ffa-ba53-bbb928d82a72
+skeleton 60efdfba-7045-47c1-9111-b50177f05656
+clip "T-Pose" fc07c24f-e05d-4ba3-8965-dea4ba0b125d
+clip "Jump_Full_Long" 800b663c-b0fa-4b96-bc06-cb1e2a5118eb
+clip "Jump_Full_Short" a13cb1ac-2adb-429a-90d2-3b4a779e0b67
+clip "Jump_Idle" 9873db6b-d543-4bc6-8a43-75459cc1e988
+clip "Jump_Land" 86d4f9f9-2cb6-4746-be14-955ec131e7ef
+clip "Jump_Start" 3b78bbd4-f10d-4c4b-a3f9-da0e3905a44a
+clip "Running_A" c82b76c9-17f0-4de8-9649-bdb365b4f4ba
+clip "Running_B" a353cf50-7f40-4c96-89e0-0ffd043d04aa
+clip "Walking_A" c0ea4ea0-1c59-4896-8a17-c89c7e1aedcb
+clip "Walking_B" b538f4fb-2079-4fe1-8be3-f80becbdeadd
+clip "Walking_C" 96561d68-0975-4126-adae-01d63a03718f

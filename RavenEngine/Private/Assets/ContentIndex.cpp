@@ -669,6 +669,9 @@ namespace Raven
 		const auto sidecar = ParseSidecar(Files::ReadBinary(sidecarPath, MaxSidecarBytes), sidecarPath);
 		if (sidecar.Kind != AssetKind::Mesh)
 			throw std::invalid_argument(PathToUtf8(source) + " is not a model");
+		std::vector<ModelClipEntry> clips;
+		for (const auto& clip : sidecar.Clips)
+			clips.push_back({ clip.Path, clip.Id });
 		// One mesh: the file's own ID, which is that mesh already placed in the model.
 		if (sidecar.Parts.empty())
 		{
@@ -679,9 +682,9 @@ namespace Raven
 				for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
 					if (node.Mesh && node.Material >= 0)
 						only.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
-			return { sidecar.Id, { only }, sidecar.Skeleton.value_or(AssetId{}) };
+			return { sidecar.Id, { only }, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
 		}
-		ModelDescription result{ sidecar.Id, {}, sidecar.Skeleton.value_or(AssetId{}) };
+		ModelDescription result{ sidecar.Id, {}, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
 		for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
 		{
 			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {}, {} };

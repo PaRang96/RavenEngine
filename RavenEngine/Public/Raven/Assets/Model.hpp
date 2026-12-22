@@ -32,6 +32,13 @@ namespace Raven
 		AssetId Material;
 	};
 
+	// One clip of a model file, by the name its sidecar records (docs/SkeletalAnimationDesign.md, T1).
+	struct ModelClipEntry
+	{
+		std::string Name;
+		AssetId Id;
+	};
+
 	struct ModelDescription
 	{
 		// The file's own ID: every part merged into one mesh, placed as in the model.
@@ -41,6 +48,8 @@ namespace Raven
 		// The model's skeleton (docs/SkeletalAnimationDesign.md, T1), posed in the model's space: an AnimatorComponent on
 		// the entity that holds the nodes. Nil for a model without joints.
 		AssetId Skeleton;
+		// Its clips, in the sidecar's order; an AnimatorComponent on any skeleton whose joints they name plays them (A2).
+		std::vector<ModelClipEntry> Clips;
 	};
 
 	// The model file at `source` (an FBX or glTF beside its sidecar), with each part's ID from the sidecar. A file

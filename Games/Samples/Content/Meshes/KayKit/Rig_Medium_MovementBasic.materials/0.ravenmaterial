@@ -1,0 +1,8 @@
+raven-material 1
+id e06aed16-01fa-4c62-a7d8-acc5579a656c
+# glTF material "Character_Material" of Rig_Medium_MovementBasic.glb, written by the importer (docs/VisualQualityDesign.md, V2).
+base-color 0.2 0.2 0.2 1
+metallic 0
+roughness 0.3
+occlusion-strength 0
+lit

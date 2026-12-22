@@ -140,7 +140,8 @@ namespace Raven
 			if (kind == AssetKind::Skeleton)
 				result.Data = ReadModelSkeleton(bytes, path);
 			else if (kind == AssetKind::Animation)
-				result.Data = DecodeModelClip(bytes, path, part);
+				// Compressed here, on the loader, from the samples and its own file's skeleton (T3).
+				result.Data = MakeAnimationClip(ReadModelSkeleton(bytes, path), DecodeModelClip(bytes, path, part));
 			else if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
 				result.Data = DecodeModelMesh(bytes, path, part);
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
@@ -364,7 +365,7 @@ namespace Raven
 				result->Skeleton = std::make_shared<const ModelSkeleton>(std::move(skeleton));
 			}
 			else if (record.Kind == AssetKind::Animation)
-				result->Animation = std::make_shared<const ModelClip>(std::get<ModelClip>(std::move(decoded->Data)));
+				result->Animation = std::make_shared<const AnimationClip>(std::get<AnimationClip>(std::move(decoded->Data)));
 			else
 				throw std::invalid_argument("Asset kind cannot be acquired by a scene");
 			result->BytesSize = decoded->Bytes.size();
@@ -644,7 +645,7 @@ namespace Raven
 		return m_Asset ? m_Asset->Skeleton : nullptr;
 	}
 
-	std::shared_ptr<const ModelClip> AssetLease::GetAnimation() const noexcept
+	std::shared_ptr<const AnimationClip> AssetLease::GetAnimation() const noexcept
 	{
 		return m_Asset ? m_Asset->Animation : nullptr;
 	}

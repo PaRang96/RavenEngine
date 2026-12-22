@@ -1,0 +1,8 @@
+raven-material 1
+id f815e2d4-5a0b-4f6d-9dfc-16432d15f431
+# glTF material "Character_Material" of Rig_Medium_General.glb, written by the importer (docs/VisualQualityDesign.md, V2).
+base-color 0.2 0.2 0.2 1
+metallic 0
+roughness 0.3
+occlusion-strength 0
+lit
