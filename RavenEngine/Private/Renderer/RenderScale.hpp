@@ -19,6 +19,10 @@ namespace Raven
 	static_assert(MinRenderScaleStep ==
 		static_cast<std::uint32_t>(GraphicsSettings::MinRenderScale * static_cast<float>(RenderScaleSteps)),
 		"The lowest step and GraphicsSettings::MinRenderScale state one limit");
+	// The check above rounds down, so a limit between two steps needs this one too.
+	static_assert(static_cast<float>(MinRenderScaleStep) >=
+		GraphicsSettings::MinRenderScale * static_cast<float>(RenderScaleSteps),
+		"The lowest step renders less than GraphicsSettings::MinRenderScale allows");
 	// The size the quality tiers' frame rate targets are stated for (GraphicsQuality).
 	inline constexpr std::uint64_t AutomaticPixelBudget = 2560 * 1440;
 
