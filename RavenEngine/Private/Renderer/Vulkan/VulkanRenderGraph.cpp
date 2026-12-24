@@ -312,23 +312,8 @@ namespace Raven
 		if (slot >= FrameSlots || outputImage >= m_OutputImages.size())
 			throw std::out_of_range("Render graph slot or output image out of range");
 		const bool timed = timedFrame != 0 && m_Timestamps != VK_NULL_HANDLE;
-		const auto queries = static_cast<std::uint32_t>(m_Passes.size() + 1);
-		const auto firstQuery = static_cast<std::uint32_t>(m_TimingSet) * queries;
-		// Each query is reset right after the one before it is written. With one reset for the whole set, KosmicKrisp
-		// drops the fifth consecutive timestamp written with no render pass between, which loses the ticks after
-		// Environment and Reflections. Vulkan does not promise that this placement helps, so ReadTimings still
-		// checks every tick.
-		const auto writeTimestamp = [&](VkPipelineStageFlagBits stage, std::uint32_t query)
-		{
-			vkCmdWriteTimestamp(commands, stage, m_Timestamps, firstQuery + query);
-			if (query + 1 < queries)
-				vkCmdResetQueryPool(commands, m_Timestamps, firstQuery + query + 1, 1);
-		};
 		if (timed)
-		{
-			vkCmdResetQueryPool(commands, m_Timestamps, firstQuery, 1);
-			writeTimestamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0);
-		}
+			WriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0);
 
 		// The swapchain image arrives undefined; the acquire semaphore is waited at color output.
 		ImageState output{ VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
@@ -431,7 +416,7 @@ namespace Raven
 			if (rendering)
 				vk.EndRendering(commands);
 			if (timed)
-				writeTimestamp(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, static_cast<std::uint32_t>(index) + 1);
+				WriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, static_cast<std::uint32_t>(index) + 1);
 		}
 		// An untimed frame takes its turn too, so a result never outlives the sets' cycle.
 		m_TimedFrames[m_TimingSet] = timed ? timedFrame : 0;
@@ -444,6 +429,17 @@ namespace Raven
 				{ VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_NONE_KHR, VK_ACCESS_2_NONE_KHR, false }, false);
 		else
 			throw std::logic_error("No render graph pass writes the output image");
+	}
+
+	void VulkanRenderGraph::WriteTimestamp(VkCommandBuffer commands, VkPipelineStageFlagBits stage, std::uint32_t query) const
+	{
+		const auto queries = static_cast<std::uint32_t>(m_Passes.size() + 1);
+		const auto first = static_cast<std::uint32_t>(m_TimingSet) * queries;
+		if (query == 0)
+			vkCmdResetQueryPool(commands, m_Timestamps, first, 1);
+		vkCmdWriteTimestamp(commands, stage, m_Timestamps, first + query);
+		if (query + 1 < queries)
+			vkCmdResetQueryPool(commands, m_Timestamps, first + query + 1, 1);
 	}
 
 	std::optional<VulkanRenderGraph::FrameTime> VulkanRenderGraph::ReadTimings(std::span<double> passes)

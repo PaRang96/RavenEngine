@@ -153,6 +153,13 @@ namespace Raven
 		VulkanRenderGraph& operator=(const VulkanRenderGraph&) = delete;
 
 	private:
+		// Writes one timestamp of the set Execute is filling and resets the next query. Each query is reset right after
+		// the one before it is written, the first just before its own write. With one reset for the whole set,
+		// KosmicKrisp drops the fifth consecutive timestamp written with no render pass between, which loses the ticks
+		// after Environment and Reflections. Vulkan does not promise that this placement helps, so ReadTimings still
+		// checks every tick.
+		void WriteTimestamp(VkCommandBuffer commands, VkPipelineStageFlagBits stage, std::uint32_t query) const;
+
 		// Where an image's last use left it.
 		struct ImageState
 		{
