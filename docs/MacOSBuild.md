@@ -18,7 +18,9 @@ reports and relocatable players. Windows stays the head platform; macOS follows 
 ## Configure, build, test
 
 `scripts/macos-env.sh` sets up a shell: it sets `SDKROOT` to Xcode's macOS SDK and points the loader at the
-validation layer (`$VULKAN_SDK`'s, or Homebrew's `vulkan-validationlayers`). Source it in each new shell.
+validation layer (`$VULKAN_SDK`'s, or Homebrew's `vulkan-validationlayers`). When the loader has no driver of its own,
+as with an SDK installed without its system-wide components, it also names the SDK's drivers in `VK_DRIVER_FILES`; a
+driver setting you made stays. Source it in each new shell.
 
 ```sh
 export VULKAN_SDK="$HOME/VulkanSDK/1.4.363.0/macOS"
@@ -66,11 +68,18 @@ bindless set; with both installed that is KosmicKrisp (Vulkan 1.4, no validation
 driver: `Selected GPU: Apple M1 Pro (MoltenVK 1.4.2)`.
 
 MoltenVK guarantees only 1,212 descriptors per set and answers `vkGetDescriptorSetLayoutSupport` from that figure,
-but it creates and runs the bindless set (Metal argument buffers). On MoltenVK the Debug log therefore shows one
-validation error, `VUID-vkCreateDescriptorSetLayout-support-09582`, and an info line that says this driver is below
+but it creates and runs the bindless set (Metal argument buffers). On MoltenVK the Debug log therefore shows the
+validation error `VUID-vkCreateDescriptorSetLayout-support-09582`, and an info line that says this driver is below
 the limit; the line does not quote the VUID. The scripts accept this one error on MoltenVK only when the engine
-logged that line, and a second report of it or any other message still fails them. The
-portability subset's missing features are logged once at startup (B0 contract 8); the engine uses none of them.
+logged that line, and a second report of it or any other message still fails them.
+
+The portability subset's missing features are logged once at startup (B0 contract 8). The engine uses one of them,
+`imageViewFormatReinterpretation`: the GI probes' distance atlas is an `R32_UINT` image read through an `R16G16_SFLOAT`
+view (`VulkanProbes::CreateAtlas`, since c8e1f55). On MoltenVK the Debug log therefore shows a second validation error,
+`VUID-VkImageViewCreateInfo-imageViewFormatReinterpretation-04466`. It is older than the 2026-12-25 work below, which
+did not fix it. The scripts do not accept it, so they fail a validated MoltenVK launch when it exits; the engine itself
+runs to its end. Its effect on the image a player sees on MoltenVK has not been examined.
+
 Six reference scenes captured on both drivers matched within the renderer's image tolerance.
 
 To try one driver, name its manifest: `VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"`.
@@ -221,6 +230,86 @@ driver posts `WM_CLOSE`.
   default only because it holds the bindless set within its reported limits (see Vulkan drivers). The draw-call
   column reads 4 and 2 because meshes are drawn indirectly.
 - Each run logged one "Fixed step dropped" warning while the scene loaded, and none during capture.
+
+### Apple M4 Pro (2026-12-25)
+
+At 3840 x 2160 the lit showcases ran at 41 to 51 FPS on this machine. With the automatic render scale
+([VisualQualityDesign.md](VisualQualityDesign.md)) they hold the display's 60 Hz on both drivers. As above, the numbers
+are recorded with no budget (planning decision 19).
+
+MacBook Pro, Apple M4 Pro with 16 GPU cores, macOS 27.0, Apple clang 21, Vulkan SDK 1.4.363.0, on AC power, lid closed,
+one external 3840 x 2160 display reported as 60 Hz. Release, FIFO, high quality, TAA. `Benchmark3D.py showcase` fills the
+display with Overlook and Hall, and `measure` runs the benchmark scenes in a 1280 x 720 drawable. Both warm up for 1.5 s
+after the scene loads and capture 4 s, three runs per case, with nearest-rank percentiles; the tables give the median of
+the three. After the change, the KosmicKrisp showcase used the engine's own choice with both drivers visible; the other
+runs named their driver in `VK_DRIVER_FILES`.
+
+Before (origin/master at 3878405, every pixel rendered):
+
+| Driver | Scene | FPS | Frame interval p50 / p95 (ms) | GPU p50 / p95 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| KosmicKrisp | Overlook | 50.7 | 16.70 / 33.50 | not valid |
+| KosmicKrisp | Hall | 42.9 | 16.76 / 33.58 | not valid |
+| MoltenVK | Overlook | 51.2 | 16.70 / 33.45 | 19.54 / 20.01 |
+| MoltenVK | Hall | 40.6 | 16.92 / 33.51 | 24.65 / 25.07 |
+
+The cost of pixels, also at 3878405, with a smaller drawable. One run per cell, except the first row, which repeats the
+medians above:
+
+| Drawable | KosmicKrisp FPS, Overlook / Hall | MoltenVK FPS, Overlook / Hall | MoltenVK GPU p50 (ms), Overlook / Hall |
+| --- | ---: | ---: | ---: |
+| 3840 x 2160 | 50.7 / 42.9 | 51.2 / 40.6 | 19.5 / 24.6 |
+| 3200 x 1800 | 60.0 / 57.7 | 59.7 / 59.8 | 13.9 / 14.8 |
+| 2880 x 1620 | 60.0 / 59.8 | 60.0 / 60.0 | 14.1 / 14.4 |
+| 2560 x 1440 | 60.0 / 60.0 | 60.0 / 60.0 | 13.8 / 14.0 |
+| 2240 x 1260 | 60.0 / 60.0 | 60.0 / 60.0 | 13.9 / 13.8 |
+| 1920 x 1080 | 60.0 / 60.0 | 60.0 / 60.0 | 13.8 / 13.2 |
+
+After, with the default settings. The showcases fill 3840 x 2160; the benchmark scenes are the animated ones without
+file watching:
+
+| Driver | Scene | Render size | FPS | Frame interval p50 / p95 (ms) | CPU preparation p50 / p95 (ms) | GPU p50 / p95 (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| KosmicKrisp | Overlook | 2560 x 1440 | 60.0 | 16.66 / 17.51 | 1.37 / 1.91 | 14.16 / 14.85 |
+| KosmicKrisp | Hall | 2560 x 1440 | 60.0 | 16.67 / 17.67 | 1.00 / 1.80 | 14.03 / 14.78 |
+| KosmicKrisp | Benchmark-100 | 1280 x 720 | 111.0 | 8.24 / 9.46 | 0.52 / 0.75 | 3.87 / 7.50 |
+| KosmicKrisp | Benchmark-500 | 1280 x 720 | 96.3 | 8.38 / 25.35 | 0.69 / 1.12 | 5.14 / 9.68 |
+| KosmicKrisp | Benchmark-2000 | 1280 x 720 | 103.0 | 8.38 / 25.27 | 0.79 / 1.24 | 6.25 / 8.38 |
+| MoltenVK | Overlook | 2560 x 1440 | 60.0 | 16.66 / 17.35 | 16.60 / 17.27 | 14.57 / 15.16 |
+| MoltenVK | Hall | 2560 x 1440 | 60.0 | 16.66 / 17.36 | 16.60 / 17.28 | 14.31 / 15.14 |
+| MoltenVK | Benchmark-100 | 1280 x 720 | 119.9 | 8.32 / 9.26 | 8.29 / 9.23 | 2.78 / 6.53 |
+| MoltenVK | Benchmark-500 | 1280 x 720 | 119.6 | 8.39 / 9.25 | 8.34 / 9.16 | 5.36 / 7.98 |
+| MoltenVK | Benchmark-2000 | 1280 x 720 | 119.7 | 8.35 / 9.20 | 8.31 / 9.14 | 5.82 / 7.61 |
+
+- **What was M1-only was the measurement.** Every Apple silicon Mac runs these drivers on the same Metal stack, and the
+  engine chooses between MoltenVK and KosmicKrisp the same way on each (see Vulkan drivers).
+- **The showcase rows are the automatic scale's start.** The capture begins about 1.5 s after the scene loads, before the
+  scale first tries a larger size. Where it settles comes from separate runs of Hall, 150 s each, judged over the 30 s
+  after the first failed trial. KosmicKrisp held 2880 x 1620 and missed 0.11% to 0.17% of refreshes in five of five runs.
+  MoltenVK held 3200 x 1800 and missed 0.12% to 0.67% in seven of eight, and is marginal there: in some runs that size
+  later missed over 1% and the scale stepped down. In the eighth the GPU slowed down for some seconds, for a reason that
+  was not found, the scale stepped down inside the judged window, and 1.3% were missed.
+- **Frame interval p95.** No showcase run after the change has an interval above 25 ms (about 240 intervals a run, the
+  longest 22.5 ms); the runs before it have 30 to 88 each. The p95 still missed the 17.5 ms set for this measurement on
+  KosmicKrisp, by 0.01 ms in Overlook and 0.17 ms in Hall. It shows when the driver's blocking wait returns, which varies
+  by about a millisecond around the refresh: origin/master's 60 FPS runs with smaller drawables read 16.7 to 17.8 ms.
+- **GPU time stops falling once the frame fits the refresh interval.** On MoltenVK it stays near 14 ms from 3200 x 1800
+  down to 1920 x 1080, so it does not show how much room is left.
+- **GPU times on KosmicKrisp.** At origin/master they were not valid (1.5e15 ms). Each timestamp query is now reset just
+  before it is written, so every render graph pass is timed on both drivers. A pass without a time is NaN in the frame
+  trace and a dash in the timing panel. MoltenVK's GPU times before the change were taken with the script's check for
+  missing timestamps relaxed, because some frames had none.
+- **The 1280 x 720 window is not held to 60 Hz.** With FIFO on the same display, the 12 `measure` cases ran at 119 to
+  120 FPS on MoltenVK and 83 to 115 FPS on KosmicKrisp, where eight of the 12 have a p95 near 25 ms. Before the change
+  nearly every run stayed at 60 FPS, but three on MoltenVK ran at 120. The change does not cause it: on the same day
+  origin/master's build ran in a window of this size at the same 8.3 ms interval, 119.7 and 119.9 FPS on MoltenVK and
+  94.8 and 68.9 on KosmicKrisp, beside 119.7 and 119.8, and 110.9 and 75.5, with the change (Benchmark-2000, 6 s each).
+  The system paced that window at 120 Hz although the display's mode reads 60 Hz; why was not investigated. So these
+  rows are not a before and after comparison.
+- **Not verified:** M1, M2, M3 and M5 hardware with the automatic scale, the built-in ProMotion panel, and Windows with a
+  fixed scale below 1. `Test-Live3D.py` was not run here, because the glTF test models were not fetched.
+- **Found and not fixed:** the frame-rate cap's sleep runs over (`--max-fps 30` gives 28.6 FPS and `--max-fps 60` about
+  54.8), and `Benchmark3D.py` rejects an impossible GPU time for the frame but not for a single pass.
 
 ### Test scripts (2026-12-07)
 
