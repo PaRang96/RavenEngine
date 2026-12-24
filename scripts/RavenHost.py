@@ -68,7 +68,8 @@ def core_library():
 @dataclass(frozen=True)
 class Display:
     """A display a benchmark can fill. bounds is (x, y, width, height) in the units of the host's --borderless
-    option; pixels is the swapchain extent a window filling it gets."""
+    option; pixels is the swapchain extent a window filling it gets; hz is the refresh rate, the maximum rate for
+    adaptive panels; 0 when unknown."""
     name: str
     hz: float
     bounds: tuple
@@ -367,6 +368,74 @@ elif SYSTEM == "macos":
         _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("width", ctypes.c_double),
                     ("height", ctypes.c_double)]
 
+    def _screen_maximum_rate(display):
+        """NSScreen's maximumFramesPerSecond for a CoreGraphics display id, or 0 when no screen reports one."""
+        # Loading AppKit registers NSScreen with the Objective-C runtime.
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = (ctypes.c_char_p,)
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = (ctypes.c_char_p,)
+        objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPop.argtypes = (ctypes.c_void_p,)
+
+        def send(receiver, selector, restype, argtypes=(), *arguments):
+            # Each message has its own C signature, so objc_msgSend is typed again for every call.
+            objc.objc_msgSend.restype = restype
+            objc.objc_msgSend.argtypes = (ctypes.c_void_p, ctypes.c_void_p, *argtypes)
+            return objc.objc_msgSend(receiver, objc.sel_registerName(selector), *arguments)
+
+        pool = objc.objc_autoreleasePoolPush()
+        try:
+            key = send(objc.objc_getClass(b"NSString"), b"stringWithUTF8String:", ctypes.c_void_p,
+                       (ctypes.c_char_p,), b"NSScreenNumber")
+            screens = send(objc.objc_getClass(b"NSScreen"), b"screens", ctypes.c_void_p)
+            for index in range(send(screens, b"count", ctypes.c_size_t)):
+                screen = send(screens, b"objectAtIndex:", ctypes.c_void_p, (ctypes.c_size_t,), index)
+                description = send(screen, b"deviceDescription", ctypes.c_void_p)
+                number = send(description, b"objectForKey:", ctypes.c_void_p, (ctypes.c_void_p,), key)
+                if send(number, b"unsignedIntValue", ctypes.c_uint32) != display:
+                    continue
+                # The property is missing before macOS 12, and an unknown selector would end the process.
+                selector = objc.sel_registerName(b"maximumFramesPerSecond")
+                if not send(screen, b"respondsToSelector:", ctypes.c_bool, (ctypes.c_void_p,), selector):
+                    return 0
+                return send(screen, b"maximumFramesPerSecond", ctypes.c_long)
+            return 0
+        finally:
+            objc.objc_autoreleasePoolPop(pool)
+
+    def _mode_list_maximum_rate(graphics, display, pixels):
+        """The highest refresh rate among the display's modes of this pixel size, or 0 when none reports one. Modes
+        of other sizes are left out, since they can run faster than the current one ever does."""
+        foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        foundation.CFArrayGetCount.restype = ctypes.c_long
+        foundation.CFArrayGetCount.argtypes = (ctypes.c_void_p,)
+        foundation.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        foundation.CFArrayGetValueAtIndex.argtypes = (ctypes.c_void_p, ctypes.c_long)
+        foundation.CFRelease.argtypes = (ctypes.c_void_p,)
+        graphics.CGDisplayCopyAllDisplayModes.restype = ctypes.c_void_p
+        graphics.CGDisplayCopyAllDisplayModes.argtypes = (ctypes.c_uint32, ctypes.c_void_p)
+        modes = graphics.CGDisplayCopyAllDisplayModes(display, None)
+        if not modes:
+            return 0
+        try:
+            rates = [0]
+            for index in range(foundation.CFArrayGetCount(modes)):
+                mode = foundation.CFArrayGetValueAtIndex(modes, index)
+                if (graphics.CGDisplayModeGetPixelWidth(mode),
+                        graphics.CGDisplayModeGetPixelHeight(mode)) == pixels:
+                    rates.append(graphics.CGDisplayModeGetRefreshRate(mode))
+            return max(rates)
+        finally:
+            foundation.CFRelease(modes)
+
+    def _refresh_rate(graphics, display, mode, pixels):
+        """The current mode's refresh rate; for an adaptive panel, which reports 0, its maximum; 0 when unknown."""
+        return (graphics.CGDisplayModeGetRefreshRate(mode) or _screen_maximum_rate(display)
+                or _mode_list_maximum_rate(graphics, display, pixels))
+
     def displays():
         graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         graphics.CGDisplayBounds.restype = _Rect
@@ -390,8 +459,7 @@ elif SYSTEM == "macos":
             mode = graphics.CGDisplayCopyDisplayMode(display)
             try:
                 pixels = (graphics.CGDisplayModeGetPixelWidth(mode), graphics.CGDisplayModeGetPixelHeight(mode))
-                # Displays with an adaptive refresh rate, such as ProMotion panels, report 0.
-                hz = graphics.CGDisplayModeGetRefreshRate(mode)
+                hz = _refresh_rate(graphics, display, mode, pixels)
             finally:
                 graphics.CGDisplayModeRelease(mode)
             # Points, from the main display's top left, as --borderless takes them on macOS.
@@ -405,7 +473,19 @@ def fastest_display():
     require_driver()
     found = displays()
     check(found, "Could not find a display for the benchmark")
-    return max(found, key=lambda display: display.hz)
+    fastest = max(found, key=lambda display: display.hz)
+    if not fastest.hz:
+        print(f"The refresh rate is unknown for {fastest.name}, chosen as the fastest display")
+    return fastest
+
+
+def main_display():
+    """The display whose bounds start at (0, 0), where a window with no placement options opens: the primary
+    monitor on Windows."""
+    require_driver()
+    found = [display for display in displays() if display.bounds[:2] == (0, 0)]
+    check(found, "Could not find the main display")
+    return found[0]
 
 
 def placement_options(display):

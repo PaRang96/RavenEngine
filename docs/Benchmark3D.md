@@ -74,7 +74,7 @@ Local evidence is under `out/benchmark-measure-3zwko8li` (baseline), `out/benchm
 
 ## 4,000 meshes at native resolution
 
-From the Visual Studio x64 developer shell, use the `scale` command to build a disposable Release host in `out/`, open it on the fastest connected display at its current resolution, and run the 4,000-mesh animated level with the default watchers. The disposable host offers explicit tear-free presentation and graphics adapter selection, with its drawable-frame sleep disabled. `auto-fifo` selects the first compatible adapter and standard VSync. `auto-mailbox` selects the first compatible adapter and requests mailbox presentation. The command checks the actual presentation mode, resolution, animation speed, and 4,004 draw calls.
+From the Visual Studio x64 developer shell, use the `scale` command to build a disposable Release host in `out/`, open it on the fastest connected display at its current resolution, and run the 4,000-mesh animated level with the default watchers. The fastest display is the one with the highest maximum refresh rate: an adaptive panel counts at its maximum. Compare records made on different displays only when their `display` and `resolution` match. The disposable host offers explicit tear-free presentation and graphics adapter selection, with its drawable-frame sleep disabled. `auto-fifo` selects the first compatible adapter and standard VSync. `auto-mailbox` selects the first compatible adapter and requests mailbox presentation. The command checks the actual presentation mode, resolution, animation speed, and 4,004 draw calls.
 
 ```powershell
 python scripts/Benchmark3D.py scale current --case intel-fifo --case nvidia-mailbox
