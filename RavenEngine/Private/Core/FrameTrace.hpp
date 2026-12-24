@@ -72,6 +72,10 @@ namespace Raven
 		// The part of RecordSubmit that writes the frame's uniform, object records and instances into the mapped ring
 		// (CQ2-RFRAME-04): the copy the CPU makes each frame for the GPU.
 		std::int64_t RecordUpload = 0;
+		// The size the scene's images had in this frame, the drawable's size at render scale 1; 0 until a renderer
+		// reports it.
+		std::uint32_t RenderWidth = 0;
+		std::uint32_t RenderHeight = 0;
 	};
 
 	// The metrics of the frame in progress on this thread, or null when the frame is not timed.

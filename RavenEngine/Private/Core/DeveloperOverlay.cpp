@@ -94,6 +94,14 @@ namespace Raven
 
 	void GpuTimingPanel::Add(const FrameMetrics& metrics, std::span<const std::string> passes)
 	{
+		// Ahead of the early return: a frame without a GPU result still has a render size.
+		if (metrics.RenderWidth != 0 && metrics.RenderHeight != 0 &&
+			(metrics.RenderWidth != m_RenderWidth || metrics.RenderHeight != m_RenderHeight))
+		{
+			m_RenderWidth = metrics.RenderWidth;
+			m_RenderHeight = metrics.RenderHeight;
+			m_SceneLine = std::format("Scene: {} x {}", m_RenderWidth, m_RenderHeight);
+		}
 		if (!m_Shown || metrics.GpuFrame == 0 || passes.empty())
 			return;
 		if (!std::ranges::equal(passes, m_Passes))
@@ -170,6 +178,8 @@ namespace Raven
 			ui.Text("Slow", slow, value);
 		};
 		name.TextColor = value.TextColor = UI::Rgba(0x9AD0FFFF);
+		if (!m_SceneLine.empty())
+			ui.Text("Scene", m_SceneLine, name);
 		ui.Begin("Heading", line);
 		columns("GPU time (ms)", "typical", "slow");
 		ui.End();

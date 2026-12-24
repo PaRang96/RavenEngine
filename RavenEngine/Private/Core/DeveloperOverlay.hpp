@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <vector>
@@ -40,14 +41,16 @@ namespace Raven
 	// The GPU time of each render pass on screen (docs/VisualQualityDesign.md, V10, T14), shown and hidden by Ctrl+F7 in
 	// development hosts. Over the last second of timed frames it lists each pass's typical time (the median) and its
 	// time on slow frames (the 95th percentile), refreshed twice a second so the numbers stay readable. While shown,
-	// every frame is timed, as in a frame trace.
+	// every frame is timed, as in a frame trace. Above the passes it names the size the scene renders at, once a frame
+	// has reported one.
 	class GpuTimingPanel
 	{
 	public:
 		bool IsShown() const noexcept { return m_Shown; }
 		void Toggle();
-		// A finished frame's metrics and the passes its GPU times follow. Frames without GPU times are skipped; other
-		// pass names (after a settings change or a resize) start the history again.
+		// A finished frame's metrics and the passes its GPU times follow. The latest nonzero render size is kept from
+		// every frame. Frames without GPU times add nothing to the history; other pass names (after a settings change or
+		// a resize) start the history again.
 		void Add(const FrameMetrics& metrics, std::span<const std::string> passes);
 		void Draw(UI::Ui& ui) const;
 
@@ -74,5 +77,9 @@ namespace Raven
 		std::vector<Sample> m_Samples;
 		std::vector<Row> m_Rows;
 		Clock::time_point m_Refreshed{};
+		std::uint32_t m_RenderWidth = 0;
+		std::uint32_t m_RenderHeight = 0;
+		// The render size as drawn, formatted only when it changes; empty while no frame has reported one.
+		std::string m_SceneLine;
 	};
 }
