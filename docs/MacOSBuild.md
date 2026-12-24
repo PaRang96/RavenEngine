@@ -67,7 +67,9 @@ driver: `Selected GPU: Apple M1 Pro (MoltenVK 1.4.2)`.
 
 MoltenVK guarantees only 1,212 descriptors per set and answers `vkGetDescriptorSetLayoutSupport` from that figure,
 but it creates and runs the bindless set (Metal argument buffers). On MoltenVK the Debug log therefore shows one
-validation error, `VUID-vkCreateDescriptorSetLayout-support-09582`, followed by an info line that explains it. The
+validation error, `VUID-vkCreateDescriptorSetLayout-support-09582`, and an info line that says this driver is below
+the limit; the line does not quote the VUID. The scripts accept this one error on MoltenVK only when the engine
+logged that line, and a second report of it or any other message still fails them. The
 portability subset's missing features are logged once at startup (B0 contract 8); the engine uses none of them.
 Six reference scenes captured on both drivers matched within the renderer's image tolerance.
 

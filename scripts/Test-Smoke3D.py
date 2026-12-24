@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -16,6 +16,8 @@ import RavenHost as host
 from RavenHost import check
 
 ROOT = Path(__file__).resolve().parent.parent
+# The live check owns the rule for which log lines are problems.
+diagnostics = runpy.run_path(str(ROOT / "scripts/Test-Live3D.py"))["diagnostics"]
 ORIGINAL_RULE = "return collected == total;"
 CHANGED_RULE = "return collected + 1 >= total;"
 
@@ -97,7 +99,7 @@ def main():
                                 stdout=output, stderr=subprocess.STDOUT).returncode
     text = log.read_bytes()
     sys.stdout.write(text.decode(errors="replace"))
-    check(status == 0 and not re.search(rb"VUID-|SYNC-HAZARD|Validation (Error|Warning)", text),
+    check(status == 0 and not diagnostics(text, False),
           f"3D smoke failed. See {log}.")
 
 

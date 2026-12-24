@@ -372,7 +372,7 @@ namespace Raven
 			m_PhysicalDevice.MaxPerSetDescriptors < bindless)
 			Log(LogLevel::Info, "The bindless set's " + std::to_string(bindless) + " descriptors exceed this driver's " +
 				"guaranteed " + std::to_string(m_PhysicalDevice.MaxPerSetDescriptors) + " per set; it creates the set " +
-				"anyway, and the validation layer reports VUID-vkCreateDescriptorSetLayout-support-09582");
+				"anyway, and the validation layer reports it as one known error (docs/MacOSBuild.md, Vulkan drivers)");
 
 		Log(LogLevel::Info,
 			"Queue families: graphics=" +
