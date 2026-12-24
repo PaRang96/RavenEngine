@@ -11,6 +11,7 @@
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
+#include "Raven/Components/AnimatorComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Core/JobSystem.hpp"
@@ -54,7 +55,7 @@ namespace Raven
 				registry.Register<ECS::InterpolateComponent>() && registry.Register<ECS::PresentationComponent>() &&
 				registry.Register<ECS::ColliderComponent>() &&
 				registry.Register<ECS::RigidBodyComponent>() &&
-				registry.Register<ECS::MoverComponent>();
+				registry.Register<ECS::MoverComponent>() && registry.Register<ECS::AnimatorComponent>();
 			if (!registered)
 				throw std::logic_error("An engine component conflicts with a registered layout");
 		}

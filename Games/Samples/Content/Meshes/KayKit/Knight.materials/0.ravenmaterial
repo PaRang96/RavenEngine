@@ -1,0 +1,9 @@
+raven-material 1
+id 94b2c2e4-31d5-41e7-b481-30ba9964db9a
+# glTF material "knight" of Knight.glb, written by the importer (docs/VisualQualityDesign.md, V2).
+base-color 1 1 1 1
+texture base-color c28faee0-af56-464c-9868-086b588d06b6 repeat
+metallic 0
+roughness 0.5
+occlusion-strength 0
+lit

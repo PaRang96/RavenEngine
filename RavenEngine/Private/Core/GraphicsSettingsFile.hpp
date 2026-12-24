@@ -12,8 +12,8 @@
 namespace Raven
 {
 	// The player's graphics settings in their profile (docs/VisualQualityDesign.md, V10; FD-33): one record in the
-	// text form, so people can read and fix it. The engine reads it at start-up and writes it when the game sets
-	// the settings.
+	// text form, so people can read and fix it. The engine reads it at start-up and writes it once a frame
+	// has been shown with the settings the game set (GameSession::SaveShownGraphics).
 	struct GraphicsSettingsRecord : ECS::Component
 	{
 		GraphicsQuality Quality = GraphicsQuality::High;

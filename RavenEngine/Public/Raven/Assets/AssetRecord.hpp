@@ -44,8 +44,9 @@ namespace Raven
 		AssetKind Kind = AssetKind::Unknown;
 		// Content-relative source path; registration does not read the file.
 		std::filesystem::path SourcePath;
-		// A part of a model file (docs/RenderingContentDesign.md, FD-23): the name path of its mesh node in
-		// the file, as the sidecar's part table records it. Empty for the whole file.
+		// Which asset of its file this is: a model part's name path (docs/RenderingContentDesign.md, FD-23), or
+		// an animation's clip name (docs/SkeletalAnimationDesign.md, T1), as the sidecar records them. Empty for
+		// the whole file, and for a model's skeleton.
 		std::string Part;
 	};
 }

@@ -10,6 +10,7 @@
 #include "Core/FrameTrace.hpp"
 #include "Audio/SoundEvent.hpp"
 
+#include "Physics/PhysicsWorld.hpp"
 #include "Physics/PickWorld.hpp"
 #include "Platform/PlatformLocale.hpp"
 #include "Text/StringTables.hpp"
@@ -534,14 +535,32 @@ namespace Raven
 		if (!settings.IsValid())
 			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, or a sharpening outside 0 to 1");
 		m_Renderer.SetGraphicsSettings(settings);
-		if (!m_UserData)
+		if (m_UserData)
+			m_UnsavedGraphics = settings;
+	}
+
+	void GameSession::SaveShownGraphics()
+	{
+		if (!m_UnsavedGraphics)
+			return;
+		const auto settings = *std::exchange(m_UnsavedGraphics, std::nullopt);
+		// The renderer went back to the settings before, and said so.
+		if (settings != m_Renderer.GetGraphicsSettings())
 			return;
 		GraphicsSettingsRecord record;
 		record.Quality = settings.Quality;
 		record.Smoothing = settings.Smoothing;
 		record.Sharpening = settings.Sharpening;
-		m_UserData->Set(GraphicsSettingsFile, record);
-		m_UserData->Save(GraphicsSettingsFile);
+		try
+		{
+			m_UserData->Set(GraphicsSettingsFile, record);
+			m_UserData->Save(GraphicsSettingsFile);
+		}
+		catch (const std::runtime_error& error)
+		{
+			// Rendering ends the process on an error, and a profile that cannot be written is not worth that.
+			Log(LogLevel::Error, std::string("Cannot save the graphics settings: ") + error.what());
+		}
 	}
 
 	UserDataStore& GameSession::GetUserData()
@@ -652,14 +671,17 @@ namespace Raven
 		static NoUi fixedUi(true);
 		auto& scene = GetScene();
 		const bool fixed = phase == SystemPhase::FixedUpdate;
+		const PhysicsQueries& physics = m_Physics ? static_cast<const PhysicsQueries&>(*m_Physics) : none;
+		if (m_Physics)
+			m_Physics->ReleaseQueryResults();
 		m_InFixedStep = fixed;
 		scene.UseSimulationIds(fixed);
 		if (fixed)
-			return SystemContext{ scene.GetAccess(), input, actions, stream, time, {}, m_Physics ? *m_Physics : none,
+			return SystemContext{ scene.GetAccess(), input, actions, stream, time, {}, physics,
 				m_Commands, *this, m_Random, fixedUi };
 		UI::Ui& ui = m_Ui ? static_cast<UI::Ui&>(*m_Ui) : static_cast<UI::Ui&>(noUi);
 		return SystemContext{ scene.GetAccess(), input, actions, stream, time, m_Picks,
-			m_Physics ? *m_Physics : none, m_Commands, *this, m_PresentationRandom, ui };
+			physics, m_Commands, *this, m_PresentationRandom, ui };
 	}
 
 	void GameSession::SetWorkers(JobSystem* workers) noexcept
@@ -1158,7 +1180,7 @@ namespace Raven
 	}
 
 	std::optional<VulkanContext::RenderedCameraView> GameSession::Render(VulkanContext& renderer, RenderWorld& world,
-		const InputState& input, std::span<const DebugLineVertex> debugLines, const VulkanContext::CameraViewBuilder* editorView)
+		const InputState& input, const DebugLineSet& debugLines, const VulkanContext::CameraViewBuilder* editorView)
 	{
 		auto& scene = GetScene();
 		const auto access = scene.GetAccess();
@@ -1193,6 +1215,7 @@ namespace Raven
 		ReportPresentedReloads(rendered.has_value());
 		if (!rendered)
 			return std::nullopt;
+		SaveShownGraphics();
 		m_CameraCut = false;
 		// Going back to the scene's camera from the editor's is a cut.
 		m_DrawnCamera = editorView ? ECS::Entity{} : camera;

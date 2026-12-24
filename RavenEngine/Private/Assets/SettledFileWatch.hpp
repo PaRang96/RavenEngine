@@ -81,22 +81,16 @@ namespace Raven
 			// Subscribe hashes the baseline itself unless the hashes cover all of it.
 			if (loadedBytes && loadedHash)
 				options.BaselineHashes = { *loadedHash };
-			// Import calls SetInputs on this subscription, so it starts only once stored (the order
-			// ShaderLibrary's programs use).
+			// The other inputs join before any import runs, since an import follows them too.
 			options.StartPaused = true;
 			m_Subscription = ReloadService::Subscribe(std::move(subscribed), *this, std::move(options));
-			FollowInputs(inputs);
+			if (auto followed = FollowInputs(inputs))
+				m_Subscription->SetInputs(std::move(*followed));
 			m_Subscription->SetPaused(false);
 		}
 
-		~SettledFileWatch()
-		{
-			// Destroying the subscription waits for an import in progress, which may still call
-			// SetInputs through m_Subscription; unique_ptr::reset clears the pointer before it deletes,
-			// so delete in place and release the pointer once the wait is over.
-			delete m_Subscription.get();
-			static_cast<void>(m_Subscription.release());
-		}
+		// Destroying the subscription first waits for an import in progress, which uses the other members.
+		~SettledFileWatch() { m_Subscription.reset(); }
 
 		SettledFileWatch(const SettledFileWatch&) = delete;
 		SettledFileWatch& operator=(const SettledFileWatch&) = delete;
@@ -124,14 +118,14 @@ namespace Raven
 					std::stop_token) { return decode(bytes, path); };
 		}
 
-		std::string Import(const ReloadSnapshot& snapshot, std::stop_token stop) override
+		std::string Import(const ReloadSnapshot& snapshot, [[maybe_unused]] ReloadImport& report, std::stop_token stop) override
 		{
 			m_Pending = m_Decode(snapshot.Contents.front(), m_Path, stop);
 			if constexpr (HasDecodeInputs<Data>)
 			{
 				// The snapshot holds this import's contents of the paths watched when it started.
 				const auto seen = m_Inputs;
-				FollowInputs(m_Pending->Inputs);
+				report.Inputs = FollowInputs(m_Pending->Inputs);
 				m_Pending->Inputs.assign(m_Inputs.begin() + 1, m_Inputs.end());
 				m_Pending->InputContents.clear();
 				for (const auto& path : m_Pending->Inputs)
@@ -156,17 +150,17 @@ namespace Raven
 			return paths;
 		}
 
-		// The subscription changes only when the list does.
-		void FollowInputs(const std::vector<std::filesystem::path>& others)
+		// The subscription's new inputs, only when the list changes.
+		std::optional<std::vector<ReloadInput>> FollowInputs(const std::vector<std::filesystem::path>& others)
 		{
 			auto paths = WatchedPaths(others);
 			if (paths == m_Inputs)
-				return;
+				return std::nullopt;
 			std::vector<ReloadInput> inputs;
 			for (const auto& path : paths)
 				inputs.push_back(ReloadInput{ path, m_Read });
 			m_Inputs = std::move(paths);
-			m_Subscription->SetInputs(std::move(inputs));
+			return inputs;
 		}
 
 		void Accept(const ReloadRecord&) override

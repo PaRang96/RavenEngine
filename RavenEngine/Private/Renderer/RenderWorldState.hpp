@@ -5,6 +5,7 @@
 #include "Raven/Renderer/MeshHandle.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
+#include "Renderer/SkinFrame.hpp"
 
 #include <array>
 #include <compare>
@@ -35,7 +36,7 @@ namespace Raven
 		// Index into the per-mesh draw groups and their mesh table entries.
 		std::uint32_t Group = 0;
 		std::uint32_t Material = 0;
-		// RAVEN_OBJECT_* bits (Shaders/Raven/Limits.hlsli): hidden, non-finite, no shadow, shadow only.
+		// RAVEN_OBJECT_* bits (Shaders/Raven/Limits.hlsli): hidden, non-finite, no shadow, shadow only, skinned.
 		std::uint32_t Flags = 0;
 		// The object's outline (docs/VisualQualityDesign.md, V8), 0 for none: the display color's sRGB bytes in bits
 		// 0-23, and RAVEN_OUTLINE_* fields in bits 24-31 (Shaders/Raven/Limits.hlsli).
@@ -92,10 +93,14 @@ namespace Raven
 	// Bit 4, which the shaders do not read: the editor hides the object (docs/EditorDesign.md, section 3.5), so it also
 	// carries bit 0; placement keeps it.
 	inline constexpr std::uint32_t GpuObjectEditorHidden = 16;
+	// Bit 5: the object draws vertices skinned this frame, which moved by themselves too, so its motion vectors read
+	// where they were (docs/SkeletalAnimationDesign.md, T6); placement keeps it.
+	inline constexpr std::uint32_t GpuObjectSkinned = 32;
 	// The shaders read the same bits (Raven/Limits.hlsli).
 	static_assert(GpuMaterialLit == RAVEN_MATERIAL_LIT && GpuMaterialCutout == RAVEN_MATERIAL_CUTOUT &&
 		GpuObjectHidden == RAVEN_OBJECT_HIDDEN && GpuObjectNonFinite == RAVEN_OBJECT_NON_FINITE &&
-		GpuObjectNoShadow == RAVEN_OBJECT_NO_SHADOW && GpuObjectShadowOnly == RAVEN_OBJECT_SHADOW_ONLY);
+		GpuObjectNoShadow == RAVEN_OBJECT_NO_SHADOW && GpuObjectShadowOnly == RAVEN_OBJECT_SHADOW_ONLY &&
+		GpuObjectSkinned == RAVEN_OBJECT_SKINNED);
 
 	// The key of a material without a file: the entity's inline MaterialComponent values. The color is
 	// compared by its bits, so equal values share an entry.
@@ -165,6 +170,9 @@ namespace Raven
 	{
 		DrawPipelineKey Pipeline;
 		MeshHandle Mesh;
+		// A skinned object draws vertices of its own, so it is alone in its group: its entity's index + 1. 0 for the
+		// groups that share a mesh (docs/SkeletalAnimationDesign.md, A3).
+		std::uint32_t Skin = 0;
 
 		bool operator==(const DrawGroupKey&) const = default;
 	};
@@ -175,11 +183,12 @@ namespace Raven
 		{
 			const auto pipeline = std::size_t{ key.Pipeline.Shader } << 32 ^ std::size_t{ key.Pipeline.Kind } << 24 ^
 				std::size_t{ key.Pipeline.Blend } << 16 ^ std::size_t{ key.Pipeline.Cull } << 8 ^ key.Pipeline.Offset;
-			return std::hash<MeshHandle>{}(key.Mesh) ^ pipeline * 0x9e3779b97f4a7c15ull;
+			return std::hash<MeshHandle>{}(key.Mesh) ^ (pipeline ^ std::size_t{ key.Skin } * 0xff51afd7ed558ccdull) *
+				0x9e3779b97f4a7c15ull;
 		}
 	};
 
-	// One draw group: the objects of one (pipeline, mesh), drawn by one indirect command.
+	// One draw group: the objects of one (pipeline, mesh), or one skinned object, drawn by one indirect command.
 	struct DrawGroup
 	{
 		DrawGroupKey Key;
@@ -286,9 +295,21 @@ namespace Raven
 		// the instance regions.
 		std::uint64_t LayoutRevision = 0;
 		std::uint64_t CountRevision = 0;
+		// LayoutRevision's changes to groups that share a mesh. A character coming or going only adds or removes what
+		// stands at its place, so GI's copies of the world do not start again for it (VulkanGpuScene::Changes).
+		std::uint64_t SharedLayoutRevision = 0;
 		// The mesh reference each slot resolved, parallel to Objects, so a Tint write never
 		// re-resolves its mesh.
 		std::vector<AssetRef<MeshAsset>> MeshRefs;
+
+		// The frame's skinned meshes (docs/SkeletalAnimationDesign.md, A3), which SkinnedMeshes::Update writes before
+		// Sync; Sync moves their objects into groups of their own and back.
+		SkinFrame Skins;
+		// Per entity index, its position in Skins.Meshes as of the last Sync, or NoSlot.
+		std::vector<std::uint32_t> SkinOfIndex;
+		// The entities SkinOfIndex names, and those it named before; both kept so a steady scene allocates nothing.
+		std::vector<ECS::Entity> SkinnedEntities;
+		std::vector<ECS::Entity> SkinnedBefore;
 
 		void MarkDirty(std::uint32_t slot)
 		{

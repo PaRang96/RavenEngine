@@ -41,7 +41,9 @@ namespace Raven
 		// reloads: the editor's own save never replaces the world it saved. Callable from any thread, before the write.
 		RAVEN_API void ExpectWrite(std::vector<std::byte> bytes);
 		// While held, a change to the active scene's file waits instead of reloading (unsaved edits in the editor). A
-		// later change replaces the waiting one, and one that brings back what this process wrote drops it.
+		// later change replaces the waiting one, and one that brings back what this process wrote drops it. A project
+		// that moves the scene to another file is followed at once, and the new file's content waits the same way.
+		// Update's restart and next, Load and Restart replace the world all the same: the caller asks first.
 		RAVEN_API void SetReloadHeld(bool held) noexcept;
 		RAVEN_API bool HasHeldReload() const noexcept;
 		// The waiting change is forgotten: the world stays as it is until the file changes again.

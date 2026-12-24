@@ -3,6 +3,7 @@
 #include "Raven/Core/Api.hpp"
 
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/SkinVertex.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/Assets/AssetId.hpp"
@@ -64,9 +65,10 @@ namespace Raven
 		RAVEN_API const VulkanMesh* ResolveMesh(MeshHandle mesh) const noexcept;
 
 		// Managed resources are borrowed only while their owner holds the handle. Release invalidates
-		// the handle immediately; submitted GPU work retains the required native resources.
+		// the handle immediately; submitted GPU work retains the required native resources. A skinned
+		// mesh brings joints and weights for every vertex.
 		RAVEN_API MeshHandle CreateManagedMesh(std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices);
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
 		RAVEN_API TextureHandle CreateManagedTexture(const TextureDesc& description, TextureUse use = TextureUse::Content);
 		// A material shader's pipeline (docs/RenderingContentDesign.md, B0 contract 7): returns the key that
 		// draws with it, the same for one asset across its reloads. The pipeline is built before the next
@@ -105,7 +107,8 @@ namespace Raven
 
 		// The quality tier and anti-aliasing (docs/VisualQualityDesign.md, T15, V10). A change applies from the next
 		// frame: the frame renderer and its render graph are built again, after the GPU has finished the frames in
-		// flight; a change of anti-aliasing also builds its pipelines again. Call it between frames.
+		// flight; a change of anti-aliasing also builds its pipelines again. Settings this GPU cannot build are given up
+		// for the last ones it built, with a warning. Call it between frames.
 		RAVEN_API void SetGraphicsSettings(const GraphicsSettings& settings);
 		RAVEN_API GraphicsSettings GetGraphicsSettings() const noexcept;
 
@@ -140,11 +143,11 @@ namespace Raven
 		// B0 contract 4); null draws none, and its mesh handles and textures must belong to this context.
 		// Meshes and opaque and cut-out sprites are culled and drawn on the GPU; blended sprites follow,
 		// in ascending layer and order, then far-to-near camera depth, with first appearance breaking ties.
-		// Debug lines (vertex pairs) are drawn depth-tested against the scene; the overlay's screen-space
+		// Debug lines (vertex pairs) are drawn depth-tested against the scene, then those drawn on top; the overlay's screen-space
 		// quads are drawn last, after its texture regions are written (docs/UIDesign.md, section 4).
 		RAVEN_API std::optional<RenderedCameraView> DrawFrame(const CameraViewBuilder& buildView,
 			RenderWorld* world, const SceneLighting& lighting = {},
-			std::span<const DebugLineVertex> debugLines = {}, const OverlayFrame& overlay = {});
+			const DebugLineSet& debugLines = {}, const OverlayFrame& overlay = {});
 		// The element of a texture in the bindless array that overlay quads name; zero (white) when
 		// the handle does not resolve.
 		RAVEN_API std::uint32_t GetBindlessIndex(TextureHandle texture) const noexcept;

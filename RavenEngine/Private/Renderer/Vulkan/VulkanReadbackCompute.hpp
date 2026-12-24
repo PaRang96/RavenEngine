@@ -4,6 +4,7 @@
 #include "Renderer/Vulkan/ShaderInterface.hpp"
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 
 #include <array>
 #include <cstddef>
@@ -40,8 +41,8 @@ namespace Raven
 
 		// The interface a program of such a pass is checked against.
 		static ShaderInterface GetInterface(std::vector<std::uint32_t> constantOffsets, std::array<std::uint32_t, 3> localSize);
-		// Frames in flight keep the previous pipeline (R3).
-		void ReplacePipeline(std::span<const std::uint32_t> words);
+		// Builds the pipeline and adds its swap; frames in flight keep the previous one (R3).
+		void PreparePipeline(std::span<const std::uint32_t> words, VulkanPipelineSwaps& swaps);
 
 		// Outside rendering: reduces an image of this size with these push constants into the slot's words.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, std::span<const std::byte> constants,

@@ -25,6 +25,8 @@ namespace Raven
 	//   kind texture|mesh|audio
 	//   color-space srgb|linear      (textures)
 	//   part "<name path>" <uuid>    (models: one per mesh node, FD-23)
+	//   skeleton <uuid>              (models with joints: docs/SkeletalAnimationDesign.md, T1)
+	//   clip "<name>" <uuid>         (models with joints: one per animation, named as NameClips names them)
 	// Unknown keys are skipped with a warning, so later importer settings never break older readers.
 	struct SidecarPart
 	{
@@ -40,6 +42,10 @@ namespace Raven
 		// A model's parts in file order; a part no longer in the file keeps its line, so a rename can be
 		// repaired by writing the new name path on it.
 		std::vector<SidecarPart> Parts;
+		// A model's skeleton, and its clips in file order (Path is the clip's name); like parts, a clip no longer in
+		// the file keeps its line.
+		std::optional<AssetId> Skeleton;
+		std::vector<SidecarPart> Clips;
 	};
 
 	inline constexpr std::string_view SidecarExtension = ".ravenasset";
@@ -73,6 +79,17 @@ namespace Raven
 	// keeps its ID, a new one gets a new ID, and a recorded part the file lacks is kept and reported. A
 	// file with one mesh keeps no table unless it already had one: its own ID is that mesh.
 	RAVEN_API PartTableUpdate UpdatePartTable(const Sidecar& sidecar, const std::vector<std::string>& parts);
+
+	struct ClipTableUpdate : PartTableUpdate
+	{
+		bool AddedSkeleton = false;
+		// The sidecar records a skeleton the file no longer has; its line is kept.
+		bool MissingSkeleton = false;
+	};
+
+	// The same for a model's skeleton and clips (docs/SkeletalAnimationDesign.md, T1): a file with joints gets a
+	// skeleton ID and one per clip, derived as parts' are; a file without joints records no clips.
+	RAVEN_API ClipTableUpdate UpdateClipTable(const Sidecar& sidecar, bool skeleton, const std::vector<std::string>& clips);
 	// A stable asset ID derived from another and a name, in UUIDv4 form: a model's parts, materials and
 	// images get the same IDs on every machine that imports the same file (docs/VisualQualityDesign.md, V-E).
 	RAVEN_API AssetId DeriveAssetId(AssetId base, std::string_view name);

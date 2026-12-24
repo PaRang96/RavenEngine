@@ -1,0 +1,13 @@
+raven-asset 1
+id edceba5b-5111-475e-81d4-1acc08807e6f
+kind mesh
+part "Rig_Medium/Knight_ArmLeft" 41789199-ee78-417f-a50a-9358e741d97c
+part "Rig_Medium/Knight_ArmRight" f3d0ab5a-47ac-446a-8536-b71b30957fb6
+part "Rig_Medium/Knight_Body" 44d59532-9aa9-45c7-98b1-a049c1342706
+part "Rig_Medium/Knight_Cape" fa03d334-3b6e-4c1a-ba1c-72391931a7d7
+part "Rig_Medium/Knight_Head" ebec1c34-c200-481c-acf5-b296c61bdc9c
+part "Rig_Medium/Knight_Helmet" 14244a3b-5a9d-4b73-a5ff-e2969a925232
+part "Rig_Medium/Knight_HelmetVisor" 0b909f17-96b5-4742-a53f-57b1889b4ec9
+part "Rig_Medium/Knight_LegLeft" 2631fa5e-9e4b-47b3-9cbc-db2cc59d9084
+part "Rig_Medium/Knight_LegRight" d65820e1-abda-4f28-a721-f256d7d0813e
+skeleton 532d922e-097a-49b1-828e-f29e506afa7c

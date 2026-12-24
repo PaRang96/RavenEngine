@@ -251,11 +251,14 @@ namespace Raven
 	void VulkanFrameRenderer::ReplaceDebugLinePipeline(std::span<const std::uint32_t> vertex,
 		std::span<const std::uint32_t> fragment)
 	{
-		auto candidate = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
-			m_DepthFormat,
-			m_FrameLayout, vertex, fragment);
+		auto tested = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
+			m_DepthFormat, m_FrameLayout, vertex, fragment, false);
+		auto onTop = std::make_shared<const VulkanDebugLinePipeline>(m_DeviceOwner, SceneColorFormat, SceneMotionFormat,
+			m_DepthFormat, m_FrameLayout, vertex, fragment, true);
 		m_Timeline.Retire(std::move(m_Pipelines.DebugLines));
-		m_Pipelines.DebugLines = std::move(candidate);
+		m_Timeline.Retire(std::move(m_Pipelines.DebugLinesOnTop));
+		m_Pipelines.DebugLines = std::move(tested);
+		m_Pipelines.DebugLinesOnTop = std::move(onTop);
 	}
 
 	void VulkanFrameRenderer::ReplaceOverlayPipeline(std::span<const std::uint32_t> vertex,
@@ -268,28 +271,35 @@ namespace Raven
 		m_Pipelines.Overlay = std::move(candidate);
 	}
 
-	void VulkanFrameRenderer::ReplaceToneMapPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareToneMapPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, GetToneMapFormat(),
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(ToneMapConstants)), "tone map");
-		m_Timeline.Retire(std::move(m_Pipelines.ToneMap));
-		m_Pipelines.ToneMap = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.ToneMap));
+			m_Pipelines.ToneMap = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceSkyPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareSkyPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		// Inside the scene pass: the scene's color, motion and depth.
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, SceneColorFormat,
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(SkyConstants)), "sky",
 			VulkanFullscreenPipeline::SceneTargets{ SceneMotionFormat, m_DepthFormat, m_FrameLayout });
-		m_Timeline.Retire(std::move(m_Pipelines.Sky));
-		m_Pipelines.Sky = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Sky));
+			m_Pipelines.Sky = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> edges, std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend)
+	void VulkanFrameRenderer::PrepareSmaaPipelines(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> edges, std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend,
+		VulkanPipelineSwaps& swaps)
 	{
 		const auto layout = m_Bindless.GetBindlessLayout();
 		constexpr auto bytes = static_cast<std::uint32_t>(sizeof(SmaaConstants));
@@ -300,30 +310,58 @@ namespace Raven
 			layout, vertex, weights, bytes, "SMAA weights");
 		candidate->Blend = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, m_OutputFormat, layout, vertex,
 			blend, bytes, "SMAA blend");
-		m_Timeline.Retire(std::move(m_Pipelines.Smaa));
-		m_Pipelines.Smaa = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Smaa));
+			m_Pipelines.Smaa = std::move(next);
+		});
 	}
 
-	void VulkanFrameRenderer::ReplaceTemporalPipeline(std::span<const std::uint32_t> vertex,
-		std::span<const std::uint32_t> fragment)
+	void VulkanFrameRenderer::PrepareTemporalPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment, VulkanPipelineSwaps& swaps)
 	{
 		// The resolved image keeps the scene's HDR format.
 		auto candidate = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, SceneColorFormat,
 			m_Bindless.GetBindlessLayout(), vertex, fragment, static_cast<std::uint32_t>(sizeof(TemporalConstants)),
 			"temporal anti-aliasing");
-		m_Timeline.Retire(std::move(m_Pipelines.Temporal));
-		m_Pipelines.Temporal = std::move(candidate);
+		swaps.Add([this, next = std::move(candidate)]() mutable
+		{
+			m_Timeline.Retire(std::move(m_Pipelines.Temporal));
+			m_Pipelines.Temporal = std::move(next);
+		});
+	}
+
+	void VulkanFrameRenderer::CreatePipelines(const Shaders& shaders, const Pipelines* reuse)
+	{
+		if (reuse && reuse->Set.IsComplete() && reuse->Smoothing == m_AntiAliasing.Mode &&
+			reuse->OutputFormat == m_OutputFormat && reuse->DepthFormat == m_DepthFormat)
+		{
+			// Resizing keeps the attachment formats, so the existing pipelines remain valid.
+			m_Pipelines = reuse->Set;
+			return;
+		}
+		UseLitPipelines(GetLitPipelineFactory().Create(shaders.Lit));
+		ReplaceSpritePipelines(shaders.SpriteVertex, shaders.SpriteFragment);
+		ReplaceDebugLinePipeline(shaders.DebugLineVertex, shaders.DebugLineFragment);
+		ReplaceOverlayPipeline(shaders.OverlayVertex, shaders.OverlayFragment);
+		VulkanPipelineSwaps fullScreen;
+		PrepareToneMapPipeline(shaders.ToneMapVertex, shaders.ToneMapFragment, fullScreen);
+		PrepareTemporalPipeline(shaders.ToneMapVertex, shaders.TemporalFragment, fullScreen);
+		PrepareSmaaPipelines(shaders.ToneMapVertex, shaders.SmaaEdgesFragment, shaders.SmaaWeightsFragment,
+			shaders.SmaaBlendFragment, fullScreen);
+		PrepareSkyPipeline(shaders.ToneMapVertex, shaders.SkyFragment, fullScreen);
+		fullScreen.Commit();
 	}
 
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 		const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
+		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 		VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 		VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 		const Pipelines* reuse)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
-		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
+		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_Skinning(skinning), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
 		  m_Voxels(voxels), m_Probes(probes),
 		  m_AntiAliasing(antiAliasing), m_SceneArea(sceneArea), m_Extent(sceneArea.extent),
@@ -347,22 +385,7 @@ namespace Raven
 			m_DepthFormat = SelectDepthFormat(physicalDevice);
 			m_Voxels.UseSceneFormats(SceneColorFormat, SceneMotionFormat, m_DepthFormat);
 			m_Probes.UseSceneFormats(SceneColorFormat, SceneMotionFormat, m_DepthFormat);
-			if (reuse && reuse->Set.IsComplete() && reuse->Smoothing == m_AntiAliasing.Mode &&
-				reuse->OutputFormat == m_OutputFormat && reuse->DepthFormat == m_DepthFormat)
-				// Resizing keeps the attachment formats, so the existing pipelines remain valid.
-				m_Pipelines = reuse->Set;
-			else
-			{
-				UseLitPipelines(GetLitPipelineFactory().Create(shaders.Lit));
-				ReplaceSpritePipelines(shaders.SpriteVertex, shaders.SpriteFragment);
-				ReplaceDebugLinePipeline(shaders.DebugLineVertex, shaders.DebugLineFragment);
-				ReplaceOverlayPipeline(shaders.OverlayVertex, shaders.OverlayFragment);
-				ReplaceToneMapPipeline(shaders.ToneMapVertex, shaders.ToneMapFragment);
-				ReplaceTemporalPipeline(shaders.ToneMapVertex, shaders.TemporalFragment);
-				ReplaceSmaaPipelines(shaders.ToneMapVertex, shaders.SmaaEdgesFragment, shaders.SmaaWeightsFragment,
-					shaders.SmaaBlendFragment);
-				ReplaceSkyPipeline(shaders.ToneMapVertex, shaders.SkyFragment);
-			}
+			CreatePipelines(shaders, reuse);
 
 			m_ImageCount = swapchain.GetImages().size();
 			if (m_ImageCount != swapchain.GetImageViews().size())
@@ -519,10 +542,15 @@ namespace Raven
 		m_OutlineTiles = graph.AddImage({ "Outline tiles", OutlineFormat, {}, VulkanOutlines::TileTexels });
 	}
 
-	// Uploads, culling, the local lights' clusters and the sky's maps: compute work before any drawing.
+	// Characters' vertices, uploads, culling, the local lights' clusters and the sky's maps: compute work before any
+	// drawing.
 	void VulkanFrameRenderer::AddPreparePasses()
 	{
 		auto& graph = *m_Graph;
+		// Characters are skinned once, for every pass that draws them (docs/SkeletalAnimationDesign.md, A3).
+		graph.AddPass({ "Skinning", {}, std::nullopt, false, {},
+			[this](const VulkanRenderGraph::PassContext& context) { m_Skinning.Record(context.Commands, context.Slot); } });
+		m_PreparePass = graph.GetPassNames().size();
 		graph.AddPass({ "Prepare", {}, std::nullopt, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordPrepare(context); } });
 
@@ -922,9 +950,11 @@ namespace Raven
 		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
 		const auto uniform = std::as_bytes(std::span(&frameData, 1));
 		const auto lines = std::as_bytes(queue.DebugLines);
+		const auto linesOnTop = std::as_bytes(queue.DebugLinesOnTop);
 		const auto overlay = std::as_bytes(queue.Overlay);
-		VkDeviceSize required = VulkanUploadRing::Align(VulkanUploadRing::Align(
-			VulkanUploadRing::Align(uniform.size()) + lines.size()) + overlay.size()) + m_Scene.GetPlannedBytes();
+		VkDeviceSize required = VulkanUploadRing::Align(VulkanUploadRing::Align(VulkanUploadRing::Align(
+			VulkanUploadRing::Align(uniform.size()) + lines.size()) + linesOnTop.size()) + overlay.size()) +
+			m_Scene.GetPlannedBytes() + m_Skinning.GetPlannedBytes();
 		for (const auto& upload : queue.Uploads)
 			required += VulkanUploadRing::Align(upload.Pixels.size());
 		required += (1 + MaxShadowCascades) * VulkanUploadRing::Align(MaxShadowCullPlanes * sizeof(Vec4));
@@ -951,6 +981,7 @@ namespace Raven
 		offsets.Voxelized = voxelized;
 		offsets.Probed = probed;
 		offsets.DebugLines = frame.Ring.Push(lines);
+		offsets.DebugLinesOnTop = frame.Ring.Push(linesOnTop);
 		offsets.Overlay = frame.Ring.Push(overlay);
 		offsets.Uploads.clear();
 		for (const auto& upload : queue.Uploads)
@@ -979,7 +1010,8 @@ namespace Raven
 			const auto box = m_Voxels.GetCullPlanes(*offsets.Voxelized);
 			offsets.VoxelPlanes = frame.Ring.Push(std::as_bytes(std::span(box)));
 		}
-		m_Scene.Upload(m_FrameIndex, frame.Ring);
+		m_Skinning.Upload(m_FrameIndex, frame.Ring);
+		m_Scene.Upload(m_FrameIndex, frame.Ring, m_Skinning);
 		return offsets;
 	}
 
@@ -1283,11 +1315,15 @@ namespace Raven
 				m_Probes.RecordView(commands, recording.Bindless, frameSet, constants);
 			}
 		}
-		// Developer lines last, tested against the depth of the scene (FD-32 collider view).
+		// Developer lines last, tested against the depth of the scene (FD-32 collider view), then those drawn over it
+		// (the joint view).
 		const auto& queue = *recording.Queue;
 		if (!queue.DebugLines.empty() && view != RenderView::Overdraw)
 			m_Pipelines.DebugLines->Record(commands, frameSet, recording.Slot->Ring.Get(), recording.Offsets->DebugLines,
 				static_cast<std::uint32_t>(queue.DebugLines.size()));
+		if (!queue.DebugLinesOnTop.empty() && view != RenderView::Overdraw)
+			m_Pipelines.DebugLinesOnTop->Record(commands, frameSet, recording.Slot->Ring.Get(),
+				recording.Offsets->DebugLinesOnTop, static_cast<std::uint32_t>(queue.DebugLinesOnTop.size()));
 	}
 
 	void VulkanFrameRenderer::ForgetChangedLight(const FrameUniformData& frameData, std::span<const LocalLight> lights)
@@ -1558,7 +1594,7 @@ namespace Raven
 					metrics->Gpu += m_PassTimes[pass];
 					metrics->GpuPasses[pass] = m_PassTimes[pass];
 				}
-				metrics->GpuCull = m_PassTimes.empty() ? 0.0 : m_PassTimes.front();
+				metrics->GpuCull = m_PreparePass < m_PassTimes.size() ? m_PassTimes[m_PreparePass] : 0.0;
 			}
 			frame.TimestampFrame = 0;
 			// Culled on the GPU; the slot's last submitted frame reports its visible count.
@@ -1619,6 +1655,7 @@ namespace Raven
 			"vkQueueSubmit2KHR");
 		m_Timeline.MarkSubmitted();
 		frame.Submitted = value;
+		m_Skinning.Commit();
 		m_Scene.Commit(m_FrameIndex, timed);
 		if (offsets.Voxelized)
 			m_Voxels.Submitted(*offsets.Voxelized);

@@ -93,6 +93,8 @@ namespace Raven
 			{ DeveloperInput::StopPlay, Key::F8, Modifier::Control },
 			{ DeveloperInput::StepFixed, Key::F9 },
 			{ DeveloperInput::ToggleColliders, Key::F10 },
+			// Shift+F10 wins over F10, as Shift+F8 does over F8.
+			{ DeveloperInput::ToggleJoints, Key::F10, Modifier::Shift },
 			// Ctrl+F5 and Ctrl+F9 win over F5 and F9, as Shift+F8 does over F8.
 			{ DeveloperInput::QuickSave, Key::F5, Modifier::Control },
 			{ DeveloperInput::QuickLoad, Key::F9, Modifier::Control },

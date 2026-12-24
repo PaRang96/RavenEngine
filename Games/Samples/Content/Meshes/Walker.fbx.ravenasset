@@ -1,0 +1,6 @@
+raven-asset 1
+id f2ad3f04-44b2-4bda-918e-4a93661f7bd8
+kind mesh
+skeleton 548e0126-ff60-4ebe-8ed2-ecd87c13740a
+clip "Walk" 83d691aa-fba6-4232-856d-c8f272ac7236
+clip "Idle" c2c7e4ef-c6c1-4baf-ba2c-447b705c69d0

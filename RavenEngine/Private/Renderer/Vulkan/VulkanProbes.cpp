@@ -234,7 +234,7 @@ namespace Raven
 					writes[index].pImageInfo = &images[index - 1];
 			}
 			vkUpdateDescriptorSets(m_Device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-			ReplacePipelines(programs);
+			VulkanPipelineSwaps::Apply([&](VulkanPipelineSwaps& swaps) { PreparePipelines(programs, swaps); });
 		}
 		catch (...)
 		{
@@ -377,45 +377,55 @@ namespace Raven
 		return result;
 	}
 
-	void VulkanProbes::ReplacePipelines(const Programs& programs)
+	void VulkanProbes::PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps)
 	{
 		if (!m_Available)
 			return;
+		std::shared_ptr<Pipelines> update;
 		if (!programs.Trace.empty() || !programs.Blend.empty())
 		{
 			if (programs.Trace.empty() || programs.Blend.empty())
 				throw std::invalid_argument("The probe update pipelines are built from both their programs");
-			auto next = std::make_shared<Pipelines>();
-			next->Device = m_Device;
-			next->Trace = CreateComputePipeline(m_DeviceOwner, m_UpdateLayout, programs.Trace,
+			update = std::make_shared<Pipelines>();
+			update->Device = m_Device;
+			update->Trace = CreateComputePipeline(m_DeviceOwner, m_UpdateLayout, programs.Trace,
 				"vkCreateComputePipelines (probe trace)");
-			next->Blend = CreateComputePipeline(m_DeviceOwner, m_UpdateLayout, programs.Blend,
+			update->Blend = CreateComputePipeline(m_DeviceOwner, m_UpdateLayout, programs.Blend,
 				"vkCreateComputePipelines (probe blend)");
-			if (m_Pipelines)
-				m_Timeline.Retire(std::move(m_Pipelines));
-			m_Pipelines = std::move(next);
 		}
 		const std::array<std::span<const std::uint32_t>, SurfacePasses> surfacePrograms{ programs.Light,
 			programs.Reflections };
+		std::array<std::shared_ptr<const SurfacePipeline>, SurfacePasses> surfaces{};
 		for (std::size_t pass = 0; pass < SurfacePasses; ++pass)
 		{
 			if (surfacePrograms[pass].empty())
 				continue;
-			auto& surface = m_Surfaces[pass];
 			auto next = std::make_shared<SurfacePipeline>();
 			next->Device = m_Device;
-			next->Handle = CreateComputePipeline(m_DeviceOwner, surface.Layout, surfacePrograms[pass],
+			next->Handle = CreateComputePipeline(m_DeviceOwner, m_Surfaces[pass].Layout, surfacePrograms[pass],
 				"vkCreateComputePipelines (probe surfaces)");
-			if (surface.Pipeline)
-				m_Timeline.Retire(std::move(surface.Pipeline));
-			surface.Pipeline = std::move(next);
+			surfaces[pass] = std::move(next);
 		}
-		if (!programs.ViewVertex.empty())
-			m_ViewVertex.assign(programs.ViewVertex.begin(), programs.ViewVertex.end());
-		if (!programs.ViewFragment.empty())
-			m_ViewFragment.assign(programs.ViewFragment.begin(), programs.ViewFragment.end());
-		if (!programs.ViewVertex.empty() || !programs.ViewFragment.empty())
-			BuildViewPipeline();
+		auto view = PrepareView(programs.ViewVertex, programs.ViewFragment);
+		swaps.Add([this, nextUpdate = std::move(update), nextSurfaces = std::move(surfaces),
+			nextView = std::move(view)]() mutable
+		{
+			if (nextUpdate)
+			{
+				if (m_Pipelines)
+					m_Timeline.Retire(std::move(m_Pipelines));
+				m_Pipelines = std::move(nextUpdate);
+			}
+			for (std::size_t pass = 0; pass < SurfacePasses; ++pass)
+				if (nextSurfaces[pass])
+				{
+					if (m_Surfaces[pass].Pipeline)
+						m_Timeline.Retire(std::move(m_Surfaces[pass].Pipeline));
+					m_Surfaces[pass].Pipeline = std::move(nextSurfaces[pass]);
+				}
+			if (nextView)
+				UseView(std::move(*nextView));
+		});
 	}
 
 	void VulkanProbes::UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth)
@@ -427,10 +437,40 @@ namespace Raven
 		BuildViewPipeline();
 	}
 
+
+	std::optional<VulkanProbes::PreparedView> VulkanProbes::PrepareView(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment) const
+	{
+		if (vertex.empty() && fragment.empty())
+			return std::nullopt;
+		PreparedView view;
+		view.Vertex = vertex.empty() ? m_ViewVertex : std::vector<std::uint32_t>(vertex.begin(), vertex.end());
+		view.Fragment = fragment.empty() ? m_ViewFragment : std::vector<std::uint32_t>(fragment.begin(), fragment.end());
+		view.Pipeline = CreateViewPipeline(view.Vertex, view.Fragment);
+		return view;
+	}
+
+	void VulkanProbes::UseView(PreparedView view) noexcept
+	{
+		m_ViewVertex = std::move(view.Vertex);
+		m_ViewFragment = std::move(view.Fragment);
+		if (!view.Pipeline)
+			return;
+		if (m_View)
+			m_Timeline.Retire(std::move(m_View));
+		m_View = std::move(view.Pipeline);
+	}
+
 	void VulkanProbes::BuildViewPipeline()
 	{
-		if (m_SceneFormats[2] == VK_FORMAT_UNDEFINED || m_ViewVertex.empty() || m_ViewFragment.empty())
-			return;
+		UseView({ m_ViewVertex, m_ViewFragment, CreateViewPipeline(m_ViewVertex, m_ViewFragment) });
+	}
+
+	std::shared_ptr<const VulkanProbes::ViewPipeline> VulkanProbes::CreateViewPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment) const
+	{
+		if (m_SceneFormats[2] == VK_FORMAT_UNDEFINED || vertex.empty() || fragment.empty())
+			return nullptr;
 		auto next = std::make_shared<ViewPipeline>(m_DeviceOwner);
 		// The probes' own set for their state words (the age view).
 		const std::array<VkDescriptorSetLayout, 3> sets{ m_Bindless.GetBindlessLayout(), m_FrameLayout, m_Layout };
@@ -442,8 +482,8 @@ namespace Raven
 		GraphicsPipelineDesc pipeline;
 		pipeline.Label = "probe view";
 		pipeline.Layout = next->Handles.Layout;
-		pipeline.VertexWords = m_ViewVertex;
-		pipeline.FragmentWords = m_ViewFragment;
+		pipeline.VertexWords = vertex;
+		pipeline.FragmentWords = fragment;
 		pipeline.ColorFormats = colors;
 		pipeline.ColorWrites = writes;
 		// The spheres' own depth against the scene's (reverse-Z: nearer is larger).
@@ -452,9 +492,7 @@ namespace Raven
 		pipeline.DepthWrite = true;
 		pipeline.DepthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL;
 		next->Handles.Pipeline = CreateGraphicsPipeline(m_DeviceOwner, pipeline);
-		if (m_View)
-			m_Timeline.Retire(std::move(m_View));
-		m_View = std::move(next);
+		return next;
 	}
 
 	VulkanProbes::Plan VulkanProbes::PlanFrame(const GlobalIlluminationView& view, std::uint32_t cascades,

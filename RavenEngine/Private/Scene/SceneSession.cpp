@@ -32,6 +32,7 @@ namespace Raven
 		using Watcher = SettledFileWatch<std::vector<std::byte>>;
 		struct Candidate
 		{
+			// Null for one that only follows the scene to another file (Follow).
 			std::unique_ptr<Scene> World;
 			std::unique_ptr<Watcher> Watch;
 			SceneDescription Description;
@@ -56,16 +57,27 @@ namespace Raven
 			Publish(Prepare(*first, Project.GetCatalog()));
 		}
 
-		Candidate Prepare(const SceneDescription& description, const AssetCatalog& catalog,
-			std::optional<std::vector<std::byte>> bytes = std::nullopt)
+		Candidate Open(const SceneDescription& description, std::optional<std::vector<std::byte>> bytes = std::nullopt) const
 		{
 			Candidate candidate;
 			candidate.Description = description;
 			candidate.Path = ResolveAssetPath(Project.GetContentRoot(), description.SourcePath);
 			candidate.Bytes = bytes ? std::move(*bytes) : ReadScene(candidate.Path);
+			return candidate;
+		}
+
+		Candidate Prepare(const SceneDescription& description, const AssetCatalog& catalog,
+			std::optional<std::vector<std::byte>> bytes = std::nullopt)
+		{
+			auto candidate = Open(description, std::move(bytes));
 			candidate.World = Build(candidate.Bytes, candidate.Path, catalog);
 			if (!candidate.World)
 				throw std::runtime_error("Scene factory returned no world");
+			return WatchFile(std::move(candidate));
+		}
+
+		Candidate WatchFile(Candidate candidate) const
+		{
 			if (Project.IsWatching())
 				candidate.Watch = std::make_unique<Watcher>(candidate.Path, "scene", ImporterVersion::Scene, ReadScene,
 					DecodeSnapshot, candidate.Bytes);
@@ -76,19 +88,26 @@ namespace Raven
 
 		void Publish(Candidate candidate)
 		{
+			Active.swap(candidate.World);
+			Follow(candidate);
+			Content = std::move(candidate.Bytes);
+			Log(LogLevel::Info, "Loaded level '" + PathToUtf8(Path.filename()) + "'");
+			if (Watch)
+				Log(LogLevel::Info, "Watching scene " + PathToUtf8(Path));
+		}
+
+		// The session takes the candidate's description, file and watch; the active world stays.
+		void Follow(Candidate& candidate)
+		{
 			{
 				const std::scoped_lock lock(WrittenMutex);
 				Written.reset();
 			}
 			Released = false;
 			HeldReported = false;
-			Active.swap(candidate.World);
 			Watch.swap(candidate.Watch);
 			std::swap(Description, candidate.Description);
 			Path.swap(candidate.Path);
-			Log(LogLevel::Info, "Loaded level '" + PathToUtf8(Path.filename()) + "'");
-			if (Watch)
-				Log(LogLevel::Info, "Watching scene " + PathToUtf8(Path));
 		}
 
 		bool UpdateProject(SceneProjectDefinition& candidate)
@@ -102,20 +121,42 @@ namespace Raven
 				throw std::runtime_error("Cannot remove the active scene; switch away first");
 			SceneDescription nextDescription = *scene;
 			auto resources = Project.GetAssets().PrepareCatalog(candidate.Catalog);
-			std::optional<Candidate> world;
+			// The scene moved to another file. While reloads are held its world stays, and content that differs from what
+			// it came from waits, like any other change to the file.
+			const bool keepWorld = Held && !Released;
+			std::optional<Candidate> moved;
 			if (ResolveAssetPath(Project.GetContentRoot(), scene->SourcePath) != Path)
-				world = Prepare(*scene, candidate.Catalog);
-			if (!Project.IsCurrent(candidate) || !resources.IsCurrent() || (world && ReadScene(world->Path) != world->Bytes))
+				moved = keepWorld ? WatchFile(Open(*scene)) : Prepare(*scene, candidate.Catalog);
+			if (!Project.IsCurrent(candidate) || !resources.IsCurrent() || (moved && ReadScene(moved->Path) != moved->Bytes))
 				throw std::runtime_error("Project save was superseded while preparing its replacement");
 			resources.Commit();
 			Project.Commit(candidate);
-			if (world)
-				Publish(std::move(*world));
+			const bool replaced = moved && moved->World;
+			if (replaced)
+				Publish(std::move(*moved));
+			else if (moved)
+			{
+				// Before Follow, which forgets what was written. A save its watch has not confirmed yet counts too.
+				bool same = moved->Bytes == Content;
+				{
+					const std::scoped_lock lock(WrittenMutex);
+					same = same || Written == moved->Bytes;
+				}
+				Follow(*moved);
+				if (same)
+				{
+					PendingScene.reset();
+					Content = std::move(moved->Bytes);
+				}
+				else
+					PendingScene = std::move(moved->Bytes);
+				Log(LogLevel::Info, "The project moved the open scene to " + PathToUtf8(Path) + "; its world is kept");
+			}
 			else
 				std::swap(Description, nextDescription);
 			Log(LogLevel::Info, "Published project metadata; " +
 				Project.ReportPublished(std::chrono::steady_clock::now() - start));
-			return world.has_value();
+			return replaced;
 		}
 
 		SceneProject& Project;
@@ -133,6 +174,9 @@ namespace Raven
 		// What this process wrote to the active scene's file last (ExpectWrite); written by the editor's save job.
 		std::mutex WrittenMutex;
 		std::optional<std::vector<std::byte>> Written;
+		// The file's content that is settled: loaded into the world, confirmed as written from it, or refused by the
+		// user's choice to keep theirs. A moved file that holds it has nothing to ask about.
+		std::vector<std::byte> Content;
 		bool Held = false;
 		bool Released = false;
 		bool HeldReported = false;
@@ -163,6 +207,8 @@ namespace Raven
 
 	void SceneSession::DropHeldReload() noexcept
 	{
+		if (m_Impl->PendingScene)
+			m_Impl->Content = std::move(*m_Impl->PendingScene);
 		m_Impl->PendingScene.reset();
 		m_Impl->HeldReported = false;
 		m_Impl->Released = false;
@@ -247,8 +293,14 @@ namespace Raven
 					}
 					// The file holds what this process wrote: the world is what was saved, and a change that waited
 					// is gone from the file.
+					// A choice to load covers the change it answered, not another one.
+					if (written || m_Impl->PendingScene != bytes)
+						m_Impl->Released = false;
 					if (written)
+					{
 						m_Impl->PendingScene.reset();
+						m_Impl->Content = std::move(*bytes);
+					}
 					else
 						m_Impl->PendingScene = std::move(bytes);
 					m_Impl->HeldReported = false;
@@ -302,6 +354,7 @@ namespace Raven
 				{
 					m_Impl->PendingScene.reset();
 					m_Impl->HeldReported = false;
+					m_Impl->Released = false;
 					return false;
 				}
 				// The summary comes from the watch that saw the save; publishing replaces it.
@@ -324,7 +377,12 @@ namespace Raven
 				Log(LogLevel::Warning, "Cannot replace scene/project; keeping the active world until the file changes: " +
 					std::string(error.what()));
 			m_Impl->ReportedError = error.what();
-			m_Impl->PendingScene.reset();
+			// A project change that failed says nothing about a scene change waiting for the user's choice.
+			if (!m_Impl->PendingProject || !m_Impl->Held)
+			{
+				m_Impl->PendingScene.reset();
+				m_Impl->Released = false;
+			}
 			m_Impl->PendingProject.reset();
 			m_Impl->RetryAfter = {};
 		}

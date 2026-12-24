@@ -107,6 +107,7 @@ namespace Raven
 			state.GroupOfKey.clear();
 			state.MeshRefs.clear();
 			++state.LayoutRevision;
+			++state.SharedLayoutRevision;
 			++state.CountRevision;
 			for (std::size_t dense = 0; dense < m_Meshes.Count; ++dense)
 			{
@@ -121,6 +122,46 @@ namespace Raven
 				if (Owned(entity) && m_Worlds.Find(entity) != Pool::NoIndex)
 					AddSprite(entity);
 			}
+		}
+
+		// Notes which entities the frame's skins belong to, before any object is written, so that a new character's
+		// object starts in its own group.
+		void MapSkins()
+		{
+			auto& state = m_State;
+			std::swap(state.SkinnedBefore, state.SkinnedEntities);
+			for (const auto entity : state.SkinnedBefore)
+				state.SkinOfIndex[IndexOf(entity)] = RenderWorld::State::NoSlot;
+			state.SkinnedEntities.clear();
+			for (std::uint32_t skin = 0; skin < state.Skins.Meshes.size(); ++skin)
+			{
+				const auto entity = state.Skins.Meshes[skin].Entity;
+				const auto index = IndexOf(entity);
+				if (index >= state.SkinOfIndex.size())
+					state.SkinOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
+				state.SkinnedEntities.push_back(entity);
+				state.SkinOfIndex[index] = skin;
+			}
+		}
+
+		// Moves the objects whose mesh began or stopped being skinned into the group that fits.
+		void RegroupSkins()
+		{
+			auto& state = m_State;
+			const auto regroup = [&](Entity entity)
+			{
+				const auto index = IndexOf(entity);
+				const auto slot = index < state.SlotOfIndex.size() ? state.SlotOfIndex[index] : RenderWorld::State::NoSlot;
+				if (slot == RenderWorld::State::NoSlot || !(state.Entities[slot] == entity))
+					return;
+				const auto& key = state.Groups[state.Objects[slot].Group].Key;
+				if (key.Skin != SkinKey(entity, key.Mesh))
+					Write(slot, false, false, false, true);
+			};
+			for (const auto entity : state.SkinnedBefore)
+				regroup(entity);
+			for (const auto entity : state.SkinnedEntities)
+				regroup(entity);
 		}
 
 		// Brings one entity's slots in line with its current components.
@@ -422,6 +463,24 @@ namespace Raven
 				state.DirtyFlags.resize(state.Objects.size());
 		}
 
+		void ChangeLayout(const DrawGroupKey& key) noexcept
+		{
+			++m_State.LayoutRevision;
+			if (key.Skin == 0)
+				++m_State.SharedLayoutRevision;
+		}
+
+		// DrawGroupKey::Skin of an entity drawing `mesh`: not 0 while a character's pose moves that mesh.
+		std::uint32_t SkinKey(Entity entity, MeshHandle mesh) const noexcept
+		{
+			const auto index = IndexOf(entity);
+			const auto skin = index < m_State.SkinOfIndex.size() ? m_State.SkinOfIndex[index] : RenderWorld::State::NoSlot;
+			if (skin == RenderWorld::State::NoSlot || mesh.IsNull())
+				return 0;
+			const auto& skinned = m_State.Skins.Meshes[skin];
+			return skinned.Entity == entity && skinned.Mesh == mesh ? index + 1 : 0;
+		}
+
 		// The group of a key, adding one (from the free list first) for a new key.
 		std::uint32_t FindGroup(const DrawGroupKey& key, float offsetBound = 0.0f)
 		{
@@ -432,7 +491,7 @@ namespace Raven
 				if (state.Groups[found->second].OffsetBound != offsetBound)
 				{
 					state.Groups[found->second].OffsetBound = offsetBound;
-					++state.LayoutRevision;
+					ChangeLayout(key);
 				}
 				return found->second;
 			}
@@ -448,7 +507,7 @@ namespace Raven
 			if (!state.FreeGroups.empty() && state.FreeGroups.back() == group)
 				state.FreeGroups.pop_back();
 			state.Groups[group] = { key, 0, offsetBound, true };
-			++state.LayoutRevision;
+			ChangeLayout(key);
 			return group;
 		}
 
@@ -469,8 +528,8 @@ namespace Raven
 			{
 				// The slot is not reused; it stays retired.
 			}
+			ChangeLayout(entry.Key);
 			entry = {};
-			++state.LayoutRevision;
 		}
 
 		// A free table slot, its entry live and empty.
@@ -810,7 +869,8 @@ namespace Raven
 		void Place(GpuObjectData& object, const Mat4& world) const noexcept
 		{
 			const bool hidden = (object.Flags & GpuObjectEditorHidden) != 0 || !IsDrawable(world);
-			object.Flags = (object.Flags & (GpuObjectShadowBits | GpuObjectEditorHidden)) | (hidden ? GpuObjectHidden : 0u);
+			object.Flags = (object.Flags & (GpuObjectShadowBits | GpuObjectEditorHidden | GpuObjectSkinned)) |
+				(hidden ? GpuObjectHidden : 0u);
 			for (std::size_t row = 0; row < 3; ++row)
 				object.WorldRows[row] = { world(row, 0), world(row, 1), world(row, 2), world(row, 3) };
 			// Only drawable lit objects pay for the normal matrix. A collapsed or out-of-range
@@ -864,7 +924,7 @@ namespace Raven
 				pipeline.Offset = bound > 0.0f ? 1 : 0;
 				// Cut-out materials draw with the pipeline that discards (docs/VisualQualityDesign.md, V2).
 				pipeline.Blend = (state.Materials[material].Flags & GpuMaterialCutout) != 0 ? DrawBlendCutout : DrawBlendOpaque;
-				group = FindGroup({ pipeline, handle }, bound);
+				group = FindGroup({ pipeline, handle, SkinKey(entity, handle) }, bound);
 				reference = mesh.Mesh;
 			}
 			if (added)
@@ -886,7 +946,8 @@ namespace Raven
 			const auto marks = MarksOf(entity);
 			object.Flags = (mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
 				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u) |
-				((marks & RenderWorld::State::MarkHidden) != 0 ? GpuObjectEditorHidden : 0u);
+				((marks & RenderWorld::State::MarkHidden) != 0 ? GpuObjectEditorHidden : 0u) |
+				(state.Groups[group].Key.Skin != 0 ? GpuObjectSkinned : 0u);
 			// The outline (V8), which the count of outlined objects follows.
 			const auto outline = m_Outlines.Find(entity);
 			const auto outlineWord = (marks & RenderWorld::State::MarkSelected) != 0 ? state.SelectionOutline :
@@ -1080,7 +1141,10 @@ namespace Raven
 		bool rebuild = false;
 		if (state.Source != &scene || state.Registry != &registry || state.SceneId != scene.m_SceneId)
 		{
+			// This frame's skins were written for the new scene.
+			auto skins = std::move(state.Skins);
 			Clear();
+			state.Skins = std::move(skins);
 			state.Source = &scene;
 			state.Registry = &registry;
 			state.SceneId = scene.m_SceneId;
@@ -1109,6 +1173,7 @@ namespace Raven
 		state.Since = registry.AdvanceChangeTick();
 
 		RenderWorldSync sync(state, registry, resolveAsset, resolveMesh, resolveShader);
+		sync.MapSkins();
 		if (rebuild)
 		{
 			state.Remarked.clear();
@@ -1126,6 +1191,7 @@ namespace Raven
 		sync.ApplyTicks(since, workers);
 		if (!state.PendingMeshes.empty())
 			sync.RetryPendingMeshes();
+		sync.RegroupSkins();
 		sync.RefreshMaterials();
 	}
 }

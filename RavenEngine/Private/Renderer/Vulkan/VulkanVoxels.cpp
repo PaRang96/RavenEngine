@@ -127,7 +127,7 @@ namespace Raven
 			m_Zeros = std::make_unique<VulkanBuffer>(device, VkDeviceSize{ Resolution } * Resolution * Resolution *
 				sizeof(std::uint32_t), VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 				VulkanBuffer::Mapping::DeviceLocal);
-			ReplacePipelines(programs);
+			VulkanPipelineSwaps::Apply([&](VulkanPipelineSwaps& swaps) { PreparePipelines(programs, swaps); });
 		}
 		catch (...)
 		{
@@ -232,10 +232,11 @@ namespace Raven
 		return result;
 	}
 
-	void VulkanVoxels::ReplacePipelines(const Programs& programs)
+	void VulkanVoxels::PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps)
 	{
 		if (!m_Available)
 			return;
+		std::shared_ptr<Pipelines> voxelize;
 		if (!programs.VoxelizeVertex.empty() || !programs.VoxelizeFragment.empty())
 		{
 			if (programs.VoxelizeVertex.empty() || programs.VoxelizeFragment.empty())
@@ -250,20 +251,23 @@ namespace Raven
 			desc.VertexWords = programs.VoxelizeVertex;
 			desc.FragmentWords = programs.VoxelizeFragment;
 			desc.VertexInputs = VoxelizeVertexInputs();
-			auto next = std::make_shared<Pipelines>();
-			next->Voxelize = std::make_shared<const VulkanColorPipeline>(m_DeviceOwner, desc);
+			voxelize = std::make_shared<Pipelines>();
+			voxelize->Voxelize = std::make_shared<const VulkanColorPipeline>(m_DeviceOwner, desc);
 			desc.Cutout = true;
-			next->VoxelizeCutout = std::make_shared<const VulkanColorPipeline>(m_DeviceOwner, desc);
-			if (m_Pipelines)
-				m_Timeline.Retire(std::move(m_Pipelines));
-			m_Pipelines = std::move(next);
+			voxelize->VoxelizeCutout = std::make_shared<const VulkanColorPipeline>(m_DeviceOwner, desc);
 		}
-		if (!programs.ViewVertex.empty())
-			m_ViewVertex.assign(programs.ViewVertex.begin(), programs.ViewVertex.end());
-		if (!programs.ViewFragment.empty())
-			m_ViewFragment.assign(programs.ViewFragment.begin(), programs.ViewFragment.end());
-		if (!programs.ViewVertex.empty() || !programs.ViewFragment.empty())
-			BuildViewPipeline();
+		auto view = PrepareView(programs.ViewVertex, programs.ViewFragment);
+		swaps.Add([this, nextVoxelize = std::move(voxelize), nextView = std::move(view)]() mutable
+		{
+			if (nextVoxelize)
+			{
+				if (m_Pipelines)
+					m_Timeline.Retire(std::move(m_Pipelines));
+				m_Pipelines = std::move(nextVoxelize);
+			}
+			if (nextView)
+				UseView(std::move(*nextView));
+		});
 	}
 
 	void VulkanVoxels::UseSceneFormats(VkFormat color, VkFormat motion, VkFormat depth)
@@ -275,10 +279,40 @@ namespace Raven
 		BuildViewPipeline();
 	}
 
+
+	std::optional<VulkanVoxels::PreparedView> VulkanVoxels::PrepareView(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment) const
+	{
+		if (vertex.empty() && fragment.empty())
+			return std::nullopt;
+		PreparedView view;
+		view.Vertex = vertex.empty() ? m_ViewVertex : std::vector<std::uint32_t>(vertex.begin(), vertex.end());
+		view.Fragment = fragment.empty() ? m_ViewFragment : std::vector<std::uint32_t>(fragment.begin(), fragment.end());
+		view.Pipeline = CreateViewPipeline(view.Vertex, view.Fragment);
+		return view;
+	}
+
+	void VulkanVoxels::UseView(PreparedView view) noexcept
+	{
+		m_ViewVertex = std::move(view.Vertex);
+		m_ViewFragment = std::move(view.Fragment);
+		if (!view.Pipeline)
+			return;
+		if (m_View)
+			m_Timeline.Retire(std::move(m_View));
+		m_View = std::move(view.Pipeline);
+	}
+
 	void VulkanVoxels::BuildViewPipeline()
 	{
-		if (m_SceneFormats[2] == VK_FORMAT_UNDEFINED || m_ViewVertex.empty() || m_ViewFragment.empty())
-			return;
+		UseView({ m_ViewVertex, m_ViewFragment, CreateViewPipeline(m_ViewVertex, m_ViewFragment) });
+	}
+
+	std::shared_ptr<const VulkanVoxels::ViewPipeline> VulkanVoxels::CreateViewPipeline(std::span<const std::uint32_t> vertex,
+		std::span<const std::uint32_t> fragment) const
+	{
+		if (m_SceneFormats[2] == VK_FORMAT_UNDEFINED || vertex.empty() || fragment.empty())
+			return nullptr;
 		auto next = std::make_shared<ViewPipeline>(m_DeviceOwner);
 		// Set 2 is the scene's layout only so that the voxels stay at set 3, as in the voxelize pipelines.
 		const std::array<VkDescriptorSetLayout, 4> sets{ m_BindlessLayout, m_FrameLayout, m_SceneLayout, m_Layout };
@@ -290,8 +324,8 @@ namespace Raven
 		GraphicsPipelineDesc pipeline;
 		pipeline.Label = "voxel view";
 		pipeline.Layout = next->Handles.Layout;
-		pipeline.VertexWords = m_ViewVertex;
-		pipeline.FragmentWords = m_ViewFragment;
+		pipeline.VertexWords = vertex;
+		pipeline.FragmentWords = fragment;
 		pipeline.ColorFormats = colors;
 		pipeline.ColorWrites = writes;
 		// The view's own depth replaces the scene's: every pixel is written, nearest voxel or far plane.
@@ -300,9 +334,7 @@ namespace Raven
 		pipeline.DepthWrite = true;
 		pipeline.DepthCompare = VK_COMPARE_OP_ALWAYS;
 		next->Handles.Pipeline = CreateGraphicsPipeline(m_DeviceOwner, pipeline);
-		if (m_View)
-			m_Timeline.Retire(std::move(m_View));
-		m_View = std::move(next);
+		return next;
 	}
 
 	float VulkanVoxels::VoxelSize(std::uint32_t level) noexcept

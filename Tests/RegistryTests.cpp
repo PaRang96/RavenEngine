@@ -238,6 +238,65 @@ namespace
 		RAVEN_CHECK(!registry.CheckMigration(std::span(&next, 1)).empty());
 	}
 
+	// A reload that keeps the layout replaces what is outside it: defaults, old names and flags (docs/HotReloadDesign.md,
+	// H6, metadata and late renames).
+	void MetadataReplaced()
+	{
+		Registry registry;
+		const auto entity = registry.Create();
+		Health value;
+		value.Value = 5.0f;
+		RAVEN_CHECK(registry.Add(entity, value));
+		auto next = SchemaOf<Health>();
+		const float changed = 42.0f;
+		std::memcpy(next.Defaults.data() + next.Fields[0].Offset, &changed, sizeof(changed));
+		next.OldNames = { "RavenTests::Vitality" };
+		RAVEN_CHECK(registry.Migrate(std::span(&next, 1)).empty() && registry.RegisterSchema(next));
+		const auto* registered = registry.FindSchema(Health::TypeId);
+		RAVEN_CHECK(registered && registered->Defaults == next.Defaults && registered->OldNames == next.OldNames);
+		// Values already held stay as they are.
+		RAVEN_CHECK(registry.Read(entity, value) && value.Value == 5.0f);
+	}
+
+	// An old name added after the renamed type was already registered under its new name still moves the values, but
+	// only while that loses nothing.
+	void LateRename()
+	{
+		auto unnamed = SchemaOf<Next::Health>();
+		unnamed.OldNames.clear();
+		const auto named = SchemaOf<Next::Health>();
+		Health value;
+		value.Value = 5.0f;
+
+		Registry registry;
+		const auto entity = registry.Create();
+		RAVEN_CHECK(registry.Add(entity, value));
+		RAVEN_CHECK(registry.Migrate(std::span(&unnamed, 1)).empty() && registry.RegisterSchema(unnamed));
+		RAVEN_CHECK(registry.CountComponents(Health::TypeId) == 1 && registry.CountComponents(Next::Health::TypeId) == 0);
+		const auto reports = registry.Migrate(std::span(&named, 1));
+		RAVEN_CHECK(reports.size() == 1 && reports[0].Elements == 1);
+		Next::Health migrated;
+		RAVEN_CHECK(registry.Read(entity, migrated) && migrated.Points == 5.0f && migrated.Armor == 5.0f);
+		RAVEN_CHECK(!registry.FindSchema(Health::TypeId) && registry.CountComponents(Next::Health::TypeId) == 1);
+
+		// Both types hold values: refused, and both keep theirs.
+		Registry both;
+		const auto older = both.Create();
+		const auto newer = both.Create();
+		RAVEN_CHECK(both.Add(older, value) && both.RegisterSchema(unnamed) && both.Add(newer, Next::Health{}));
+		RAVEN_CHECK(!both.CheckMigration(std::span(&named, 1)).empty());
+		RAVEN_CHECK_THROWS(both.Migrate(std::span(&named, 1)));
+		RAVEN_CHECK(both.Has<Health>(older) && both.Has<Next::Health>(newer));
+
+		// The old type is still declared, so it is not renamed.
+		Registry declared;
+		const auto kept = declared.Create();
+		RAVEN_CHECK(declared.Add(kept, value));
+		const std::array schemas{ SchemaOf<Health>(), named };
+		RAVEN_CHECK(declared.CheckMigration(schemas).empty() && declared.Migrate(schemas).empty());
+		RAVEN_CHECK(declared.Read(kept, value) && value.Value == 5.0f);
+	}
+
 	bool Contains(const std::vector<Entity>& entities, Entity entity)
 	{
 		return std::find(entities.begin(), entities.end(), entity) != entities.end();
@@ -567,5 +626,7 @@ int main()
 		FieldTables();
 		Migration();
 		AmbiguousAliases();
+		MetadataReplaced();
+		LateRename();
 	});
 }

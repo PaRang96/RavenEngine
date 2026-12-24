@@ -21,6 +21,7 @@ namespace Raven
 		// Initial pool sizes cover the samples and the 4,000-mesh benchmark without growth.
 		constexpr std::uint32_t InitialVertices = 1u << 16;
 		constexpr std::uint32_t InitialIndices = 1u << 18;
+		constexpr std::uint32_t InitialSkins = 1u << 14;
 
 		std::span<const ColorVertex> ValidateMesh(std::span<const ColorVertex> vertices,
 			std::span<const std::uint32_t> indices)
@@ -111,10 +112,17 @@ namespace Raven
 			pool.Free.insert(next, freed);
 		}
 
+		// A pool buffer a larger one replaced, whose contents are still to be copied.
+		struct Outgrown
+		{
+			std::shared_ptr<const VulkanBuffer> Buffer;
+			std::uint32_t Capacity = 0;
+		};
+
 		// Allocates first fit, growing the pool when no range fits. A grown pool keeps the old buffer
 		// in outgrown so the caller can copy its contents and retire it.
 		std::uint32_t Allocate(const VulkanDevice& device, VulkanMeshPool::Pool& pool, std::uint32_t count,
-			std::shared_ptr<const VulkanBuffer>& outgrown, std::uint32_t& outgrownCapacity)
+			Outgrown& outgrown)
 		{
 			if (const auto first = TakeFirstFit(pool, count))
 				return *first;
@@ -124,8 +132,7 @@ namespace Raven
 			const auto capacity = static_cast<std::uint32_t>(std::min<std::uint64_t>(pool.MaxElements,
 				std::max<std::uint64_t>(std::uint64_t{ pool.Capacity } * 2, std::uint64_t{ pool.Capacity } + count)));
 			auto buffer = CreatePoolBuffer(device, pool, capacity);
-			outgrown = std::exchange(pool.Buffer, std::move(buffer));
-			outgrownCapacity = pool.Capacity;
+			outgrown = { std::exchange(pool.Buffer, std::move(buffer)), pool.Capacity };
 			GiveBack(pool, { pool.Capacity, capacity - pool.Capacity });
 			pool.Capacity = capacity;
 			const auto first = TakeFirstFit(pool, count);
@@ -134,102 +141,183 @@ namespace Raven
 			return *first;
 		}
 
+		void TryGiveBack(VulkanMeshPool::Pool& pool, VulkanMeshPool::Range freed) noexcept
+		{
+			try
+			{
+				GiveBack(pool, freed);
+			}
+			catch (...)
+			{
+				// Only a failed free-list insertion gets here; the range stays unused until shutdown.
+			}
+		}
+
+		void KeepOutgrown(VulkanUploadBatch& uploads, std::span<const Outgrown> outgrown)
+		{
+			for (const auto& old : outgrown)
+				if (old.Buffer)
+					uploads.Keep(old.Buffer);
+		}
+
+		// Orders the batch's copies after earlier use of the pools, then copies each outgrown buffer into its pool.
+		void RecordGrowth(const VulkanDeviceCommands& vk, VkCommandBuffer commands, std::span<const VulkanMeshPool::Pool> pools,
+			std::span<const Outgrown> outgrown)
+		{
+			// Earlier uploads and frames may still write or read the pools, including freed ranges; skinning reads and
+			// writes the vertex pool.
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR |
+				VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT_KHR,
+				VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+				VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+			bool grown = false;
+			for (std::size_t pool = 0; pool < pools.size(); ++pool)
+			{
+				if (!outgrown[pool].Buffer)
+					continue;
+				grown = true;
+				const VkBufferCopy region{ 0, 0, pools[pool].ElementSize * outgrown[pool].Capacity };
+				vkCmdCopyBuffer(commands, outgrown[pool].Buffer->Get(), pools[pool].Buffer->Get(), 1, &region);
+			}
+			// A grown pool's copied free space may overlap the new ranges.
+			if (grown)
+				RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+					VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+		}
+
+		// Later uploads in the same batch may reuse or grow the pools; the batch's closing barrier makes the copies
+		// visible to vertex input and skinning.
+		void RecordCopied(const VulkanDeviceCommands& vk, VkCommandBuffer commands)
+		{
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+				VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+		}
+
+		// How many palette entries the influences name. Every vertex has some, and one for each.
+		std::uint32_t CountPalette(std::span<const ColorVertex> vertices, std::span<const SkinVertex> skin)
+		{
+			if (skin.empty())
+				return 0;
+			if (skin.size() != vertices.size())
+				throw std::invalid_argument("A skinned mesh needs joints and weights for every vertex");
+			std::uint32_t entries = 0;
+			for (const auto& vertex : skin)
+				for (std::size_t slot = 0; slot < vertex.Joints.size(); ++slot)
+					if (vertex.Weights[slot] != 0)
+						entries = std::max(entries, vertex.Joints[slot] + 1u);
+			return entries;
+		}
+
+		// Rendering thread only, like the pool.
+		std::uint64_t NextMeshId() noexcept
+		{
+			static std::uint64_t next = 0;
+			return ++next;
+		}
 	}
 
-	VulkanMeshPool::VulkanMeshPool(const VulkanDevice& device)
+	VulkanMeshPool::VulkanMeshPool(const VulkanDevice& device, VkDeviceSize maxStorageRange)
 		: m_DeviceOwner(device)
 	{
+		const auto within = [maxStorageRange](VkDeviceSize elementSize, std::uint32_t most)
+		{
+			return static_cast<std::uint32_t>(std::min<VkDeviceSize>(most, maxStorageRange / elementSize));
+		};
 		// vkCmdDrawIndexed takes a signed vertex offset.
-		m_Vertices = CreatePool(device, sizeof(ColorVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-			static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()), InitialVertices);
+		m_Vertices = CreatePool(device, sizeof(ColorVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			within(sizeof(ColorVertex), static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())), InitialVertices);
 		m_Indices = CreatePool(device, sizeof(std::uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
 			std::numeric_limits<std::uint32_t>::max(), InitialIndices);
+		m_Skins = CreatePool(device, sizeof(SkinVertex), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			within(sizeof(SkinVertex), std::numeric_limits<std::uint32_t>::max()), InitialSkins);
 	}
 
-	VulkanMeshPool::Ranges VulkanMeshPool::Upload(VulkanUploadBatch& uploads,
-		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices)
+	VulkanMeshPool::Ranges VulkanMeshPool::Upload(VulkanUploadBatch& uploads, std::span<const ColorVertex> vertices,
+		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
 	{
-		const auto vertexBytes = std::as_bytes(vertices);
-		const auto indexBytes = std::as_bytes(indices);
+		const std::array parts{ std::as_bytes(vertices), std::as_bytes(indices), std::as_bytes(skin) };
 		// Everything that can fail before submission runs before the pools change, or on copies.
-		auto staging = std::make_shared<const VulkanBuffer>(m_DeviceOwner, static_cast<VkDeviceSize>(vertexBytes.size() + indexBytes.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		VkDeviceSize stagingBytes = 0;
+		for (const auto part : parts)
+			stagingBytes += part.size();
+		auto staging = std::make_shared<const VulkanBuffer>(m_DeviceOwner, stagingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 			VulkanBuffer::Mapping::Persistent);
-		std::memcpy(staging->GetMapped(), vertexBytes.data(), vertexBytes.size());
-		std::memcpy(staging->GetMapped() + vertexBytes.size(), indexBytes.data(), indexBytes.size());
-
-		auto vertexPool = m_Vertices;
-		auto indexPool = m_Indices;
-		std::shared_ptr<const VulkanBuffer> outgrownVertices, outgrownIndices;
-		std::uint32_t outgrownVertexCapacity = 0, outgrownIndexCapacity = 0;
-		const auto vertexCount = static_cast<std::uint32_t>(vertices.size());
-		const auto indexCount = static_cast<std::uint32_t>(indices.size());
-		const auto firstVertex = Allocate(m_DeviceOwner, vertexPool, vertexCount,
-			outgrownVertices, outgrownVertexCapacity);
-		const auto firstIndex = Allocate(m_DeviceOwner, indexPool, indexCount,
-			outgrownIndices, outgrownIndexCapacity);
+		std::array<Pool, 3> pools{ m_Vertices, m_Indices, m_Skins };
+		std::array<Outgrown, 3> outgrown;
+		const std::array counts{ static_cast<std::uint32_t>(vertices.size()), static_cast<std::uint32_t>(indices.size()),
+			static_cast<std::uint32_t>(skin.size()) };
+		std::array<std::uint32_t, 3> first{};
+		VkDeviceSize written = 0;
+		for (std::size_t part = 0; part < parts.size(); ++part)
+		{
+			if (counts[part] == 0)
+				continue;
+			std::memcpy(staging->GetMapped() + written, parts[part].data(), parts[part].size());
+			written += parts[part].size();
+			first[part] = Allocate(m_DeviceOwner, pools[part], counts[part], outgrown[part]);
+		}
 
 		// The keep list grows before anything is recorded, so recording cannot fail halfway.
 		uploads.Keep(staging);
-		if (outgrownVertices)
-			uploads.Keep(outgrownVertices);
-		if (outgrownIndices)
-			uploads.Keep(outgrownIndices);
+		KeepOutgrown(uploads, outgrown);
 		const auto commands = uploads.Record();
-		const auto& vk = m_DeviceOwner.GetCommands();
-		constexpr VkPipelineStageFlags2KHR geometryInput =
-			VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT_KHR;
-		// Earlier uploads and frames may still write or read the pools, including freed ranges.
-		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | geometryInput, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-			VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
-		const auto copyOutgrown = [commands](const std::shared_ptr<const VulkanBuffer>& outgrown,
-			const Pool& pool, std::uint32_t capacity)
+		RecordGrowth(m_DeviceOwner.GetCommands(), commands, pools, outgrown);
+		VkDeviceSize read = 0;
+		for (std::size_t part = 0; part < parts.size(); ++part)
 		{
-			if (!outgrown)
-				return;
-			const VkBufferCopy region{ 0, 0, pool.ElementSize * capacity };
-			vkCmdCopyBuffer(commands, outgrown->Get(), pool.Buffer->Get(), 1, &region);
-		};
-		copyOutgrown(outgrownVertices, vertexPool, outgrownVertexCapacity);
-		copyOutgrown(outgrownIndices, indexPool, outgrownIndexCapacity);
-		// A grown pool's copied free space may overlap the new ranges.
-		if (outgrownVertices || outgrownIndices)
-			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-				VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
-		const VkBufferCopy vertexCopy{ 0, vertexPool.ElementSize * firstVertex, vertexBytes.size() };
-		vkCmdCopyBuffer(commands, staging->Get(), vertexPool.Buffer->Get(), 1, &vertexCopy);
-		const VkBufferCopy indexCopy{ vertexBytes.size(), indexPool.ElementSize * firstIndex, indexBytes.size() };
-		vkCmdCopyBuffer(commands, staging->Get(), indexPool.Buffer->Get(), 1, &indexCopy);
-		// Later uploads in the same batch may reuse or grow the pools; the batch's closing barrier makes
-		// the copies visible to vertex input.
-		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
-			VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+			if (counts[part] == 0)
+				continue;
+			const VkBufferCopy region{ read, pools[part].ElementSize * first[part], parts[part].size() };
+			vkCmdCopyBuffer(commands, staging->Get(), pools[part].Buffer->Get(), 1, &region);
+			read += parts[part].size();
+		}
+		RecordCopied(m_DeviceOwner.GetCommands(), commands);
 
 		// Committed: nothing below throws.
-		m_Vertices = std::move(vertexPool);
-		m_Indices = std::move(indexPool);
-		return { static_cast<std::int32_t>(firstVertex), vertexCount, firstIndex, indexCount };
+		m_Vertices = std::move(pools[0]);
+		m_Indices = std::move(pools[1]);
+		m_Skins = std::move(pools[2]);
+		return { static_cast<std::int32_t>(first[0]), counts[0], first[1], counts[1], first[2], counts[2] };
+	}
+
+	std::uint32_t VulkanMeshPool::ReserveVertices(VulkanUploadBatch& uploads, std::uint32_t count)
+	{
+		std::array<Pool, 1> pools{ m_Vertices };
+		std::array<Outgrown, 1> outgrown;
+		const auto first = Allocate(m_DeviceOwner, pools[0], count, outgrown[0]);
+		if (outgrown[0].Buffer)
+		{
+			KeepOutgrown(uploads, outgrown);
+			const auto commands = uploads.Record();
+			RecordGrowth(m_DeviceOwner.GetCommands(), commands, pools, outgrown);
+			RecordCopied(m_DeviceOwner.GetCommands(), commands);
+		}
+		m_Vertices = std::move(pools[0]);
+		return first;
+	}
+
+	void VulkanMeshPool::FreeVertices(std::uint32_t first, std::uint32_t count) noexcept
+	{
+		TryGiveBack(m_Vertices, { first, count });
 	}
 
 	void VulkanMeshPool::Free(const Ranges& ranges) noexcept
 	{
-		try
-		{
-			GiveBack(m_Vertices, { static_cast<std::uint32_t>(ranges.VertexOffset), ranges.VertexCount });
-			GiveBack(m_Indices, { ranges.FirstIndex, ranges.IndexCount });
-		}
-		catch (...)
-		{
-			// Only a failed free-list insertion gets here; the range stays unused until shutdown.
-		}
+		TryGiveBack(m_Vertices, { static_cast<std::uint32_t>(ranges.VertexOffset), ranges.VertexCount });
+		TryGiveBack(m_Indices, { ranges.FirstIndex, ranges.IndexCount });
+		if (ranges.SkinCount != 0)
+			TryGiveBack(m_Skins, { ranges.FirstSkin, ranges.SkinCount });
 	}
 
 	VulkanMeshData::VulkanMeshData(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices)
+		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
 		: m_Pool(pool),
 		  PickVertices(PickPositions(ValidateMesh(vertices, indices))),
 		  PickIndices(indices.begin(), indices.end()),
 		  LocalBounds(CalculateMeshBounds(vertices, indices)),
-		  Ranges(pool.Upload(uploads, vertices, indices))
+		  PaletteSize(CountPalette(vertices, skin)),
+		  Id(NextMeshId()),
+		  Ranges(pool.Upload(uploads, vertices, indices, skin))
 	{
 	}
 
@@ -239,8 +327,8 @@ namespace Raven
 	}
 
 	VulkanMesh::VulkanMesh(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices)
-		: m_Data(std::make_shared<const VulkanMeshData>(pool, uploads, vertices, indices))
+		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
+		: m_Data(std::make_shared<const VulkanMeshData>(pool, uploads, vertices, indices, skin))
 	{
 	}
 }

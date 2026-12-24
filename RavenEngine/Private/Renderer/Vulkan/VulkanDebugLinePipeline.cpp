@@ -10,7 +10,7 @@ namespace Raven
 {
 	VulkanDebugLinePipeline::VulkanDebugLinePipeline(const VulkanDevice& device, VkFormat colorFormat, VkFormat motionFormat,
 		VkFormat depthFormat, VkDescriptorSetLayout frameLayout, std::span<const std::uint32_t> vertexWords,
-		std::span<const std::uint32_t> fragmentWords)
+		std::span<const std::uint32_t> fragmentWords, bool onTop)
 		: m_Handles(device)
 	{
 		if (frameLayout == VK_NULL_HANDLE)
@@ -28,7 +28,7 @@ namespace Raven
 		const std::array<VkPipelineColorBlendAttachmentState, 2> writes{ WriteColor(),
 			WriteColor(VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT) };
 		GraphicsPipelineDesc desc;
-		desc.Label = "debug lines";
+		desc.Label = onTop ? "debug lines on top" : "debug lines";
 		desc.Layout = m_Handles.Layout;
 		desc.VertexWords = vertexWords;
 		desc.FragmentWords = fragmentWords;
@@ -39,9 +39,9 @@ namespace Raven
 		desc.ColorWrites = writes;
 		// Lines on a visible surface pass the depth test, since the vertex program pulls them toward the camera
 		// (DebugLine.vert.hlsl); hidden lines do not. Depth is left as the scene wrote it; reverse-Z (T5) makes
-		// nearer fragments greater.
+		// nearer fragments greater. Lines on top skip the test and show through every surface.
 		desc.DepthFormat = depthFormat;
-		desc.DepthTest = true;
+		desc.DepthTest = !onTop;
 		desc.DepthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL;
 		m_Handles.Pipeline = CreateGraphicsPipeline(device, desc);
 	}

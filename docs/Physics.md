@@ -30,7 +30,7 @@ Raven simulates collision and rigid bodies with [Jolt Physics](../ThirdParty/Jol
 **Queries and contacts** (`Raven/Physics/PhysicsQueries.hpp`, `SystemContext::Physics`):
 - **Queries:**
   - `CastRay` and `CastShape` return the closest hit: entity, point, normal and distance.
-  - `Overlap` returns the entities whose colliders overlap a shape, ordered by persistent ID.
+  - `Overlap` returns the entities whose colliders overlap a shape, ordered by persistent ID. Each result stays valid until the calling system returns, also after further queries.
   - Each takes a layer mask. Sensors are never hit.
   - Queries see the world after the latest fixed step; edits made since then reach it at the next step.
 - **Contact events:**

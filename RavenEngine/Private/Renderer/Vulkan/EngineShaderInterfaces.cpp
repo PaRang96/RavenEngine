@@ -10,6 +10,7 @@
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/Vulkan/VulkanOutlines.hpp"
 #include "Renderer/Vulkan/VulkanProbes.hpp"
+#include "Renderer/Vulkan/VulkanSkinning.hpp"
 #include "Renderer/Vulkan/VulkanVoxels.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
@@ -63,10 +64,11 @@ namespace Raven
 		for (auto& buffer : LocalLightBuffers(1))
 			result.Buffers.push_back(std::move(buffer));
 		// The vertex stage sees the objects, visible slots and materials of the scene set, and a material's
-		// vertex offset may read its values (B0 contract 2).
+		// vertex offset may read its values (B0 contract 2). A skinned object's motion reads its mesh entry and previous
+		// positions (docs/SkeletalAnimationDesign.md, T6).
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
-			if (buffer.Binding <= 2 || buffer.Binding == RavenSceneMaterialValuesBinding ||
-				buffer.Binding == RavenScenePreviousObjectsBinding)
+			if (buffer.Binding <= RavenSceneMeshesBinding || buffer.Binding == RavenSceneMaterialValuesBinding ||
+				buffer.Binding == RavenScenePreviousObjectsBinding || buffer.Binding == RavenScenePreviousPositionsBinding)
 				result.Buffers.push_back(std::move(buffer));
 		using Kind = ShaderImageBinding::Kind;
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };
@@ -273,6 +275,9 @@ namespace Raven
 			break;
 		case ShaderProgram::Cull:
 			CheckShaderInterface(words, VulkanGpuScene::GetCullInterface());
+			break;
+		case ShaderProgram::Skinning:
+			CheckShaderInterface(words, VulkanSkinning::GetInterface());
 			break;
 		case ShaderProgram::DebugLineVertex:
 			CheckShaderInterface(words, DebugLineVertexInterface());

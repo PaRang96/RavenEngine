@@ -289,6 +289,22 @@ namespace
 - (void)updateDrawableSize;
 @end
 
+// Quit from the Dock or by an Apple event would end the process at once, without unwinding: unsaved edits and user
+// data would be lost. It closes the windows instead, and the application ends as from their close button. The answer
+// also cancels a log-out, which then has to be repeated: AppKit's "later" answer would stop the frame loop.
+@interface RavenApplicationDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation RavenApplicationDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+	for (NSWindow* window in sender.windows)
+		if ([window isKindOfClass:[RavenNativeWindow class]])
+			[(RavenNativeWindow*)window windowShouldClose:window];
+	return NSTerminateCancel;
+}
+@end
+
 @implementation RavenNativeWindow
 // A borderless window (WindowDesc::Borderless) would otherwise never take keyboard focus.
 - (BOOL)canBecomeKeyWindow
@@ -420,6 +436,9 @@ namespace Raven
 				throw std::runtime_error("Invalid UTF-8 window title");
 
 			[NSApplication sharedApplication];
+			// The application does not retain its delegate.
+			static RavenApplicationDelegate* const delegate = [[RavenApplicationDelegate alloc] init];
+			NSApp.delegate = delegate;
 			[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 			[NSApp finishLaunching];
 

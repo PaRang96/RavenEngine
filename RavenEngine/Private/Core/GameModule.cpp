@@ -16,11 +16,13 @@
 #include <condition_variable>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -84,6 +86,80 @@ namespace Raven
 			return folders;
 		}
 
+		// The most diagnostics a failed build's message quotes; the rest stay in AutoBuild.log.
+		constexpr std::size_t QuotedBuildDiagnostics = 5;
+		// A quoted diagnostic is cut to this many bytes, so one template error cannot fill the panel.
+		constexpr std::size_t QuotedDiagnosticLength = 400;
+
+		// The first compiler, linker and CMake errors in a game build's log, with the repository root
+		// taken out of their paths. Empty when the log is missing or names no error.
+		std::vector<std::string> ReadBuildDiagnostics(const std::filesystem::path& log)
+		{
+			const std::filesystem::path root(GameBuild::Root);
+			std::vector<std::string> roots{ GenericPathToUtf8(root) + "/" };
+			if (auto native = PathToUtf8(std::filesystem::path(root).make_preferred()) +
+				static_cast<char>(std::filesystem::path::preferred_separator); native != roots.front())
+				roots.push_back(std::move(native));
+			std::ifstream file(log);
+			// A line read ahead while joining an indented cause, given back to the scan.
+			std::optional<std::string> held;
+			const auto next = [&file, &held](std::string& line)
+			{
+				if (held)
+				{
+					line = std::move(*held);
+					held.reset();
+					return true;
+				}
+				if (!std::getline(file, line))
+					return false;
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				return true;
+			};
+			const auto contains = [](const std::string& line, std::initializer_list<const char*> markers)
+			{
+				return std::any_of(markers.begin(), markers.end(),
+					[&line](const char* marker) { return line.find(marker) != std::string::npos; });
+			};
+			std::vector<std::string> diagnostics;
+			for (std::string line; diagnostics.size() < QuotedBuildDiagnostics && next(line);)
+			{
+				// clang and GCC ("file:78:5: error:"), MSVC ("file(78): error C2065:" and LNK errors), Apple's
+				// and GNU's linkers, and CMake. CMake and Apple's linker state the cause on indented lines
+				// after their header.
+				const bool header = contains(line, { "CMake Error", "Undefined symbols for architecture", "duplicate symbol '" });
+				if (!header && !contains(line, { ": error", ": fatal error", "undefined reference to" }))
+					continue;
+				const bool cmake = line.find("CMake Error") != std::string::npos;
+				for (std::string more; header && line.size() <= QuotedDiagnosticLength && next(more);)
+				{
+					// A blank line may separate parts of the cause ("Cannot find source file:", blank, the file).
+					const auto text = more.find_first_not_of(' ');
+					if (text == std::string::npos)
+						continue;
+					if (text == 0)
+					{
+						held = std::move(more);
+						break;
+					}
+					line += " " + more.substr(text);
+				}
+				// The recipe's own summary of a failure whose cause is quoted already.
+				if (cmake && !diagnostics.empty() &&
+					contains(line, { "Game module build failed", "Game module configuration failed" }))
+					continue;
+				for (const auto& prefix : roots)
+					for (auto at = line.find(prefix); at != std::string::npos; at = line.find(prefix, at))
+						line.erase(at, prefix.size());
+				if (line.size() > QuotedDiagnosticLength)
+					line = line.substr(0, QuotedDiagnosticLength) + "...";
+				if (std::find(diagnostics.begin(), diagnostics.end(), line) == diagnostics.end())
+					diagnostics.push_back(std::move(line));
+			}
+			return diagnostics;
+		}
+
 		// The same files SourceSignature hashes, as reload-service inputs.
 		std::vector<ReloadInput> SourceInputs(const std::vector<std::filesystem::path>& folders)
 		{
@@ -98,7 +174,7 @@ namespace Raven
 		{
 		public:
 			explicit WakeConsumer(std::function<void()> wake) : m_Wake(std::move(wake)) {}
-			std::string Import(const ReloadSnapshot&, std::stop_token) override { return "change notice"; }
+			std::string Import(const ReloadSnapshot&, ReloadImport&, std::stop_token) override { return "change notice"; }
 			void Accept(const ReloadRecord&) override { m_Wake(); }
 			void Discard() noexcept override {}
 
@@ -198,6 +274,8 @@ namespace Raven
 				bool Failed = false;
 			};
 			std::vector<Preview> Previews;
+			// The component types this generation declared, so the next one can say which it dropped.
+			std::vector<std::uint64_t> Components;
 			~LoadedGame()
 			{
 				Systems.clear();
@@ -280,10 +358,17 @@ namespace Raven
 		std::atomic<std::uint64_t> SourceRevision{ 0 };
 		std::jthread Worker; // Joins before the state it uses is destroyed.
 
+		// One log line, and one warning-panel row, per line of the message: a failed build's message
+		// lists its first diagnostics.
 		void Report(const std::string& error)
 		{
 			if (Error != error)
-				Log(LogLevel::Warning, error);
+				for (std::size_t start = 0; start <= error.size();)
+				{
+					const auto end = std::min(error.find('\n', start), error.size());
+					Log(LogLevel::Warning, error.substr(start, end - start));
+					start = end + 1;
+				}
 			Error = error;
 		}
 
@@ -331,6 +416,11 @@ namespace Raven
 		bool Activate(WatchEvent& offer);
 		// Checks the contract and registers the systems; throws, leaving the active module, on failure.
 		bool Register(PreparedGame& prepared, const WatchEvent* offer = nullptr);
+		// Checks the candidate's contract and fills `table` from its RavenRegisterSystems; throws on failure.
+		static void LoadTable(LoadedGame& candidate, SystemTable& table);
+		// The H7 summary line, and the per-stage trace when reload tracing is on.
+		void ReportActivation(const PreparedGame& prepared, const BuildTrace& trace, ReloadTrace::Time registerStarted,
+			std::span<const std::string> dropped) const;
 
 		// The build worker's state (CQ-CORE-02). These are independent facts, not one exclusive state:
 		// a build can run while a rebuild is already pending. The transitions:
@@ -451,6 +541,38 @@ namespace Raven
 			list("renamed", migration.Renamed);
 			return text;
 		}
+
+		// Warns once for each component type the previous generation declared that the new one
+		// neither declares nor names as an old name while values of it remain, and returns their
+		// names. The values stay in the registry, unused; a type renamed without
+		// RAVEN_COMPONENT_ALIASES looks exactly like this, and adding the alias moves them on the
+		// next reload (Registry::Migrate).
+		std::vector<std::string> ReportDroppedComponents(std::span<const std::uint64_t> previous,
+			std::span<const ECS::ComponentSchema> next, const ECS::Registry& registry)
+		{
+			std::vector<std::string> dropped;
+			for (const auto id : previous)
+			{
+				const auto* schema = registry.FindSchema(id);
+				if (!schema)
+					continue;
+				const bool kept = std::any_of(next.begin(), next.end(), [&](const ECS::ComponentSchema& declared)
+				{
+					return declared.Id == id ||
+						std::find(declared.OldNames.begin(), declared.OldNames.end(), schema->Name) != declared.OldNames.end();
+				});
+				const auto values = registry.CountComponents(id);
+				if (kept || values == 0)
+					continue;
+				Log(LogLevel::Warning, "Component " + schema->Name + " is no longer declared; " +
+					std::to_string(values) + " values are kept but unused. If it was renamed, add "
+					"RAVEN_COMPONENT_ALIASES(\"" + schema->Name + "\") to the new type while it holds no values and "
+					"nothing subscribes to it, and they move on the next reload; otherwise save, add the alias and restart "
+					"the host");
+				dropped.push_back(schema->Name);
+			}
+			return dropped;
+		}
 	}
 
 	void GameModule::Impl::RunPhase(SystemPhase phase, SystemContext& context)
@@ -568,18 +690,15 @@ namespace Raven
 		}
 	}
 
-	bool GameModule::Impl::Register(PreparedGame& prepared, const WatchEvent* offer)
+	void GameModule::Impl::LoadTable(LoadedGame& candidate, SystemTable& table)
 	{
-		const auto registerStarted = ReloadTrace::Now();
-		auto& candidate = prepared.Game;
 		const auto contract = reinterpret_cast<GetGameContractFunction>(
-			Platform::FindGameEntryPoint(candidate->Library, GameContractEntryPoint));
+			Platform::FindGameEntryPoint(candidate.Library, GameContractEntryPoint));
 		const char* value = contract();
 		if (!value || std::string_view(value) != GameBuild::Contract)
 			throw std::runtime_error("Game contract changed: rebuild and restart the host; existing game remains active");
 		const auto registerSystems = reinterpret_cast<RegisterSystemsFunction>(
-			Platform::FindGameEntryPoint(candidate->Library, RegisterSystemsEntryPoint));
-		SystemTable table;
+			Platform::FindGameEntryPoint(candidate.Library, RegisterSystemsEntryPoint));
 		// Translate a module exception while the candidate is still loaded: unwinding past
 		// `candidate` unloads it, and the exception's what() and destructor live in its image.
 		try
@@ -588,7 +707,7 @@ namespace Raven
 			{
 				explicit Registering(void* image) noexcept { RegisteringImage = image; }
 				~Registering() { RegisteringImage = nullptr; }
-			} registering(candidate->Library);
+			} registering(candidate.Library);
 			registerSystems(table);
 		}
 		catch (const std::exception& error)
@@ -599,15 +718,23 @@ namespace Raven
 		{
 			throw std::runtime_error("Game system registration threw a non-standard exception");
 		}
-		candidate->Systems = LoadSystems(table);
+		candidate.Systems = LoadSystems(table);
 		for (const auto& preview : table.GetPreviews())
 		{
 			if (!preview.Name || !*preview.Name || !preview.Run)
 				throw std::runtime_error("Game DLL registered a UI preview without a name or function");
-			candidate->Previews.push_back({ preview.Name, preview.Run });
+			candidate.Previews.push_back({ preview.Name, preview.Run });
 		}
-		if (candidate->Systems.empty())
+		if (candidate.Systems.empty())
 			throw std::runtime_error("Game DLL registered no systems");
+	}
+
+	bool GameModule::Impl::Register(PreparedGame& prepared, const WatchEvent* offer)
+	{
+		const auto registerStarted = ReloadTrace::Now();
+		auto& candidate = prepared.Game;
+		SystemTable table;
+		LoadTable(*candidate, table);
 		auto& registry = Game->GetRegistry();
 		CheckComponents(table, registry);
 		if (offer && SourceRevision.load() != offer->Revision)
@@ -616,8 +743,14 @@ namespace Raven
 			Log(LogLevel::Info, Describe(migration));
 		for (const auto& schema : table.GetComponents())
 			registry.RegisterSchema(schema);
+		for (const auto& schema : table.GetComponents())
+			candidate->Components.push_back(schema.Id);
+		std::vector<std::string> dropped;
 		if (Active)
+		{
 			LogSystemChanges(Active->Systems, candidate->Systems);
+			dropped = ReportDroppedComponents(Active->Components, table.GetComponents(), registry);
+		}
 		// A new generation starts every system again, including ones suspended before.
 		for (auto& [name, stats] : Stats)
 			stats.Suspended = false;
@@ -630,8 +763,14 @@ namespace Raven
 		}
 		++Generation;
 		Error.clear();
+		ReportActivation(prepared, offer ? offer->Trace : BuildTrace{}, registerStarted, dropped);
+		return true;
+	}
+
+	void GameModule::Impl::ReportActivation(const PreparedGame& prepared, const BuildTrace& trace,
+		ReloadTrace::Time registerStarted, std::span<const std::string> dropped) const
+	{
 		const auto activated = ReloadTrace::Now();
-		const BuildTrace trace = offer ? offer->Trace : BuildTrace{};
 		std::string message = "Game module activated, generation " + std::to_string(Generation);
 		if (const auto total = ReloadTrace::Milliseconds(trace.Observed, activated); total >= 0)
 			message += ", " + std::to_string(total) + " ms after the change was seen";
@@ -644,6 +783,8 @@ namespace Raven
 				std::to_string(load) + " ms";
 		else
 			message += ", activation " + std::to_string(load + registered) + " ms";
+		for (std::size_t index = 0; index < dropped.size(); ++index)
+			message += (index ? ", " : "; no longer declared: ") + dropped[index];
 		Log(LogLevel::Info, message);
 		if (ReloadTrace::Enabled())
 		{
@@ -657,7 +798,6 @@ namespace Raven
 				ReloadTrace::Span("handoff", trace.Offered, registerStarted) + ", " +
 				ReloadTrace::Span("register", registerStarted, activated) + " ms");
 		}
-		return true;
 	}
 
 	void GameModule::Impl::ReportBuild(WatchState& state, const std::string& error)
@@ -724,7 +864,14 @@ namespace Raven
 		state.Output->SetPaused(false);
 		state.Trace.BuildFinished = ReloadTrace::Now();
 		if (exitCode != 0)
-			ReportBuild(state, "Game build failed; keeping active code. See " + PathToUtf8(state.Directory / "AutoBuild.log"));
+		{
+			// The first errors go on lines of their own, so the warning panel shows the cause.
+			const auto log = state.Directory / "AutoBuild.log";
+			std::string error = "Game build failed; keeping active code. See " + PathToUtf8(log);
+			for (const auto& diagnostic : ReadBuildDiagnostics(log))
+				error += "\n" + diagnostic;
+			ReportBuild(state, error);
+		}
 		// Recheck the build's inputs directly; the service may not have settled an edit yet.
 		const bool superseded = state.RebuildPending;
 		state.RebuildPending = true;

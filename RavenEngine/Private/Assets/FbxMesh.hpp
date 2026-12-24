@@ -20,4 +20,10 @@ namespace Raven
 	std::vector<ModelFileNode> ReadFbxNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	// The name paths of the file's mesh nodes, in file order.
 	std::vector<std::string> ListFbxParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
+
+	// Skeletons and clips (docs/SkeletalAnimationDesign.md, A1): the joints are every node a skin cluster binds or
+	// the file marks as a bone (LimbNode, Root), with their ancestors; clips are the file's animation stacks.
+	ModelSkeleton ReadFbxSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	std::vector<std::string> ListFbxClips(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	ModelClip DecodeFbxClip(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view name);
 }

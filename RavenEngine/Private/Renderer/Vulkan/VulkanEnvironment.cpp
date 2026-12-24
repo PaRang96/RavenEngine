@@ -90,7 +90,7 @@ namespace Raven
 	VulkanEnvironment::VulkanEnvironment(const VulkanDevice& device, VulkanFrameTimeline& timeline, VulkanTextureDescriptors& bindless, const Programs& programs)
 		: m_DeviceOwner(device), m_Timeline(timeline), m_Bindless(bindless)
 	{
-		ReplacePipelines(programs);
+		VulkanPipelineSwaps::Apply([&](VulkanPipelineSwaps& swaps) { PreparePipelines(programs, swaps); });
 		constexpr VkImageUsageFlags rendered = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
 			VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 		m_Table = CreateImage(TableSize, TableSize, 1, TableFormat, rendered, "environment table");
@@ -106,7 +106,7 @@ namespace Raven
 
 	VulkanEnvironment::~VulkanEnvironment() = default;
 
-	void VulkanEnvironment::ReplacePipelines(const Programs& programs)
+	void VulkanEnvironment::PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps)
 	{
 		const auto layout = m_Bindless.GetBindlessLayout();
 		constexpr auto bytes = static_cast<std::uint32_t>(sizeof(EnvironmentConstants));
@@ -119,12 +119,15 @@ namespace Raven
 			programs.Vertex, programs.Diffuse, bytes, "diffuse sky map");
 		set->Table = std::make_shared<const VulkanFullscreenPipeline>(m_DeviceOwner, TableFormat, layout,
 			programs.Vertex, programs.Table, static_cast<std::uint32_t>(sizeof(TableConstants)), "environment table");
-		if (m_Pipelines)
-			m_Timeline.Retire(std::move(m_Pipelines));
-		m_Pipelines = std::move(set);
-		// New programs may give different maps.
-		++m_PipelineGeneration;
-		m_TableBuilt = false;
+		swaps.Add([this, next = std::move(set)]() mutable
+		{
+			if (m_Pipelines)
+				m_Timeline.Retire(std::move(m_Pipelines));
+			m_Pipelines = std::move(next);
+			// New programs may give different maps.
+			++m_PipelineGeneration;
+			m_TableBuilt = false;
+		});
 	}
 
 	std::shared_ptr<VulkanEnvironment::Image> VulkanEnvironment::CreateImage(std::uint32_t width, std::uint32_t height,

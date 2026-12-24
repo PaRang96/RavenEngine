@@ -195,7 +195,8 @@ namespace Raven::ECS
 
 		// Field tables (docs/DataModelDesign.md, FD-08). Typed Add registers its type on first
 		// use; engine and game components are also registered up front, so files can name
-		// types that no entity has yet. Registering an equal layout again does nothing.
+		// types that no entity has yet. Registering an equal layout again replaces the schema's
+		// defaults, old names, flags and display hints, which are outside the layout.
 		// False when the type's ID is already registered with another name or layout.
 		// Throws std::logic_error for a field table that does not describe the type.
 		template<ComponentType T>
@@ -216,6 +217,8 @@ namespace Raven::ECS
 		// changes when CheckMigration fails (std::logic_error) or while a view iterates.
 		RAVEN_API std::vector<ComponentMigration> Migrate(std::span<const ComponentSchema> schemas);
 		RAVEN_API const ComponentSchema* FindSchema(std::uint64_t id) const noexcept;
+		// How many entities hold a value of the registered type; 0 for a type with no pool.
+		RAVEN_API std::size_t CountComponents(std::uint64_t id) const noexcept;
 		// Ordered by type name.
 		RAVEN_API std::vector<const ComponentSchema*> GetSchemas() const;
 

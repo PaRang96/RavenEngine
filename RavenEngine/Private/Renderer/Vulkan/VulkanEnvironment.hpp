@@ -6,6 +6,7 @@
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanFullscreenPipeline.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 
 #include <array>
 #include <cstdint>
@@ -72,8 +73,9 @@ namespace Raven
 			VulkanTextureDescriptors& bindless, const Programs& programs);
 		~VulkanEnvironment();
 
-		// Frames in flight keep the previous pipelines (R3); every slot rebuilds with the new ones.
-		void ReplacePipelines(const Programs& programs);
+		// Builds the pipelines and adds their swap; frames in flight keep the previous ones (R3), and
+		// once swapped every slot rebuilds its maps with the new ones.
+		void PreparePipelines(const Programs& programs, VulkanPipelineSwaps& swaps);
 
 		// Builds what the slot's maps lack for these inputs. The slot's previous frame has completed.
 		void Record(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless, const Inputs& inputs);

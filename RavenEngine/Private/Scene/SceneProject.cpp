@@ -99,16 +99,17 @@ namespace Raven
 			else
 			{
 				// Every other kind's record is its keyword, ID and source path; a model part adds its name
-				// path (FD-23).
+				// path (FD-23), an animation its clip name (docs/SkeletalAnimationDesign.md, T1).
 				if (!(input >> std::quoted(source)))
 					throw std::runtime_error("expected source path");
+				const auto& kind = *FindAssetKindByKeyword(keyword);
 				std::string part;
-				if (keyword == "mesh" && input >> setting)
+				if (!kind.NameKey.empty() && input >> setting)
 				{
-					if (setting != "part" || !(input >> std::quoted(part)) || part.empty())
-						throw std::runtime_error("expected part \"<name path>\" after a mesh's path");
+					if (setting != kind.NameKey || !(input >> std::quoted(part)) || part.empty())
+						throw std::runtime_error("expected " + std::string(kind.NameKey) + " \"<name>\" after the path");
 				}
-				result.Catalog.Register({ id, FindAssetKindByKeyword(keyword)->Kind, PathFromUtf8(source), part });
+				result.Catalog.Register({ id, kind.Kind, PathFromUtf8(source), part });
 			}
 		};
 		while (std::getline(file, line))

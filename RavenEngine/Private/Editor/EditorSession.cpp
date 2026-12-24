@@ -83,14 +83,13 @@ namespace Raven
 
 	EditorSession::~EditorSession()
 	{
-		// A save or copy still writing finishes, and says so.
 		try
 		{
-			if (const auto result = m_Writer.Finish())
-				FinishWrite(*result);
+			KeepUnsavedEdits();
 		}
-		catch (...)
+		catch (const std::exception& error)
 		{
+			Log(LogLevel::Error, std::string("Cannot keep the unsaved edits in a recovery copy: ") + error.what());
 		}
 		if (!m_Play)
 			return;
@@ -105,10 +104,51 @@ namespace Raven
 		}
 	}
 
+	void EditorSession::KeepUnsavedEdits()
+	{
+		// A save or copy still writing finishes, and says so; a drag held open ends as its own step, as for a save.
+		if (const auto result = m_Writer.Finish())
+			FinishWrite(*result);
+		SyncHistory();
+		m_History.Commit();
+		if (!m_History.IsDirty())
+			return;
+		const auto name = SceneName(m_Session);
+		if (!m_Recovery.IsEnabled())
+		{
+			Log(LogLevel::Warning, std::format("Closing drops the unsaved edits of '{}': there is no folder for recovery copies",
+				name));
+			return;
+		}
+		const auto point = m_History.GetSavePoint();
+		if (m_CopiedPoint != point)
+		{
+			WriteRecoveryCopy(CaptureScene(m_Session.GetEditScene()));
+			if (const auto result = m_Writer.Finish())
+				FinishWrite(*result);
+		}
+		// A copy that failed was reported.
+		if (m_CopiedPoint == point)
+			Log(LogLevel::Info, std::format("Closing with unsaved edits; the next start of the editor on '{}' offers them", name));
+	}
+
 	bool EditorSession::Prepare(DeveloperRequests& requests)
 	{
 		SyncHistory();
 		UpdateSaving();
+		const bool switched = SwitchWorld(requests);
+		if ((requests.RestartScene || requests.NextScene) && !m_Play && m_History.IsDirty())
+		{
+			Log(LogLevel::Warning, std::format("'{}' has unsaved edits, so the scene was not {}. Save them ({}) or undo them first",
+				SceneName(m_Session), requests.NextScene ? "changed" : "restarted", m_Commands.DescribeKeys("File.Save")));
+			requests.RestartScene = false;
+			requests.NextScene = false;
+		}
+		return switched;
+	}
+
+	bool EditorSession::SwitchWorld(DeveloperRequests& requests)
+	{
 		if (std::exchange(m_RecoverRequested, false) && !m_Play && Recover())
 			return true;
 		if (m_PlayStarted)
@@ -160,7 +200,8 @@ namespace Raven
 		auto& scene = m_Session.GetEditScene();
 		if (m_History.GetScene() == &scene && m_HistorySceneId == scene.GetSceneId())
 			return;
-		// A reload waits while there are unsaved edits (UpdateSaving), so this is a scene switch or the user's choice.
+		// While there are unsaved edits a reload waits (UpdateSaving) and a scene switch is refused (Prepare), so losing
+		// some here is the user's choice; anything else that replaced the scene says so.
 		const bool chosen = std::exchange(m_ReplaceChosen, false);
 		if (m_History.GetScene() && m_History.IsDirty() && !chosen)
 			Log(LogLevel::Warning, "The edited scene was replaced; the unsaved edits and their undo history are gone");
@@ -274,6 +315,10 @@ namespace Raven
 			FinishWrite(*result);
 		CheckRecovery();
 		auto& scenes = m_Session.GetSession();
+		// The missing file is back, or the project named its new path: a later save asks again.
+		if (std::error_code ignored; !m_MissingFile.empty() &&
+			(m_MissingFile != scenes.GetActivePath() || std::filesystem::exists(m_MissingFile, ignored)))
+			m_MissingFile.clear();
 		const bool dirty = m_History.IsDirty();
 		// An outside change to the open file waits while there are unsaved edits (section 3.7).
 		scenes.SetReloadHeld(dirty);
@@ -336,15 +381,22 @@ namespace Raven
 
 	bool EditorSession::Recover()
 	{
+		// A save still writing takes the offer with it. A copy of the edits this replaces has to be on disk before the
+		// check below: the next start offers the newest copy only.
+		if (const auto result = m_Writer.Finish())
+			FinishWrite(*result);
 		if (!m_Offer)
 		{
 			Log(LogLevel::Info, "No recovery copy is offered");
 			return false;
 		}
 		std::vector<std::byte> bytes;
+		bool newest = false;
 		try
 		{
 			bytes = ReadSceneBytes(m_Offer->Path);
+			const auto last = m_Recovery.FindNewest(m_Session.GetSession().GetActiveDescription().Id);
+			newest = last && last->Path == m_Offer->Path;
 		}
 		catch (const std::exception& error)
 		{
@@ -360,7 +412,9 @@ namespace Raven
 		// A new history on the recovered world, which differs from the file until it is saved. Its copies stay until then.
 		SyncHistory();
 		m_History.MarkUnsaved();
-		m_CopiedPoint = m_History.GetSavePoint();
+		// With a newer copy beside it, the recovered world is copied again.
+		if (newest)
+			m_CopiedPoint = m_History.GetSavePoint();
 		Log(LogLevel::Info, std::format("Recovered '{}' from its copy of {}: {} bytes, unsaved until you save ({})",
 			SceneName(m_Session), Age(m_Offer->Time), bytes.size(), m_Commands.DescribeKeys("File.Save")));
 		m_Offer.reset();
@@ -369,12 +423,17 @@ namespace Raven
 
 	void EditorSession::DiscardRecovery()
 	{
+		// A copy still writing goes with the others, and is not taken for one on disk afterwards.
+		if (const auto result = m_Writer.Finish())
+			FinishWrite(*result);
 		if (!m_Offer)
 		{
 			Log(LogLevel::Info, "No recovery copy is offered");
 			return;
 		}
 		m_Offer.reset();
+		// This run's copies go with the offered one, so edits still unsaved are copied again.
+		m_CopiedPoint.reset();
 		const auto removed = m_Recovery.Remove(m_Session.GetSession().GetActiveDescription().Id);
 		Log(LogLevel::Info, std::format("Discarded {} recovery cop{} of '{}'", removed, removed == 1 ? "y" : "ies",
 			SceneName(m_Session)));
@@ -417,11 +476,20 @@ namespace Raven
 		m_History.Commit();
 		if (const auto result = m_Writer.Finish())
 			FinishWrite(*result);
+		auto& scenes = m_Session.GetSession();
+		std::error_code ignored;
+		if (!std::filesystem::exists(scenes.GetActivePath(), ignored) && m_MissingFile != scenes.GetActivePath())
+		{
+			m_MissingFile = scenes.GetActivePath();
+			Log(LogLevel::Warning, std::format("Not saved: {} is gone, moved or deleted. Save again ({}) to write it",
+				PathToUtf8(m_MissingFile), m_Commands.DescribeKeys("File.Save")));
+			return;
+		}
+		m_MissingFile.clear();
 		const auto start = std::chrono::steady_clock::now();
 		auto file = CaptureScene(m_Session.GetEditScene());
-		auto& scenes = m_Session.GetSession();
 		m_Writing = Writing{ true, m_History.GetSavePoint(), m_HistorySceneId, scenes.GetActiveDescription().Id,
-			SceneName(m_Session), file.Entities.size(), MillisecondsSince(start) };
+			scenes.GetActivePath(), SceneName(m_Session), file.Entities.size(), MillisecondsSince(start) };
 		// The scene session is told the bytes before they reach the file, so its watch never reloads them.
 		m_Writer.Start(std::move(file), [&scenes, path = scenes.GetActivePath()](std::span<const std::byte> bytes)
 		{
@@ -437,13 +505,14 @@ namespace Raven
 		if (const auto result = m_Writer.Finish())
 			FinishWrite(*result);
 		const auto scene = m_Session.GetSession().GetActiveDescription().Id;
-		m_Writing = Writing{ false, m_History.GetSavePoint(), m_HistorySceneId, scene, SceneName(m_Session),
+		m_Writing = Writing{ false, m_History.GetSavePoint(), m_HistorySceneId, scene, {}, SceneName(m_Session),
 			file.Entities.size(), 0.0 };
 		// The job owns a copy of the store (a path), so it never reaches into the editor.
 		m_Writer.Start(std::move(file), [store = m_Recovery, scene, time = RecoveryStore::Clock::now(),
-			keep = m_UserSettings.RecoveryCopies](std::span<const std::byte> bytes) mutable
+			keep = m_UserSettings.RecoveryCopies, offered = m_Offer ? m_Offer->Path : std::filesystem::path{}](
+			std::span<const std::byte> bytes) mutable
 		{
-			store.Write(scene, bytes, time, keep);
+			store.Write(scene, bytes, time, keep, offered);
 		});
 	}
 
@@ -469,12 +538,20 @@ namespace Raven
 				result.Milliseconds));
 			return;
 		}
+		if (current && writing.Path != m_Session.GetSession().GetActivePath())
+		{
+			Log(LogLevel::Warning, std::format("The project moved the scene while it was saved to {}; the edits stay unsaved in '{}'",
+				PathToUtf8(writing.Path), SceneName(m_Session)));
+			return;
+		}
 		// Edits made while it wrote stay unsaved: the mark goes to the point the capture reflects.
 		if (current)
 			m_History.MarkSaved(writing.Point);
 		if (m_Recovery.IsEnabled())
 		{
 			m_Recovery.Remove(writing.Scene);
+			// Undoing back to a point copied before this save makes it unsaved again, with its copy gone.
+			m_CopiedPoint.reset();
 			if (m_RecoveryChecked == writing.Scene)
 				m_Offer.reset();
 		}

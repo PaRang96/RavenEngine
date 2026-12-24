@@ -135,6 +135,74 @@ float4 FarLight(float3 position, float3 direction)
 	return float4(max(light - sky * share, 0.0), share);
 }
 
+// The stretch of a ray that the voxel walk skips, from its surface until it is a voxel and a half above it, checked
+// against the depth prepass (docs/GlobalIlluminationDesign.md, section 11, "The reflections' contacts"). Where a surface
+// the view shows lies across it, such as a ramp's underside just above the floor it leans on, the walk would start
+// beyond that surface and see the sky or the surface's lit top. A point on the stretch is blocked where the view shows a
+// surface in front of it by more than a tenth of a voxel and less than two: nearer is the surface's own depth, farther
+// is something in front that the ray passes behind.
+struct Contact
+{
+	bool Blocked;
+	// Along the ray.
+	float Distance;
+	// The surface the view shows there, and whether it faces the ray, so that the ray meets that face (a wall beside a
+	// floor) and not the back of what the view shows (the underside below a ramp's top).
+	float3 Seen;
+	bool Facing;
+};
+
+static const uint ContactSteps = 3u;
+
+float4 ClipOf(float3 position)
+{
+	return RavenFrameData.ViewProjection[0] * position.x + RavenFrameData.ViewProjection[1] * position.y +
+		RavenFrameData.ViewProjection[2] * position.z + RavenFrameData.ViewProjection[3];
+}
+
+Contact ContactAlong(float3 start, float3 direction, float rise, float3 origin, float voxel)
+{
+	Contact contact;
+	contact.Blocked = false;
+	contact.Distance = 0.0;
+	contact.Seen = 0.0;
+	contact.Facing = false;
+	const float3 camera = RavenFrameData.CameraPosition.xyz;
+	const float stretch = min(1.5 * voxel / max(rise, 1.0e-3), 4.0 * voxel);
+	// Points on a line stay on it in clip space, so the steps interpolate the stretch's two ends there.
+	const float4 near = ClipOf(start);
+	const float4 far = ClipOf(start + direction * stretch);
+	for (uint step = 1u; step <= ContactSteps + 1u; ++step)
+	{
+		// The last point is where the walk starts, a voxel and a half along the normal.
+		const bool walkStart = step > ContactSteps;
+		const float t = stretch * float(min(step, ContactSteps)) / float(ContactSteps);
+		const float4 clip = walkStart ? ClipOf(origin) : lerp(near, far, float(step) / float(ContactSteps));
+		if (clip.w <= 0.0 || any(abs(clip.xy) >= clip.w))
+			continue;
+		const int2 pixel = int2((clip.xy / clip.w * 0.5 + 0.5) * float2(Constants.Width, Constants.Height));
+		const float depth = DepthAt(pixel);
+		// Reverse Z: only a greater depth is in front of the point; most points, in open air, stop here.
+		if (depth <= clip.z / clip.w)
+			continue;
+		const float3 position = walkStart ? origin : start + direction * t;
+		const float3 seen = WorldAt(pixel, depth);
+		const float behind = distance(position, camera) - distance(seen, camera);
+		if (behind > 0.1 * voxel && behind < 2.0 * voxel)
+		{
+			const float3 normal =
+				cross(SurfaceStep(pixel, int2(1, 0), depth, seen), SurfaceStep(pixel, int2(0, 1), depth, seen));
+			const float sign = dot(normal, camera - seen) < 0.0 ? -1.0 : 1.0;
+			contact.Blocked = true;
+			contact.Distance = t;
+			contact.Seen = seen;
+			contact.Facing = dot(normal, normal) > 1.0e-20 && sign * dot(normal, direction) < 0.0;
+			return contact;
+		}
+	}
+	return contact;
+}
+
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -145,7 +213,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const int block = ReducedBlock(size.x);
 	const ReducedSurface surface = ReducedSurfaceAt(int2(id.xy), block);
 	// A surface outside the copy sees only the sky, and a rough one needs nothing traced; one ray's start is the voxel in
-	// front of its surface's, so it does not hit its own.
+	// front of its surface's, so it does not hit its own: the middle of that voxel, a voxel and a half along the normal.
+	// A face on a voxel boundary (a floor on a whole metre) also covers the voxel above it, so a start one voxel out
+	// would sit on that voxel's face, and the rounding of the jittered depth would put it inside in some of TAA's
+	// positions and outside in others, a flicker in eight-frame cycles (docs/GlobalIlluminationDesign.md, section 11,
+	// "The reflections' start").
 	const float voxel = surface.Found && NeedsReflection(surface.Position, block) ?
 		RavenVoxelSizeAt(surface.Position, RavenFrameData.VoxelLevels) : 0.0;
 	if (voxel <= 0.0)
@@ -157,10 +229,22 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float3 side = normalize(cross(mirror, abs(mirror.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0)));
 	const float2 turn = DiscPoint(id.xy, Constants.Frame) * Spread;
 	const float3 direction = normalize(mirror + side * turn.x + cross(mirror, side) * turn.y);
-	const float3 origin = surface.Position + surface.Normal * voxel;
+	const float3 origin = surface.Position + surface.Normal * (1.5 * voxel);
+	const float rise = dot(direction, surface.Normal);
+	// Blocked before the walk starts: a face toward the ray shows its light in the previous frame's image, as hits the
+	// view shows do; the back of what the view shows takes the probes' light there, as past the ray's reach.
+	const Contact contact = ContactAlong(surface.Position, direction, rise, origin, voxel);
+	if (contact.Blocked)
+	{
+		float3 seenLight;
+		if (contact.Facing && SeenLight(contact.Seen, voxel, seenLight))
+			Output[id.xy] = float4(seenLight, 0.0);
+		else
+			Output[id.xy] = FarLight(surface.Position + direction * contact.Distance, direction);
+		return;
+	}
 	// The cone grows no faster than the ray rises from its surface, or a coarser voxel around a grazing ray would hold
 	// the surface it left (G5b).
-	const float rise = dot(direction, surface.Normal);
 	const RavenVoxelHit hit = RavenTraceVoxelCone(origin, direction, Reach, RavenFrameData.VoxelLevels,
 		min(Spread, 0.5 * rise));
 	if (!hit.Hit)

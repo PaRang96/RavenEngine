@@ -10,6 +10,9 @@
 #include "Core/Paths.hpp"
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
+#include "Animation/Animators.hpp"
+#include "Animation/SkinnedMeshes.hpp"
+#include "Animation/JointView.hpp"
 #include "Editor/EditorSession.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
 #include "Input/InputBindingsFile.hpp"
@@ -30,6 +33,7 @@
 #include "Raven/Core/Paths.hpp"
 #include "Raven/Renderer/RenderWorld.hpp"
 #include "Renderer/MaterialFile.hpp"
+#include "Renderer/RenderWorldState.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 
@@ -184,6 +188,13 @@ namespace Raven
 		if (config.Editor)
 			editor.emplace(session, instance, physics, config.EditCheckFrames);
 		std::vector<DebugLineVertex> debugLines;
+		// The joint view's lines, drawn over the meshes (docs/SkeletalAnimationDesign.md, T14).
+		// Characters' poses, sampled once a frame (docs/SkeletalAnimationDesign.md, A2).
+		PoseStore poses;
+		// The meshes those poses move, written into the render world (A3).
+		SkinnedMeshes skins;
+		std::vector<DebugLineVertex> jointLines;
+		bool jointView = false;
 		// The engine's records in user data and settings files, registered on the host's registry like the game's.
 		instance.GetRegistry().Register<InputBindingRecord>();
 		instance.GetRegistry().Register<GraphicsSettingsRecord>();
@@ -424,6 +435,11 @@ namespace Raven
 					physics.SetColliderView(!physics.IsColliderViewEnabled());
 					Log(LogLevel::Info, physics.IsColliderViewEnabled() ? "Collider view on" : "Collider view off");
 				}
+				if (router.WasDeveloperPressed(DeveloperInput::ToggleJoints))
+				{
+					jointView = !jointView;
+					Log(LogLevel::Info, jointView ? "Joint view on" : "Joint view off");
+				}
 				// Stop (Ctrl+F8) in a development run without the editor opens it, on the scene as its file holds it
 				// (docs/EditorDesign.md, F5): the game's changes to the running scene are never edited or saved.
 				if (!editor && config.DeveloperInput && requests.StopPlay && !determinism.IsActive())
@@ -495,6 +511,9 @@ namespace Raven
 						FrameSection physicsTime(metrics ? &metrics->Physics : nullptr);
 						physics.Step(session.GetScene(), session.GetRegistry(), gameplay.GetStepSeconds());
 					}
+					// Animators after physics, so a clip the step's systems started plays from this tick (T9).
+					StepAnimators(session.GetScene(), session.GetRegistry(),
+						static_cast<float>(gameplay.GetStepSeconds()));
 					gameplay.ConsumeStep();
 					if (determinism.IsActive())
 						determinism.AfterStep(session.GetScene(), session.GetRegistry());
@@ -608,11 +627,21 @@ namespace Raven
 					FrameSection gather(metrics ? &metrics->SceneGather : nullptr);
 					boundary.Run(StageBoundary::PostUpdate, [&]
 					{
-						FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
-						if (session.IsPlaying() && interpolator.GetCount() > 0)
-							blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()));
-						// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
-						scene.UpdateWorldTransforms(&workers);
+						{
+							FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
+							if (session.IsPlaying() && interpolator.GetCount() > 0)
+								blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()));
+							// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
+							scene.UpdateWorldTransforms(&workers);
+						}
+						FrameSection animation(metrics ? &metrics->Animation : nullptr);
+						// Poses between the last two steps while the simulation runs, as interpolated transforms are
+						// drawn; the last step's otherwise (T9, T10).
+						const bool running = session.IsPlaying() && !session.IsSimulationPaused();
+						const float lag = running ?
+							static_cast<float>((1.0 - gameplay.GetAlpha()) * gameplay.GetStepSeconds()) : 0.0f;
+						poses.Update(scene, session.GetRegistry(), &workers, lag);
+						skins.Update(scene, session.GetRegistry(), poses, activeRender.GetState().Skins, &workers);
 					});
 					boundary.Run(StageBoundary::Extract, [&] { session.Extract(activeRender, &workers); });
 				}
@@ -627,6 +656,9 @@ namespace Raven
 					gpuTiming.Draw(developerUi);
 					debugLines.clear();
 					physics.DrawColliders(debugLines);
+					jointLines.clear();
+					if (jointView)
+						AddJointLines(session.GetScene(), poses, jointLines);
 					// The view rectangle: the whole window, or the probe's, in window points.
 					if (config.ProbeViewRect)
 					{
@@ -640,7 +672,7 @@ namespace Raven
 					}
 					if (editing)
 						editor->GetViewport().AddDebugLines(debugLines, session.GetScene());
-					const auto rendered = session.Render(renderer, activeRender, input, debugLines,
+					const auto rendered = session.Render(renderer, activeRender, input, { debugLines, jointLines },
 						editing ? &editor->GetViewport().GetViewBuilder() : nullptr);
 					if (editing && rendered)
 					{

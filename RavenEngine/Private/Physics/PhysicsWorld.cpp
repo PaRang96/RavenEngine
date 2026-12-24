@@ -445,8 +445,12 @@ namespace Raven
 		bool ReportedLimit = false;
 
 		PhysicsStats Stats;
+		// Overlap's results since ReleaseQueryResults, one list each, so a later query never touches an earlier result.
+		// The lists past the count keep their memory for reuse.
+		std::vector<std::vector<ECS::Entity>> OverlapResults;
+		std::size_t OverlapResultCount = 0;
 		// Reused by Overlap.
-		mutable std::vector<ECS::Entity> OverlapResult;
+		std::vector<std::uint64_t> OverlapIds;
 	};
 
 	// Reads registry pools as RenderWorldSync does; every borrowed pool view is used within one Step,
@@ -1333,7 +1337,6 @@ namespace Raven
 	std::span<const ECS::Entity> PhysicsWorld::Overlap(const PhysicsShape& shape, std::uint32_t layers) const
 	{
 		auto& world = *m_Impl;
-		world.OverlapResult.clear();
 		std::string problem;
 		if (!IsFinite(shape.Position) || !IsFinite(shape.Rotation) || !world.Source)
 			return {};
@@ -1347,7 +1350,8 @@ namespace Raven
 		const auto transform = QueryTransform(shape) * JPH::Mat44::sTranslation(query->GetCenterOfMass());
 		world.System.GetNarrowPhaseQueryNoLock().CollideShape(query, JPH::Vec3::sOne(), transform, settings,
 			JPH::RVec3::sZero(), collector, {}, mask, bodies);
-		std::vector<std::uint64_t> ids;
+		auto& ids = world.OverlapIds;
+		ids.clear();
 		const auto& locks = world.System.GetBodyLockInterfaceNoLock();
 		for (const auto& hit : collector.mHits)
 		{
@@ -1357,12 +1361,24 @@ namespace Raven
 		}
 		std::sort(ids.begin(), ids.end());
 		ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+		if (ids.empty())
+			return {};
+		// Growing the outer list moves the inner ones, which keeps their elements in place.
+		if (world.OverlapResultCount == world.OverlapResults.size())
+			world.OverlapResults.emplace_back();
+		auto& result = world.OverlapResults[world.OverlapResultCount++];
+		result.clear();
 		for (const auto id : ids)
 		{
 			const auto entity = world.Source->Resolve(ECS::EntityRef{ id });
 			if (!entity.IsNull())
-				world.OverlapResult.push_back(entity);
+				result.push_back(entity);
 		}
-		return world.OverlapResult;
+		return result;
+	}
+
+	void PhysicsWorld::ReleaseQueryResults() noexcept
+	{
+		m_Impl->OverlapResultCount = 0;
 	}
 }

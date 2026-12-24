@@ -61,6 +61,8 @@ raven_add_shader("Sprite.frag.hlsl" ps_6_0 PSMain)
 # GPU-driven scene passes (docs/GpuDrivenDesign.md, G2/G5).
 raven_add_shader("Scatter.comp.hlsl" cs_6_0 CSMain)
 raven_add_shader("Cull.comp.hlsl" cs_6_0 CSMain)
+# Characters skinned once a frame (docs/SkeletalAnimationDesign.md, A3).
+raven_add_shader("Skinning.comp.hlsl" cs_6_0 CSMain)
 # Developer debug lines: the collider view (docs/GameServicesDesign.md, FD-32).
 raven_add_shader("DebugLine.vert.hlsl" vs_6_0 VSMain)
 raven_add_shader("DebugLine.frag.hlsl" ps_6_0 PSMain)
@@ -164,6 +166,8 @@ raven_stage_file("ThirdParty/msdf-atlas-gen/LICENSE.txt" "Licenses/msdf-atlas-ge
 raven_stage_file("ThirdParty/Yoga/LICENSE" "Licenses/Yoga-LICENSE.txt")
 raven_stage_file("ThirdParty/icu4c/LICENSE" "Licenses/ICU-LICENSE.txt")
 raven_stage_file("ThirdParty/yyjson/LICENSE" "Licenses/yyjson-LICENSE.txt")
+raven_stage_file("ThirdParty/acl/LICENSE" "Licenses/acl-LICENSE.txt")
+raven_stage_file("ThirdParty/rtm/LICENSE" "Licenses/rtm-LICENSE.txt")
 # The text stack's engine content (docs/UIDesign.md): ICU's filtered data and the default fonts.
 raven_stage_file("ThirdParty/icu4c/data/icudt79l.dat" "Content/ICU/icudt79l.dat")
 foreach(font NotoSans NotoSansArabic NotoSansKR)

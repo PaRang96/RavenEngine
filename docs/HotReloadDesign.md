@@ -224,6 +224,11 @@ Unlit shading already exists: `MaterialComponent::Lit = false` makes `RavenApply
   - Only components the host never compiles could migrate, and the 3D sample has none.
 - **Implemented in M6A (2026-11-24, [DataModelDesign.md](DataModelDesign.md#m6a-exit-record-2026-11-24)):** `Registry::Migrate`, with renames through `RAVEN_COMPONENT_ALIASES`.
 - **After M6:** the host stops compiling game components. Pools whose layout hash changes are then migrated by field name: matching name and type copy, new fields take their default values, and removed fields are dropped. A type change rejects the module, and the host keeps the last-good module and world.
+- **Metadata and late renames (2026-12-21, review ECS-N1 and HR-4):**
+  - A reload that keeps a layout replaces the whole registered schema, so new defaults, old names, flags and display hints take effect at once.
+  - An old name added on a later reload, after the renamed type was already registered under its new name, moves the old type's values to it while the new type holds none.
+  - If both types hold values, the module is rejected, so two types never claim one old name (rule 11); saving and restarting moves them through the scene file.
+  - A type the module still declares is never treated as renamed, so one reload cannot chain renames.
 
 ### H7 — Recovery and diagnostics
 
@@ -240,7 +245,8 @@ Unlit shading already exists: `MaterialComponent::Lit = false` makes `RavenApply
   - Scenes: `Reloaded scene <path>; …`
   - The project: `Published project metadata; …`
   - Shaders, one line per published group: `<group> shader reload presented: <programs>; trigger <includes>; compile …, pipelines …`
-  - The DLL: `Game module activated, generation N, … ms after the change was seen, activation … ms`, where activation is the frame thread's time; an automatic reload adds `, loaded on the build thread in … ms`
+  - The DLL: `Game module activated, generation N, … ms after the change was seen, activation … ms`, where activation is the frame thread's time; an automatic reload adds `, loaded on the build thread in … ms`. A component type the previous generation declared and the new one neither declares nor names in `RAVEN_COMPONENT_ALIASES`, while values of it remain, gets its own warning with its value count, and the line ends `; no longer declared: <types>` (a rename without an alias looks exactly like this).
+  - A failed automatic game build: `Game build failed; keeping active code. See <AutoBuild.log>`, then the log's first five compiler, linker or CMake errors on lines of their own, with the repository root taken out of their paths.
   - Rejections: `Cannot reload <consumer>: <diagnostic>`
   - Superseded imports: `Reload superseded: <consumer>`
 - **On-screen display** of diagnostics waits for text rendering, which v1 does not have.
@@ -308,6 +314,7 @@ Where the implementation differs from, or adds to, the decisions above:
 - **The game DLL's watch pauses while a build runs.** The first live check found that reading `RavenGame.dll` on each directory notification made the linker fail (`LNK1104`). The old watcher never read the DLL during a build. `ReloadSubscription::SetPaused` restores that rule.
 - **DXC lists dependencies in a separate pass.** With `-MF` or `-MD`, DXC writes the list and does not compile. `CompileShader.cmake` therefore runs a `-MF` pass, only for the watcher; since M8 V8 it starts beside the compile in one two-command `execute_process`, which took a material compile from about 225 to 205 ms (the scan alone is about 55 ms). Each program is compiled once when watching starts, so its includes are known. That is about 100 ms per program, in the background on the two workers.
 - **Header edits publish together.** `ShaderLibrary::TakeReady` returns nothing while any watched program is still settling or compiling. A rejected program counts as settled, so it never blocks the others.
+- **A group swaps its pipelines together** (2026-12-21, review LGT-4). Each reload group builds every pipeline first (`Prepare*` adds a swap to `VulkanPipelineSwaps`), then swaps them all in and records the new programs in the shader library. A pipeline that fails to build, which MoltenVK can do after the interface check has passed, leaves the whole group on its last good version, so a later rebuild from the library cannot bring back half of an edit.
 - **The fragment check accepts a subset of the interface.** In Release, DXC's `-O3` removes the inputs, texture and sampler a shader does not read. The M3 check demanded all of them, so the first Release live check rejected the unlit, normals and wireframe shaders. Vulkan allows a fragment shader to ignore vertex outputs, so the check now requires only that everything declared matches.
 - **Unlit shading already existed** as `MaterialComponent::Lit = false`. The Unlit view instead ignores lighting for every lit mesh.
 - **Wireframe** draws the shaded image, then the same indirect commands with a `VK_POLYGON_MODE_LINE` pipeline. The lines are depth-tested and biased toward the camera, light on dark materials and dark on light ones. Textured and transparent draws are unchanged in every view.
@@ -318,6 +325,7 @@ Where the implementation differs from, or adds to, the decisions above:
   - **Cause:** `~Program` destroyed its subscription with `unique_ptr::reset`, which clears the pointer before deleting. The subscription's destructor waits for the import in progress, and that import calls `SetInputs` through the same pointer when it follows the includes. So it read null.
   - **Fix:** `~Program` deletes the subscription in place and releases the pointer after the wait. Ten quick quits in Debug and four in Release then exited cleanly, where every quit at that timing had crashed.
   - **Rule:** a consumer whose import uses its own subscription must keep that pointer valid until the subscription's destructor returns.
+  - **Replaced 2026-12-21 (review ARCH-X-05):** an import now reports new inputs through `ReloadImport`, and the service applies them when `Import` returns or throws. No consumer calls its own subscription from a worker, so a plain `unique_ptr::reset` is safe, and the in-place delete is gone from both consumers.
 
 ## M5 exit record (2026-11-23)
 

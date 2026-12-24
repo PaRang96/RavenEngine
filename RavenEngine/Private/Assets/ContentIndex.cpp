@@ -56,7 +56,8 @@ namespace Raven
 				return Role::Sidecar;
 			for (const auto& info : AssetKinds)
 			{
-				if (!info.IsFileBacked() ||
+				// A model's skeleton and clips share its extensions; the file itself is the mesh.
+				if (!info.IsFileBacked() || info.InsideModel ||
 					std::find(info.Extensions.begin(), info.Extensions.end(), extension) == info.Extensions.end())
 					continue;
 				kind = info.Kind;
@@ -121,7 +122,7 @@ namespace Raven
 			else if (key == "kind")
 			{
 				const auto* kind = (input >> value) ? FindAssetKindByKeyword(value) : nullptr;
-				if (!kind || kind->IdInHeader || !kind->IsFileBacked())
+				if (!kind || kind->IdInHeader || kind->InsideModel || !kind->IsFileBacked())
 					fail("expected kind texture, mesh or audio");
 				result.Kind = kind->Kind;
 			}
@@ -142,6 +143,23 @@ namespace Raven
 						fail("repeats a part's name path or ID");
 				result.Parts.push_back(std::move(part));
 			}
+			else if (key == "skeleton")
+			{
+				if (!(input >> value) || result.Skeleton)
+					fail("expected one skeleton <uuid>");
+				result.Skeleton = AssetId::Parse(value);
+			}
+			else if (key == "clip")
+			{
+				SidecarPart clip;
+				if (!(input >> std::quoted(clip.Path) >> value) || clip.Path.empty())
+					fail("expected clip \"<name>\" <uuid>");
+				clip.Id = AssetId::Parse(value);
+				for (const auto& other : result.Clips)
+					if (other.Path == clip.Path || other.Id == clip.Id)
+						fail("repeats a clip's name or ID");
+				result.Clips.push_back(std::move(clip));
+			}
 			else
 				Log(LogLevel::Warning, PathToUtf8(path) + " line " + std::to_string(number) + ": unknown key '" + key + "' skipped");
 		}
@@ -149,8 +167,10 @@ namespace Raven
 			throw std::runtime_error(PathToUtf8(path) + ": a sidecar needs raven-asset 1, an id and a kind");
 		if (result.Kind == AssetKind::Texture && !result.ColorSpace)
 			result.ColorSpace = TextureColorSpace::SRGB;
-		if (!result.Parts.empty() && result.Kind != AssetKind::Mesh)
-			throw std::runtime_error(PathToUtf8(path) + ": only a model has parts");
+		if ((!result.Parts.empty() || result.Skeleton || !result.Clips.empty()) && result.Kind != AssetKind::Mesh)
+			throw std::runtime_error(PathToUtf8(path) + ": only a model has parts, a skeleton or clips");
+		if (!result.Clips.empty() && !result.Skeleton)
+			throw std::runtime_error(PathToUtf8(path) + ": clips need the model's skeleton line");
 		return result;
 	}
 
@@ -167,7 +187,47 @@ namespace Raven
 			line << "part " << std::quoted(part.Path) << ' ' << part.Id.ToString() << '\n';
 			text += line.str();
 		}
+		if (sidecar.Skeleton)
+			text += "skeleton " + sidecar.Skeleton->ToString() + '\n';
+		for (const auto& clip : sidecar.Clips)
+		{
+			std::ostringstream line;
+			line << "clip " << std::quoted(clip.Path) << ' ' << clip.Id.ToString() << '\n';
+			text += line.str();
+		}
 		return text;
+	}
+
+	namespace
+	{
+		// The file's names in its order, each with its recorded ID or a new one derived from the model, the prefix
+		// and the name, so every import of the same file agrees; recorded entries it lacks follow, kept and listed.
+		bool MatchTable(AssetId model, std::string_view prefix, const std::vector<SidecarPart>& recorded,
+			const std::vector<std::string>& names, std::vector<SidecarPart>& table, std::vector<SidecarPart>& added,
+			std::vector<SidecarPart>& missing)
+		{
+			table.clear();
+			for (const auto& name : names)
+			{
+				const auto known = std::find_if(recorded.begin(), recorded.end(),
+					[&](const SidecarPart& entry) { return entry.Path == name; });
+				if (known != recorded.end())
+					table.push_back(*known);
+				else
+				{
+					table.push_back({ name, DeriveAssetId(model, std::string(prefix) + name) });
+					added.push_back(table.back());
+				}
+			}
+			for (const auto& entry : recorded)
+				if (std::find(names.begin(), names.end(), entry.Path) == names.end())
+				{
+					table.push_back(entry);
+					missing.push_back(entry);
+				}
+			return table.size() != recorded.size() || !std::equal(table.begin(), table.end(), recorded.begin(),
+				[](const SidecarPart& left, const SidecarPart& right) { return left.Path == right.Path && left.Id == right.Id; });
+		}
 	}
 
 	PartTableUpdate UpdatePartTable(const Sidecar& sidecar, const std::vector<std::string>& parts)
@@ -176,31 +236,28 @@ namespace Raven
 		result.Updated = sidecar;
 		if (sidecar.Kind != AssetKind::Mesh || (parts.size() < 2 && sidecar.Parts.empty()))
 			return result;
-		// The file's order, each with its recorded ID or a new one; recorded parts it lacks follow.
-		std::vector<SidecarPart> table;
-		for (const auto& path : parts)
+		result.Changed = MatchTable(sidecar.Id, "part/", sidecar.Parts, parts, result.Updated.Parts, result.Added, result.Missing);
+		return result;
+	}
+
+	ClipTableUpdate UpdateClipTable(const Sidecar& sidecar, bool skeleton, const std::vector<std::string>& clips)
+	{
+		ClipTableUpdate result;
+		result.Updated = sidecar;
+		if (sidecar.Kind != AssetKind::Mesh || (!skeleton && !sidecar.Skeleton && sidecar.Clips.empty()))
+			return result;
+		// A skeleton keeps its line when the file loses it, as a part does, so references to it fail with a clear
+		// message rather than a new ID's absence.
+		if (skeleton && !sidecar.Skeleton)
 		{
-			const auto known = std::find_if(sidecar.Parts.begin(), sidecar.Parts.end(),
-				[&](const SidecarPart& part) { return part.Path == path; });
-			if (known != sidecar.Parts.end())
-				table.push_back(*known);
-			else
-			{
-				// Derived from the model and the path, so every import of the same file agrees.
-				table.push_back({ path, DeriveAssetId(sidecar.Id, "part/" + path) });
-				result.Added.push_back(table.back());
-			}
+			result.Updated.Skeleton = DeriveAssetId(sidecar.Id, "skeleton");
+			result.AddedSkeleton = true;
 		}
-		for (const auto& part : sidecar.Parts)
-			if (std::find(parts.begin(), parts.end(), part.Path) == parts.end())
-			{
-				table.push_back(part);
-				result.Missing.push_back(part);
-			}
-		result.Changed = !result.Added.empty() || table.size() != sidecar.Parts.size() ||
-			!std::equal(table.begin(), table.end(), sidecar.Parts.begin(),
-				[](const SidecarPart& left, const SidecarPart& right) { return left.Path == right.Path && left.Id == right.Id; });
-		result.Updated.Parts = std::move(table);
+		result.MissingSkeleton = !skeleton && sidecar.Skeleton;
+		// Clips belong to the skeleton: a file without one records none (node animation is not skeletal).
+		const auto names = skeleton ? clips : std::vector<std::string>{};
+		result.Changed = MatchTable(sidecar.Id, "clip/", sidecar.Clips, names, result.Updated.Clips, result.Added,
+			result.Missing) || result.AddedSkeleton;
 		return result;
 	}
 
@@ -300,7 +357,9 @@ namespace Raven
 				images.push_back(sidecar.Id);
 			}
 			const auto materialFolder = folder / PathFromUtf8(PathToUtf8(source.stem()) + ".materials");
-			std::filesystem::create_directories(materialFolder);
+			// A model without materials (a test character) gets no folder.
+			if (!materials.Materials.empty())
+				std::filesystem::create_directories(materialFolder);
 			for (std::size_t index = 0; index < materials.Materials.size(); ++index)
 			{
 				auto text = materials.Materials[index].Text;
@@ -335,15 +394,30 @@ namespace Raven
 			: ParseSidecar(Files::ReadBinary(sidecarPath, MaxSidecarBytes), sidecarPath);
 		if (created)
 			report.push_back(name + ": new model, ID " + sidecar.Id.ToString());
-		auto update = UpdatePartTable(sidecar, sidecar.Kind == AssetKind::Mesh ?
-			ListModelParts(ReadModelBytes(source), source) : std::vector<std::string>{});
+		const bool model = sidecar.Kind == AssetKind::Mesh;
+		const auto bytes = model ? ReadModelBytes(source) : std::vector<std::byte>{};
+		auto update = UpdatePartTable(sidecar, model ? ListModelParts(bytes, source) : std::vector<std::string>{});
 		for (const auto& part : update.Added)
 			report.push_back(name + ": new part \"" + part.Path + "\" got ID " + part.Id.ToString());
 		for (const auto& part : update.Missing)
 			report.push_back(name + ": part \"" + part.Path + "\" (" + part.Id.ToString() + ") is no longer in the file; "
 				"if it was renamed, run RavenSceneTool <Content> rename-part <model> \"" + part.Path +
 				"\" \"<new name path>\", and references to it keep working");
-		update.Changed = update.Changed || created;
+		// Its skeleton and clips (docs/SkeletalAnimationDesign.md, T1).
+		const bool skeleton = model && !ReadModelSkeleton(bytes, source).Joints.empty();
+		const auto clips = UpdateClipTable(update.Updated, skeleton, skeleton ? ListModelClips(bytes, source) : std::vector<std::string>{});
+		if (clips.AddedSkeleton)
+			report.push_back(name + ": its skeleton got ID " + clips.Updated.Skeleton->ToString());
+		if (clips.MissingSkeleton)
+			report.push_back(name + ": its skeleton (" + sidecar.Skeleton->ToString() + ") is no longer in the file");
+		for (const auto& clip : clips.Added)
+			report.push_back(name + ": new clip \"" + clip.Path + "\" got ID " + clip.Id.ToString());
+		for (const auto& clip : clips.Missing)
+			report.push_back(name + ": clip \"" + clip.Path + "\" (" + clip.Id.ToString() + ") is no longer in the file; "
+				"if it was renamed, write the new name on its line in " + PathToUtf8(sidecarPath.filename()) +
+				", and references to it keep working");
+		update.Updated = clips.Updated;
+		update.Changed = update.Changed || clips.Changed || created;
 		if (update.Changed)
 			WriteSidecar(sidecarPath, update.Updated);
 		const auto extension = LowercaseExtension(source);
@@ -436,6 +510,13 @@ namespace Raven
 						if (!claim({ part.Id, AssetKind::Mesh, sourcePath, std::nullopt, part.Path }, file, true))
 							index.Problems.push_back(relative + ": part \"" + part.Path + "\" repeats the ID " +
 								part.Id.ToString() + "; it is skipped");
+					if (sidecar.Skeleton && !claim({ *sidecar.Skeleton, AssetKind::Skeleton, sourcePath, std::nullopt, {} }, file, true))
+						index.Problems.push_back(relative + ": its skeleton repeats the ID " + sidecar.Skeleton->ToString() +
+							"; it is skipped");
+					for (const auto& clip : sidecar.Clips)
+						if (!claim({ clip.Id, AssetKind::Animation, sourcePath, std::nullopt, clip.Path }, file, true))
+							index.Problems.push_back(relative + ": clip \"" + clip.Path + "\" repeats the ID " +
+								clip.Id.ToString() + "; it is skipped");
 					ContentAsset asset{ sidecar.Id, sidecar.Kind, sourcePath, sidecar.ColorSpace };
 					if (claim(asset, file, true))
 						continue;
@@ -588,6 +669,9 @@ namespace Raven
 		const auto sidecar = ParseSidecar(Files::ReadBinary(sidecarPath, MaxSidecarBytes), sidecarPath);
 		if (sidecar.Kind != AssetKind::Mesh)
 			throw std::invalid_argument(PathToUtf8(source) + " is not a model");
+		std::vector<ModelClipEntry> clips;
+		for (const auto& clip : sidecar.Clips)
+			clips.push_back({ clip.Path, clip.Id });
 		// One mesh: the file's own ID, which is that mesh already placed in the model.
 		if (sidecar.Parts.empty())
 		{
@@ -598,9 +682,9 @@ namespace Raven
 				for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
 					if (node.Mesh && node.Material >= 0)
 						only.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
-			return { sidecar.Id, { only } };
+			return { sidecar.Id, { only }, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
 		}
-		ModelDescription result{ sidecar.Id, {} };
+		ModelDescription result{ sidecar.Id, {}, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
 		for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
 		{
 			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {}, {} };

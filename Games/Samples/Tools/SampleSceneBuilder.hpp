@@ -54,6 +54,9 @@ namespace Samples
 		void Model(const std::string& name, const std::filesystem::path& file, const Raven::ECS::TransformComponent& transform,
 			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
 			const std::vector<std::pair<std::string, Raven::Vec4>>& tints = {});
+		// The character `name` (a Model with joints) plays the clip `clip` of the model file `file`, which may be another
+		// file on the same rig (docs/SkeletalAnimationDesign.md, A2), looping.
+		void Play(const std::string& name, const std::filesystem::path& file, const std::string& clip);
 		// The active camera, orbiting target in the orbit demo and returning to spawn on reset.
 		void Camera(const std::string& name, const Raven::ECS::TransformComponent& spawn,
 			const Raven::ECS::CameraComponent& lens, Raven::Vec3 orbitTarget);

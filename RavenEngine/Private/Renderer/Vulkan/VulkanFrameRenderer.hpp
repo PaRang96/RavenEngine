@@ -14,8 +14,10 @@
 #include "Renderer/Vulkan/VulkanFullscreenPipeline.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
+#include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
+#include "Renderer/Vulkan/VulkanSkinning.hpp"
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
@@ -253,6 +255,7 @@ namespace Raven
 			std::shared_ptr<const LitPipelines> Lit;
 			std::shared_ptr<const SpritePipelines> Sprites;
 			std::shared_ptr<const VulkanDebugLinePipeline> DebugLines;
+			std::shared_ptr<const VulkanDebugLinePipeline> DebugLinesOnTop;
 			std::shared_ptr<const VulkanOverlayPipeline> Overlay;
 			std::shared_ptr<const VulkanFullscreenPipeline> ToneMap;
 			std::shared_ptr<const VulkanFullscreenPipeline> Temporal;
@@ -261,7 +264,7 @@ namespace Raven
 
 			bool IsComplete() const noexcept
 			{
-				return Lit && Sprites && DebugLines && Overlay && ToneMap && Temporal && Smaa && Sky;
+				return Lit && Sprites && DebugLines && DebugLinesOnTop && Overlay && ToneMap && Temporal && Smaa && Sky;
 			}
 		};
 
@@ -300,7 +303,7 @@ namespace Raven
 		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
+			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
@@ -312,11 +315,15 @@ namespace Raven
 		void ReplaceSpritePipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceDebugLinePipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
 		void ReplaceOverlayPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceToneMapPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceTemporalPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment);
-		void ReplaceSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
-			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend);
+		// The full-screen pipelines reload as one group: each builds its candidate and adds the swap.
+		void PrepareToneMapPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareTemporalPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareSkyPipeline(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment,
+			VulkanPipelineSwaps& swaps);
+		void PrepareSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
+			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend, VulkanPipelineSwaps& swaps);
 		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters, depth
 		// prepass and outline pipelines likewise, null for materials without a vertex offset, which use the lit ones.
 		void SetMaterialPipelines(std::vector<std::shared_ptr<const VulkanColorPipeline>> pipelines,
@@ -348,6 +355,8 @@ namespace Raven
 		VulkanFrameRenderer& operator=(const VulkanFrameRenderer&) = delete;
 
 	private:
+		// The constructor's pipelines: `reuse`'s when the attachment formats allow, otherwise built from `shaders`.
+		void CreatePipelines(const Shaders& shaders, const Pipelines* reuse);
 		struct Frame
 		{
 			VkCommandBuffer Commands = VK_NULL_HANDLE;
@@ -366,6 +375,7 @@ namespace Raven
 		struct RingOffsets
 		{
 			VkDeviceSize DebugLines = 0;
+			VkDeviceSize DebugLinesOnTop = 0;
 			VkDeviceSize Overlay = 0;
 			std::vector<VkDeviceSize> Uploads;
 			// The camera's and each shadow cascade's culling planes.
@@ -535,6 +545,7 @@ namespace Raven
 		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
 		// Owned by the context; outlive the renderer.
 		VulkanGpuScene& m_Scene;
+		VulkanSkinning& m_Skinning;
 		VulkanDepthRange& m_DepthRange;
 		VulkanEnvironment& m_Environment;
 		VulkanExposure& m_Exposure;
@@ -608,6 +619,8 @@ namespace Raven
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
 		std::vector<double> m_PassTimes;
+		// The upload and culling pass among them, which the frame trace also reports alone.
+		std::size_t m_PreparePass = 0;
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;

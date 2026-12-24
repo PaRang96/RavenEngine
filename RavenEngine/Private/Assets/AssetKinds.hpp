@@ -36,6 +36,13 @@ namespace Raven
 		// A Raven format that stores its own ID in its header; other file-backed kinds have a
 		// .ravenasset sidecar (B0 contract 9).
 		bool IdInHeader = false;
+		// Lives inside a model file (a skeleton, a clip; docs/SkeletalAnimationDesign.md, T1): its ID is a line
+		// in the model's sidecar, and no sidecar or scan names it as a file's own kind.
+		bool InsideModel = false;
+		// The word before the name that picks one asset out of its file, in project records and player manifests
+		// ("part" for a model's mesh, FD-23; "clip" for an animation); empty when the file holds one. File
+		// format; never change.
+		std::string_view NameKey;
 
 		bool IsFileBacked() const noexcept
 		{
@@ -57,10 +64,14 @@ namespace Raven
 		{ AssetKind::Texture, "image", "texture", { ".png", ".jpg", ".jpeg" }, Detail::AssetTag<TextureAsset>(), true },
 		{ AssetKind::Model, "model", {}, {}, Detail::AssetTag<ModelAsset>(), false },
 		// FBX and glTF 2.0 models (docs/VisualQualityDesign.md, V-E).
-		{ AssetKind::Mesh, "model", "mesh", { ".fbx", ".gltf", ".glb" }, Detail::AssetTag<MeshAsset>(), true },
+		{ AssetKind::Mesh, "model", "mesh", { ".fbx", ".gltf", ".glb" }, Detail::AssetTag<MeshAsset>(), true, false, false,
+			"part" },
 		{ AssetKind::Material, "material", "material", { ".ravenmaterial" }, Detail::AssetTag<MaterialAsset>(), true, true },
-		{ AssetKind::Skeleton, "skeleton", {}, {}, Detail::AssetTag<SkeletonAsset>(), false },
-		{ AssetKind::Animation, "animation", {}, {}, Detail::AssetTag<AnimationAsset>(), false },
+		// A model's skeleton and its clips (docs/SkeletalAnimationDesign.md, T1).
+		{ AssetKind::Skeleton, "skeleton", "skeleton", { ".fbx", ".gltf", ".glb" }, Detail::AssetTag<SkeletonAsset>(), true,
+			false, true },
+		{ AssetKind::Animation, "animation", "animation", { ".fbx", ".gltf", ".glb" }, Detail::AssetTag<AnimationAsset>(),
+			true, false, true, "clip" },
 		{ AssetKind::Shader, "shader", "shader", { ".hlsl", ".spv" }, Detail::AssetTag<ShaderAsset>(), true },
 		{ AssetKind::Scene, "scene", "scene", { ".ravenscene" }, Detail::AssetTag<SceneAsset>(), false, true },
 		{ AssetKind::Audio, "audio", "audio", { ".wav", ".flac", ".mp3", ".ogg" }, Detail::AssetTag<AudioAsset>(), true },

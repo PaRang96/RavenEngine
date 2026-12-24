@@ -142,10 +142,24 @@
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2
 
-// Object record flag bits (GpuObjectHidden, GpuObjectNonFinite, GpuObjectNoShadow, GpuObjectShadowOnly).
+// Object record flag bits (GpuObjectHidden, GpuObjectNonFinite, GpuObjectNoShadow, GpuObjectShadowOnly,
+// GpuObjectSkinned).
 #define RAVEN_OBJECT_HIDDEN 1
 #define RAVEN_OBJECT_NON_FINITE 2
 #define RAVEN_OBJECT_NO_SHADOW 4
 #define RAVEN_OBJECT_SHADOW_ONLY 8
+#define RAVEN_OBJECT_SKINNED 32
+
+// Byte offsets within a vertex of the mesh pool (ColorVertex), for the skinning program (Skinning.comp.hlsl).
+#define RAVEN_VERTEX_STRIDE 60
+#define RAVEN_VERTEX_POSITION 0
+#define RAVEN_VERTEX_COLOR 12
+#define RAVEN_VERTEX_NORMAL 24
+#define RAVEN_VERTEX_UV 36
+#define RAVEN_VERTEX_TANGENT 44
+// The skinning program's groups: vertices in each, and how many the dispatch has across, the rest of them down, since
+// a device may take no more than 65,535 along one axis.
+#define RAVEN_SKINNING_GROUP 64
+#define RAVEN_SKINNING_ACROSS 256
 
 #endif

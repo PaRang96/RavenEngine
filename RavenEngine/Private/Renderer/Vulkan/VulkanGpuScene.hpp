@@ -21,8 +21,11 @@ namespace Raven
 
 	// Bindings of the scene set that material shaders read (Shaders/GpuScene.hlsli).
 	inline constexpr std::uint32_t RavenSceneMaterialsBinding = 2;
+	inline constexpr std::uint32_t RavenSceneMeshesBinding = 3;
 	inline constexpr std::uint32_t RavenSceneMaterialValuesBinding = 7;
 	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
+	inline constexpr std::uint32_t RavenScenePreviousPositionsBinding = 9;
+	class VulkanSkinning;
 	class VulkanUploadRing;
 	struct VulkanMeshData;
 
@@ -88,12 +91,13 @@ namespace Raven
 		// Plans this frame's upload and returns the ring bytes it needs. A null world draws nothing.
 		// The mesh table is resolved again only when the world's groups or meshRevision (bumped by
 		// the context when mesh contents are swapped or released) changed. The camera orders the
-		// blended sprites: ascending layer and order, then far to near, then first appearance.
+		// blended sprites: ascending layer and order, then far to near, then first appearance. Skinned
+		// objects draw the vertices `skinning` planned for the same world.
 		VkDeviceSize Plan(RenderWorld::State* world, const MeshResolver& resolveMesh, std::uint64_t meshRevision,
-			const Mat4& view, const Mat4& viewProjection);
+			const VulkanSkinning& skinning, const Mat4& view, const Mat4& viewProjection);
 		// Writes the planned records into the slot's ring after its Begin, and names the ring and
 		// buffers in the slot's set. The slot's previous frame has completed.
-		void Upload(std::size_t slot, VulkanUploadRing& ring);
+		void Upload(std::size_t slot, VulkanUploadRing& ring, const VulkanSkinning& skinning);
 		// Called as soon as the slot's ring Begin reports a new buffer, so the slot's sets are rewritten at its next
 		// Upload even if this frame ends before it. Slots are those of the frame renderer (FrameSlots).
 		void RingReplaced(std::size_t slot) noexcept { m_Slots[slot].RingStale = true; }
@@ -136,7 +140,7 @@ namespace Raven
 		// What the planned frame changed, for copies of the world kept on the GPU, such as the voxel copy
 		// (docs/GlobalIlluminationDesign.md, G1): every place an object left or entered, or All when the change is
 		// not one of places (a new world, mesh or material: Replaced, which GI's probes start again from, G6) or too many
-		// objects moved to list.
+		// objects moved to list. A character's mesh changes places as its pose moves it.
 		struct Changes
 		{
 			bool All = false;
@@ -158,8 +162,11 @@ namespace Raven
 			std::int32_t VertexOffset = 0;
 			// The group's indirect command (B0 contract 3).
 			std::uint32_t CommandIndex = 0;
+			// The bounds in the object's space: a skinned mesh's change with its pose (SkinnedMesh::Bounds).
 			Vec4 Center;
-			Vec4 HalfExtent;
+			Vec3 HalfExtent;
+			// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
+			std::uint32_t PreviousPositions = 0;
 		};
 
 		// A device-local buffer that grows by replacement; the old one is retired (R3).
@@ -227,6 +234,12 @@ namespace Raven
 		// Whether this frame records uploads and culling; a world without objects needs none.
 		bool Prepares() const noexcept { return m_World && (m_ObjectCount != 0 || m_CommandCount != 0); }
 		bool Reserve(Storage& storage, VkDeviceSize bytes, VkBufferUsageFlags usage);
+		// Rebuilds the command order, ranges and mesh table from the world's groups.
+		void PlanLayout(const RenderWorld::State& world, const MeshResolver& resolveMesh);
+		// The mesh table entry of a group with a command.
+		MeshEntry EntryOf(const DrawGroup& group, std::uint32_t command, const MeshResolver& resolveMesh) const;
+		// Points the skinned groups' entries at this frame's vertices and bounds. True when a command must change.
+		bool PlanSkins(const RenderWorld::State& world, const MeshResolver& resolveMesh, const VulkanSkinning& skinning);
 		// Fills Changes for the planned world, after the mesh table follows it.
 		void PlanChanges(const RenderWorld::State& world);
 		// The world-space box of an object as its record and its group's mesh place it; empty (Min above Max) for a
@@ -243,6 +256,8 @@ namespace Raven
 		Storage m_Objects;
 		// The object records as the previous frame drew them, for motion vectors (docs/VisualQualityDesign.md, V-C).
 		Storage m_Previous;
+		// The skinned vertices' previous positions, as VulkanSkinning last handed them over.
+		std::shared_ptr<const VulkanBuffer> m_PreviousPositions;
 		Storage m_Materials;
 		// The material shaders' parameter values (B0 contract 1).
 		Storage m_Values;
@@ -259,10 +274,14 @@ namespace Raven
 		RenderWorld::State* m_World = nullptr;
 		std::vector<MeshEntry> m_MeshTable;
 		std::vector<std::uint32_t> m_CommandGroups;
+		// The groups of skinned objects, whose entries follow every frame's pose.
+		std::vector<std::uint32_t> m_SkinnedGroups;
 		// Per command: whether it draws sprites.
 		std::vector<std::uint8_t> m_CommandSprites;
 		std::vector<CommandRange> m_Ranges;
 		std::vector<VkDrawIndexedIndirectCommand> m_TemplateRecords;
+		// Whether groups that share a mesh, or any mesh's contents, changed since the last committed frame.
+		bool m_SharedMeshesChanged = false;
 		bool m_UploadMeshes = false;
 		bool m_UploadTemplates = false;
 		std::vector<std::uint32_t> m_DirtySlots;
@@ -302,6 +321,7 @@ namespace Raven
 		bool m_PendingMaterials = true;
 		// What the resident mesh table and templates were built from; a replaced buffer forgets.
 		std::uint64_t m_UploadedLayout = ~0ull;
+		std::uint64_t m_UploadedSharedLayout = ~0ull;
 		std::uint64_t m_UploadedCounts = ~0ull;
 		std::uint64_t m_UploadedMeshRevision = ~0ull;
 		// Set when a buffer was replaced but the frame filling it has not been committed.

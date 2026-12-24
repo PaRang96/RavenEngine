@@ -56,10 +56,11 @@ namespace Raven
 
 	VulkanUploadBatch::~VulkanUploadBatch()
 	{
-		// The context waits for the device first; an unsubmitted batch is simply dropped.
+		// The context waits for the device first; an unsubmitted batch is simply dropped. Its commands go before the
+		// queries they write: KosmicKrisp ends an open recording here, and crashed on the freed queries.
+		vkDestroyCommandPool(m_Device, m_Pool, nullptr);
 		if (m_Queries != VK_NULL_HANDLE)
 			vkDestroyQueryPool(m_Device, m_Queries, nullptr);
-		vkDestroyCommandPool(m_Device, m_Pool, nullptr);
 	}
 
 	VkCommandBuffer VulkanUploadBatch::Record()
@@ -99,14 +100,14 @@ namespace Raven
 			return;
 		auto& slot = *m_Open;
 		m_Open = nullptr;
-		// Everything the batch wrote is visible to the vertex input and the vertex and fragment shaders of
+		// Everything the batch wrote is visible to the vertex input, the vertex and fragment shaders and skinning of
 		// later frames: texture contents and mesh pool ranges (FD-22).
 		RecordMemoryBarrier(m_DeviceOwner.GetCommands(), slot.Commands, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR,
 			VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
 				VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT_KHR |
-				VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR,
-			VK_ACCESS_2_SHADER_SAMPLED_READ_BIT_KHR | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT_KHR |
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT_KHR,
+			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT_KHR |
 				VK_ACCESS_2_INDEX_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
 		if (m_Queries != VK_NULL_HANDLE)
 			vkCmdWriteTimestamp(slot.Commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_Queries,
