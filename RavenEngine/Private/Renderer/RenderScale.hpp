@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Raven/Renderer/RendererConfig.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -14,6 +16,9 @@ namespace Raven
 	inline constexpr std::uint32_t RenderScaleSteps = 12;
 	// Half the area on each axis, the smallest scale the graphics settings accept: below it the upscale is too soft.
 	inline constexpr std::uint32_t MinRenderScaleStep = 6;
+	static_assert(MinRenderScaleStep ==
+		static_cast<std::uint32_t>(GraphicsSettings::MinRenderScale * static_cast<float>(RenderScaleSteps)),
+		"The lowest step and GraphicsSettings::MinRenderScale state one limit");
 	// The size the quality tiers' frame rate targets are stated for (GraphicsQuality).
 	inline constexpr std::uint64_t AutomaticPixelBudget = 2560 * 1440;
 
