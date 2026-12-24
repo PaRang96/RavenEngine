@@ -54,14 +54,12 @@ namespace Raven
 		// Optional buffered timing capture, written after the run.
 		std::filesystem::path FrameTracePath;
 		RendererConfig Renderer;
-		// The graphics settings named on the command line (`--quality`, `--anti-aliasing`, `--sharpening`): for this run
-		// they win over the player's saved ones (docs/VisualQualityDesign.md, V10).
+		// The graphics settings named on the command line (`--quality`, `--anti-aliasing`, `--sharpening` and the render
+		// scale): for this run they win over the player's saved ones (docs/VisualQualityDesign.md, V10).
 		bool QualityFromCommandLine = false;
 		bool AntiAliasingFromCommandLine = false;
 		bool SharpeningFromCommandLine = false;
-		// Frame-rate cap for drawable frames; 0 means none, because FIFO presentation already
-		// paces to the display. Mailbox and Immediate run uncapped unless this is set.
-		double MaxFrameRate = 0.0;
+		bool RenderScaleFromCommandLine = false;
 		// The determinism check (docs/GameServicesDesign.md, FD-48): when nonzero, the host plays this
 		// many fixed ticks of a scripted input lane, one tick per frame, restarts the scene with the same
 		// seed, plays them again and compares a hash of the simulation after every tick. Run throws on

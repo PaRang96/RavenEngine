@@ -37,7 +37,6 @@ namespace
 		bool QualityGiven = false;
 		bool AntiAliasingGiven = false;
 		bool SharpeningGiven = false;
-		double MaxFrameRate = 0.0;
 		std::optional<WindowPosition> Position;
 		std::optional<std::pair<std::uint32_t, std::uint32_t>> BorderlessSize;
 	};
@@ -87,7 +86,7 @@ namespace
 			const auto rate = ParseInteger(next("a frame rate (0 for none)"), "--max-fps");
 			if (rate < 0 || rate > 10000)
 				throw std::invalid_argument("--max-fps expects 0 to 10000");
-			result.MaxFrameRate = static_cast<double>(rate);
+			result.Renderer.MaxFrameRate = static_cast<double>(rate);
 		}
 		else if (option == "--anti-aliasing")
 		{
@@ -401,7 +400,6 @@ int main(int argc, char* argv[])
 		config.QualityFromCommandLine = presentation.QualityGiven;
 		config.AntiAliasingFromCommandLine = presentation.AntiAliasingGiven;
 		config.SharpeningFromCommandLine = presentation.SharpeningGiven;
-		config.MaxFrameRate = presentation.MaxFrameRate;
 
 		WindowDesc description;
 		description.Title = playerBuild ? player->Title : "RavenEngine | " + game + (develop ? " | F5 reload" : "");
