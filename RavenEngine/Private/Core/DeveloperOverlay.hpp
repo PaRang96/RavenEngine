@@ -40,9 +40,9 @@ namespace Raven
 
 	// The GPU time of each render pass on screen (docs/VisualQualityDesign.md, V10, T14), shown and hidden by Ctrl+F7 in
 	// development hosts. Over the last second of timed frames it lists each pass's typical time (the median) and its
-	// time on slow frames (the 95th percentile), refreshed twice a second so the numbers stay readable. While shown,
-	// every frame is timed, as in a frame trace. Above the passes it names the size the scene renders at, once a frame
-	// has reported one.
+	// time on slow frames (the 95th percentile), refreshed twice a second so the numbers stay readable. A pass
+	// the driver gave no time for in that second shows a dash. While shown, every frame is timed, as in a frame trace.
+	// Above the passes it names the size the scene renders at, once a frame has reported one.
 	class GpuTimingPanel
 	{
 	public:
@@ -56,7 +56,7 @@ namespace Raven
 
 	private:
 		using Clock = std::chrono::steady_clock;
-		// Each pass's time in nanoseconds, then the whole frame's.
+		// Each pass's time in nanoseconds, NaN for none, then the whole frame's.
 		using Times = std::array<double, MaxTimedPasses + 1>;
 		struct Sample
 		{
@@ -68,6 +68,8 @@ namespace Raven
 			std::string Name;
 			double Typical = 0.0;
 			double Slow = 0.0;
+			// No sample had a time, so the row shows a dash for both numbers.
+			bool Empty = false;
 		};
 
 		void Refresh();

@@ -4,6 +4,7 @@
 #include "Raven/UI/Ui.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace Raven
@@ -132,8 +133,15 @@ namespace Raven
 		const auto row = [&](std::string name, std::size_t column)
 		{
 			values.clear();
+			// NaN marks a pass the driver gave no time for, and sorting NaN is undefined.
 			for (const auto& sample : m_Samples)
-				values.push_back(sample.Passes[column] * 1.0e-6);
+				if (!std::isnan(sample.Passes[column]))
+					values.push_back(sample.Passes[column] * 1.0e-6);
+			if (values.empty())
+			{
+				m_Rows.push_back({ .Name = std::move(name), .Empty = true });
+				return;
+			}
 			std::ranges::sort(values);
 			// The 95th percentile as the benchmark's summary takes it.
 			const auto slow = std::min(values.size() - 1, static_cast<std::size_t>(0.95 * static_cast<double>(values.size())));
@@ -193,7 +201,10 @@ namespace Raven
 			if (index + 1 == m_Rows.size())
 				name.TextColor = value.TextColor = UI::Rgba(0xFFD27AFF);
 			ui.BeginKey("Pass", index, line);
-			columns(row.Name, std::format("{:.2f}", row.Typical), std::format("{:.2f}", row.Slow));
+			if (row.Empty)
+				columns(row.Name, "-", "-");
+			else
+				columns(row.Name, std::format("{:.2f}", row.Typical), std::format("{:.2f}", row.Slow));
 			ui.End();
 		}
 		ui.End();

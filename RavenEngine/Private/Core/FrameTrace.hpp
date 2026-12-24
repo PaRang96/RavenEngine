@@ -38,13 +38,21 @@ namespace Raven
 		std::int64_t AcquireWait = 0;
 		std::int64_t PresentWait = 0;
 		std::int64_t Presented = 0;
-		std::int64_t GpuFrame = 0; // Timestamp results are delivered by a later frame.
-		double Gpu = 0;
-		// GPU time of the scene upload and culling passes, from the same frame as Gpu.
-		double GpuCull = 0;
-		// GPU time of each render-graph pass in order, from the same frame as Gpu (docs/VisualQualityDesign.md,
-		// T2); the renderer logs the pass names once. Gpu is their sum.
-		std::array<double, MaxTimedPasses> GpuPasses{};
+		// Start of the earlier frame the GPU times below belong to, since a later frame delivers them; 0 means no
+		// result this frame, and the times then mean nothing.
+		std::int64_t GpuFrame = 0;
+		// GPU time from that frame's first timestamp to its last.
+		double Gpu = std::numeric_limits<double>::quiet_NaN();
+		// GPU time of the scene upload and culling pass; NaN as in GpuPasses.
+		double GpuCull = std::numeric_limits<double>::quiet_NaN();
+		// GPU time of each render-graph pass in order (docs/VisualQualityDesign.md, T2); the renderer logs the pass
+		// names once. A pass the driver gave no time for is NaN, and the next timed pass includes its time.
+		std::array<double, MaxTimedPasses> GpuPasses = []
+		{
+			std::array<double, MaxTimedPasses> passes{};
+			passes.fill(std::numeric_limits<double>::quiet_NaN());
+			return passes;
+		}();
 		std::size_t VisibleMeshes = 0;
 		std::size_t DrawCalls = 0;
 		std::uint64_t GameGeneration = 0;

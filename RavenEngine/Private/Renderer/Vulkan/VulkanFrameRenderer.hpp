@@ -368,8 +368,6 @@ namespace Raven
 			VulkanUploadRing Ring;
 			// Names the ring's frame uniform; rewritten when the ring is replaced.
 			VkDescriptorSet FrameSet = VK_NULL_HANDLE;
-			// The frame whose pass timings the slot's next read reports.
-			std::int64_t TimestampFrame = 0;
 		};
 
 		struct RingOffsets
@@ -526,7 +524,8 @@ namespace Raven
 			return m_AntiAliasing.Mode == AntiAliasing::Smaa ? SmaaDisplayFormat : m_OutputFormat;
 		}
 		void RecordOutput(const VulkanRenderGraph::PassContext& context) const;
-		void Record(Frame& frame, std::uint32_t imageIndex, bool timed);
+		// timedFrame names the frame its GPU times are reported for; 0 leaves it untimed.
+		void Record(Frame& frame, std::uint32_t imageIndex, std::int64_t timedFrame);
 		void Destroy() noexcept;
 
 		// These owners outlive the renderer and its per-frame buffers.
@@ -618,8 +617,7 @@ namespace Raven
 		std::uint32_t m_LocalShadowRows = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
-		std::vector<double> m_PassTimes;
-		// The upload and culling pass among them, which the frame trace also reports alone.
+		// The graph's upload and culling pass, which the frame trace also reports alone.
 		std::size_t m_PreparePass = 0;
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;

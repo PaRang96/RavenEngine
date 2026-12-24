@@ -1,11 +1,13 @@
 #pragma once
 
+#include "Renderer/GpuTicks.hpp"
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 #include "Renderer/Vulkan/VulkanMemory.hpp"
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -41,6 +43,10 @@ namespace Raven
 	{
 	public:
 		static constexpr std::size_t FrameSlots = FramesInFlight;
+		// One more set of timestamps than frame slots. A set is read just before it is reused, one frame after its
+		// frame finished, so no read waits and MoltenVK's late results are not lost: it publishes them after it
+		// signals the timeline. Measured there in Hall: 907 of 907 frames delivered, 743 of 1052 without the extra set.
+		static constexpr std::size_t TimingSets = FrameSlots + 1;
 		using ImageId = std::uint32_t;
 		// The swapchain image this frame presents. Passes that write it draw in display space.
 		static constexpr ImageId Output = 0;
@@ -79,6 +85,13 @@ namespace Raven
 			VkOffset2D Origin{};
 		};
 		using Recorder = std::function<void(const PassContext&)>;
+
+		// A timed frame's identity, as Execute was given it, and its GPU time from first timestamp to last.
+		struct FrameTime
+		{
+			std::int64_t Frame = 0;
+			double Nanoseconds = 0.0;
+		};
 
 		struct PassDesc
 		{
@@ -128,11 +141,14 @@ namespace Raven
 		std::span<const std::string> GetPassNames() const noexcept { return m_PassNames; }
 
 		// Records every pass for slot, drawing into swapchain image outputImage and leaving it ready
-		// to present. Timestamps every pass boundary when timed.
-		void Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage, bool timed);
-		// After the slot's previous frame has completed: GPU nanoseconds per pass of the last timed frame
-		// in the slot, or false when there is none.
-		bool ReadTimings(std::size_t slot, std::vector<double>& nanoseconds);
+		// to present. Timestamps every pass boundary unless timedFrame, which names the frame in ReadTimings'
+		// result, is 0. A timed frame calls ReadTimings first, or the oldest set's result is lost.
+		void Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage, std::int64_t timedFrame);
+		// After the wait for the frame slot: takes the result of the set the next Execute reuses, without waiting on
+		// a query. Fills one entry of passes per pass with its GPU nanoseconds, quiet NaN where the driver gave none.
+		// Returns nothing, and the entries then mean nothing, when that frame was not timed or its first or last
+		// timestamp was not written.
+		std::optional<FrameTime> ReadTimings(std::span<double> passes);
 
 		VulkanRenderGraph(const VulkanRenderGraph&) = delete;
 		VulkanRenderGraph& operator=(const VulkanRenderGraph&) = delete;
@@ -189,12 +205,14 @@ namespace Raven
 		std::vector<std::string> m_PassNames;
 		// Per pass: whether a later pass of the frame uses its depth attachment, so the pass stores it.
 		std::vector<bool> m_StoreDepth;
-		// Scratch kept between frames: one pass's color attachments, and one slot's timestamps.
+		// Scratch kept between frames: one pass's color attachments, and one set's timestamps.
 		std::vector<VkRenderingAttachmentInfoKHR> m_ColorScratch;
-		std::vector<std::uint64_t> m_TickScratch;
+		std::vector<GpuTick> m_TickScratch;
 		bool m_Compiled = false;
 		VkQueryPool m_Timestamps = VK_NULL_HANDLE;
-		std::uint32_t m_TimestampBits = 0;
-		std::array<bool, FrameSlots> m_Timed{};
+		GpuTickClock m_TickClock;
+		// The frame each set timed, 0 for none, and the set the next Execute writes.
+		std::array<std::int64_t, TimingSets> m_TimedFrames{};
+		std::size_t m_TimingSet = 0;
 	};
 }

@@ -1552,7 +1552,7 @@ namespace Raven
 		}
 	}
 
-	void VulkanFrameRenderer::Record(Frame& frame, std::uint32_t imageIndex, bool timed)
+	void VulkanFrameRenderer::Record(Frame& frame, std::uint32_t imageIndex, std::int64_t timedFrame)
 	{
 		const auto commands = frame.Commands;
 		CheckVulkanResult(vkResetCommandBuffer(commands, 0), "vkResetCommandBuffer");
@@ -1560,7 +1560,7 @@ namespace Raven
 		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		CheckVulkanResult(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
-		m_Graph->Execute(commands, m_FrameIndex, imageIndex, timed);
+		m_Graph->Execute(commands, m_FrameIndex, imageIndex, timedFrame);
 		CheckVulkanResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
 	}
 
@@ -1584,20 +1584,14 @@ namespace Raven
 			m_MeasuredEv100 = measured;
 		if (metrics)
 		{
-			// The slot's last timed frame reports every pass; Prepare is the upload and culling time.
-			if (frame.TimestampFrame != 0 && m_Graph->ReadTimings(m_FrameIndex, m_PassTimes))
+			// An earlier timed frame reports every pass (BuildGraph checked that each has a column); Prepare is the
+			// upload and culling time.
+			if (const auto time = m_Graph->ReadTimings(metrics->GpuPasses))
 			{
-				metrics->GpuFrame = frame.TimestampFrame;
-				metrics->Gpu = 0;
-				// BuildGraph checked that every pass has a column.
-				for (std::size_t pass = 0; pass < m_PassTimes.size(); ++pass)
-				{
-					metrics->Gpu += m_PassTimes[pass];
-					metrics->GpuPasses[pass] = m_PassTimes[pass];
-				}
-				metrics->GpuCull = m_PreparePass < m_PassTimes.size() ? m_PassTimes[m_PreparePass] : 0.0;
+				metrics->GpuFrame = time->Frame;
+				metrics->Gpu = time->Nanoseconds;
+				metrics->GpuCull = metrics->GpuPasses[m_PreparePass];
 			}
-			frame.TimestampFrame = 0;
 			// Culled on the GPU; the slot's last submitted frame reports its visible count.
 			metrics->VisibleMeshes = m_Scene.ReadVisible(m_FrameIndex);
 		}
@@ -1622,7 +1616,7 @@ namespace Raven
 		FrameSection submitting(metrics ? &metrics->RecordSubmit : nullptr);
 		const bool timed = metrics != nullptr;
 		m_Recording = { &frame, &queue, &meshes, bindlessTextures, &offsets, view, timed };
-		Record(frame, imageIndex, timed);
+		Record(frame, imageIndex, timed ? metrics->Start : 0);
 		m_Recording = {};
 		++m_ResolvedFrames;
 
@@ -1662,7 +1656,6 @@ namespace Raven
 			m_Voxels.Submitted(*offsets.Voxelized);
 		if (offsets.Probed.Updates != 0)
 			m_Probes.Submitted(offsets.Probed);
-		frame.TimestampFrame = timed ? metrics->Start : 0;
 
 		const VkSwapchainKHR handle = swapchain.Get();
 		VkPresentInfoKHR presentation{};

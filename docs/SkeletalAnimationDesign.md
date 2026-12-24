@@ -303,6 +303,6 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 | Recording the draws | 26 ms; 0.3 ms before A3 | — |
 | Whole frame | 139 ms; 98 ms before A3, drawing the bind pose | ≤ 16.6 ms |
 
-  The recording time is the Mac driver's: each skinned part is an indirect command of its own (18,000 here), and KosmicKrisp walks them one by one on the CPU. Windows' drivers are expected to take them as one call; not measured. A6's shared poses, drawn as instances (AN-D (b), T5), cut all four; merging a unit's parts into one mesh cuts the draws ninefold. The skinning pass's own GPU time is not measured: the Mac's timestamps do not time compute passes, so it waits for Windows (A7).
+  The recording time is the Mac driver's: each skinned part is an indirect command of its own (18,000 here), and KosmicKrisp walks them one by one on the CPU. Windows' drivers are expected to take them as one call; not measured. A6's shared poses, drawn as instances (AN-D (b), T5), cut all four; merging a unit's parts into one mesh cuts the draws ninefold. The skinning pass's own GPU time was not measured: the Mac's timestamps did not time compute passes then. Both Mac drivers time them now (KosmicKrisp since the render graph resets each timestamp query just before it is written), so the number no longer has to wait for Windows (A7); it has not been taken for this scene.
 - **Not yet.** Picking and the editor's selection still use the bind pose (A5), as does the view of the skinned bounds (T14, A5).
 - **Next.** A4, blending.
