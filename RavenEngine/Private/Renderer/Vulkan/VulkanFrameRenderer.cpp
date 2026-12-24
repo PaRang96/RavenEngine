@@ -676,7 +676,8 @@ namespace Raven
 				if (!UsesOutlines())
 					return;
 				m_Outlines.Record(context.Commands, context.Slot, m_Recording.Bindless,
-					{ m_Graph->GetBindlessElement(m_Outline, context.Slot), m_Extent.width, m_Extent.height, 0 });
+					{ m_Graph->GetBindlessElement(m_Outline, context.Slot), m_Extent.width, m_Extent.height, 0,
+						m_Extent.width, m_Extent.height });
 			}, { m_OutlineEdges, m_OutlineTiles } });
 	}
 
