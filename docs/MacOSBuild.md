@@ -301,13 +301,20 @@ file watching:
   missing timestamps relaxed, because some frames had none.
 - **The 1280 x 720 window is not held to 60 Hz.** With FIFO on the same display, the 12 `measure` cases ran at 119 to
   120 FPS on MoltenVK and 83 to 115 FPS on KosmicKrisp, where eight of the 12 have a p95 near 25 ms. Before the change
-  nearly every run stayed at 60 FPS, but three on MoltenVK ran at 120. The change does not cause it: on the same day
-  origin/master's build ran in a window of this size at the same 8.3 ms interval, 119.7 and 119.9 FPS on MoltenVK and
-  94.8 and 68.9 on KosmicKrisp, beside 119.7 and 119.8, and 110.9 and 75.5, with the change (Benchmark-2000, 6 s each).
-  The system paced that window at 120 Hz although the display's mode reads 60 Hz; why was not investigated. So these
-  rows are not a before and after comparison.
+  nearly every run stayed at 60 FPS, but three on MoltenVK ran at 120. The change does not cause it: later the
+  same day origin/master's executable, in a 1280 x 720 drawable resized as `measure` does, ran at the same 8.4 ms
+  interval, 119.8 and 119.7 FPS on MoltenVK and 86.4 and 85.5 on KosmicKrisp, beside 119.8 and 119.8, and 81.9 and
+  74.0, with the change (Benchmark-2000, the last 4 s of each run). The system paced that window at 120 Hz although the
+  display's mode reads 60 Hz; why was not investigated. So these rows are not a before and after comparison.
 - **Not verified:** M1, M2, M3 and M5 hardware with the automatic scale, the built-in ProMotion panel, and Windows with a
-  fixed scale below 1. `Test-Live3D.py` was not run here, because the glTF test models were not fetched.
+  fixed scale below 1.
+- **The live check.** With the glTF test models fetched, `Test-Live3D.py` passes on KosmicKrisp. On MoltenVK it stops
+  at its first validated launch on the second validation error named under Vulkan drivers, and on no other; its parts
+  that run without the validation layer pass there.
+- **Two columns read differently on the two drivers.** MoltenVK waits for the refresh inside record and submit, which
+  the benchmark counts as CPU preparation, so that column is near 16.6 ms in its showcase rows; KosmicKrisp waits in
+  image acquisition, which is not counted. A single pass's GPU time is not comparable between the drivers either: in
+  Hall MoltenVK reports about 0.003 ms for the Probe light pass where KosmicKrisp reports 0.4 ms.
 - **Found and not fixed:** the frame-rate cap's sleep runs over (`--max-fps 30` gives 28.6 FPS and `--max-fps 60` about
   54.8), and `Benchmark3D.py` rejects an impossible GPU time for the frame but not for a single pass.
 
