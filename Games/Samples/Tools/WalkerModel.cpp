@@ -548,7 +548,8 @@ namespace Samples
 			auto inverse = InverseRigid(world);
 			for (int row = 0; row < 3; ++row)
 				inverse[12 + row] *= MetresPerCentimetre;
-			inverseBinds.insert(inverseBinds.end(), inverse.begin(), inverse.end());
+			for (const auto value : inverse)
+				inverseBinds.push_back(static_cast<float>(value));
 		}
 		const auto binds = buffer.Add(inverseBinds, GltfFloat, "MAT4", static_cast<std::size_t>(JointCount));
 		std::string animations;
