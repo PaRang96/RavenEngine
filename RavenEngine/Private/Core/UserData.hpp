@@ -22,7 +22,7 @@ namespace Raven
 	// game: the OS per-user folder for players, `out/User/<Game>` in development. Records are kept as
 	// stored rows and matched against the registry's current field tables on every read, so a module
 	// reload that changes a record type migrates it the same way scene files do.
-	class UserDataService final : public UserDataStore
+	class RAVEN_API UserDataService final : public UserDataStore
 	{
 	public:
 		RAVEN_API UserDataService(const ECS::Registry& registry, std::filesystem::path root);
