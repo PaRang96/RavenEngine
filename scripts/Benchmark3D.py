@@ -136,6 +136,37 @@ def rate(previous, current):
     return math.remainder(current["benchmark_phase"] - previous["benchmark_phase"], 2 * math.pi) / delta
 
 
+def render_sizes(frames, window):
+    """The size the scene was rendered at when the run ended, and every size of window when it changed inside it."""
+    def size(row):
+        return [row["render_width"], row["render_height"]]
+
+    result = {"render_resolution": size(frames[-1])}
+    sizes = []
+    for row in window:
+        if size(row) not in sizes:
+            sizes.append(size(row))
+    if len(sizes) > 1:
+        result["render_resolutions"] = sizes
+    return result
+
+
+def render_scale(text):
+    """A --render-scale value the engine accepts, kept as written."""
+    try:
+        valid = text == "auto" or .5 <= float(text) <= 1
+    except ValueError:
+        valid = False
+    if not valid:
+        raise argparse.ArgumentTypeError(f"'{text}' is neither auto nor a number from 0.5 to 1")
+    return text
+
+
+def render_scale_options(scale):
+    # Passed only when given: the default measures what a player gets, and builds without the option still run.
+    return ["--render-scale", scale] if scale else []
+
+
 def configure_app(app, count, watching, animated):
     app.resize(*EXTENT)
     app.marker(f"Loaded level 'Benchmark-{count}.ravenscene'".encode())
@@ -224,11 +255,12 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
                    "intervals_at_most_6_06_ms_percent": round(100 * sum(x <= 6_060_606 for x in intervals)
                                                            / len(intervals), 2),
                    "gpu": distribution(gpu), "gpu_samples": len(gpu), "start_ns": start, "end_ns": end})
+    result.update(render_sizes(frames, window))
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
 
-def measure(report, seconds, repeats):
+def measure(report, seconds, repeats, options=()):
     content = ROOT / CONTENT
     staged = runtime() / CONTENT
     inputs = ["Project.ravenproject", "Meshes/Cube.fbx", "Meshes/Sphere.fbx",
@@ -242,7 +274,8 @@ def measure(report, seconds, repeats):
     for repeat in range(repeats):
         for count, animated, watching in (cases if repeat % 2 == 0 else cases[::-1]):
             label = f"{repeat + 1}-{count}-{'animated' if animated else 'static'}-{'watch' if watching else 'no-watch'}"
-            result = profile(host.executable(runtime(), "RavenEngine"), report / label, count, animated, watching, seconds)
+            result = profile(host.executable(runtime(), "RavenEngine"), report / label, count, animated, watching, seconds,
+                             options=options)
             results.append(sample(label, launch_facts(report / label), result))
             print(f"{label}: {result['draw_calls']} draws, frame p95 {result['frame']['p95']:.3f} ms, "
                   f"world p95 {result['world_transforms']['p95']:.3f} ms", flush=True)
@@ -340,7 +373,7 @@ def showcase_profile(executable, directory, name, seconds, place, options):
               "visible_meshes": sorted({row["visible_meshes"] for row in window}),
               "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "frame": distribution(intervals),
               "cpu_preparation": distribution(row["work_ns"] - wait for row, wait in zip(window, waits)),
-              "gpu": distribution(gpu), "gpu_samples": len(gpu), "passes": pass_times(directory, frames, window)}
+              "gpu": distribution(gpu), "gpu_samples": len(gpu), "passes": pass_times(directory, frames, window), **render_sizes(frames, window)}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
@@ -483,6 +516,10 @@ def parse_arguments():
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
     sprites.add_argument("--repeats", type=int, default=3)
+    for mode in (runs, scale, showcase):
+        mode.add_argument("--render-scale", type=render_scale,
+                          help="The engine's --render-scale, auto or 0.5 to 1 (docs/VisualQualityDesign.md); "
+                               "passed only when given, so the default measures the engine's own")
     return parser.parse_args()
 
 
@@ -496,7 +533,7 @@ def run_measure(args, report):
     display = host.main_display()
     return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": EXTENT,
             "seconds": args.seconds, "repeats": args.repeats,
-            "samples": measure(report, args.seconds, args.repeats)}
+            "samples": measure(report, args.seconds, args.repeats, render_scale_options(args.render_scale))}
 
 
 def run_sprites(args, report):
@@ -530,7 +567,8 @@ def run_showcase(args, report):
                 row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
                                                   "--sharpening", args.sharpening, *(["--gi", args.gi] if args.gi else []),
-                                                  *(["--edit"] if args.edit else [])])
+                                                  *(["--edit"] if args.edit else []),
+                                                  *render_scale_options(args.render_scale)])
                 facts = native_launch_facts(report / f"{name}-{case}", display, case.rpartition("-")[2])
                 samples.append(sample(f"{name}-{case}", facts, row))
                 print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
@@ -558,7 +596,7 @@ def run_scale(args, report):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
             options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening,
-                        *(["--gi", args.gi] if args.gi else [])]
+                        *(["--gi", args.gi] if args.gi else []), *render_scale_options(args.render_scale)]
             row = profile(host.executable(runtime(source), "RavenEngine"), report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")

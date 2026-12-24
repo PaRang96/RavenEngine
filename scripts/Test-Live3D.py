@@ -553,8 +553,9 @@ def live(executable, source, directory, capture=True):
     originals = {path: path.read_bytes() for path in files.all()}
     try:
         # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter and GI's turning probe rays
-        # never allow.
-        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off"], capture=capture) as app:
+        # never allow. The render scale is pinned so a saved profile or the automatic scale cannot change them.
+        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off", "--render-scale", "1"],
+                        capture=capture) as app:
             run = LiveRun(app, files, originals, capture)
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")
