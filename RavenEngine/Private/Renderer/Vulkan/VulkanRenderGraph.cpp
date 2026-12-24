@@ -20,18 +20,22 @@ namespace Raven
 	}
 
 	VulkanRenderGraph::VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkFormat outputFormat,
-		std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
+		VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkExtent2D renderExtent,
+		VkFormat outputFormat, std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Bindless(bindless), m_Device(device.Get()),
-		  m_Extent(sceneArea.extent), m_OutputExtent(outputExtent), m_Origin(sceneArea.offset),
+		  m_AreaExtent(sceneArea.extent), m_RenderExtent(renderExtent), m_OutputExtent(outputExtent), m_Origin(sceneArea.offset),
 		  m_OutputImages(outputImages.begin(), outputImages.end()), m_OutputViews(outputViews.begin(), outputViews.end())
 	{
-		if (m_Device == VK_NULL_HANDLE || m_Extent.width == 0 || m_Extent.height == 0 || outputImages.empty() ||
+		if (m_Device == VK_NULL_HANDLE || m_AreaExtent.width == 0 || m_AreaExtent.height == 0 || outputImages.empty() ||
 			outputImages.size() != outputViews.size())
 			throw std::invalid_argument("A render graph needs a device, an extent and matching output images and views");
-		if (m_Origin.x < 0 || m_Origin.y < 0 || static_cast<std::uint64_t>(m_Origin.x) + m_Extent.width > outputExtent.width ||
-			static_cast<std::uint64_t>(m_Origin.y) + m_Extent.height > outputExtent.height)
+		if (m_Origin.x < 0 || m_Origin.y < 0 ||
+			static_cast<std::uint64_t>(m_Origin.x) + m_AreaExtent.width > outputExtent.width ||
+			static_cast<std::uint64_t>(m_Origin.y) + m_AreaExtent.height > outputExtent.height)
 			throw std::invalid_argument("A render graph's scene area lies outside its output");
+		if (renderExtent.width == 0 || renderExtent.height == 0 || renderExtent.width > m_AreaExtent.width ||
+			renderExtent.height > m_AreaExtent.height)
+			throw std::invalid_argument("A render graph's render size is empty or larger than its scene area");
 		// Image 0 is the output; it is imported per frame, never created.
 		m_Images.emplace_back();
 		m_Images.back().Desc = { "Output", outputFormat };
@@ -72,7 +76,8 @@ namespace Raven
 		if (desc.Divisor == 0)
 			throw std::invalid_argument("Render graph image '" + desc.Name + "' needs a divisor of at least 1");
 		if (desc.Extent.width == 0)
-			desc.Extent = { (m_Extent.width + desc.Divisor - 1) / desc.Divisor, (m_Extent.height + desc.Divisor - 1) / desc.Divisor };
+			desc.Extent = { (m_RenderExtent.width + desc.Divisor - 1) / desc.Divisor,
+				(m_RenderExtent.height + desc.Divisor - 1) / desc.Divisor };
 		Image image;
 		image.Depth = IsDepthFormat(desc.Format);
 		image.Desc = std::move(desc);
@@ -138,7 +143,7 @@ namespace Raven
 			throw std::invalid_argument("Render graph pass '" + pass.Name + "' records nothing");
 		m_PassNames.push_back(pass.Name);
 		// A pass that writes the output draws the scene into the scene area.
-		m_PassExtents.push_back(writesOutput || !extent ? m_Extent : *extent);
+		m_PassExtents.push_back(writesOutput ? m_AreaExtent : extent.value_or(m_RenderExtent));
 		m_PassWritesOutput.push_back(writesOutput);
 		m_Passes.push_back(std::move(pass));
 	}

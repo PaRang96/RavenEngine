@@ -14,7 +14,7 @@ namespace Raven
 {
 	// Ambient occlusion (docs/VisualQualityDesign.md, V7, T10): ground-truth ambient occlusion (GTAO, Jimenez 2016,
 	// in the form of Intel's XeGTAO) at a reduced resolution from the depth prepass, then a depth-aware blur: half the
-	// output's size at high quality, a quarter at low (V10). Two compute passes, each writing a reduced rgba16f image
+	// scene's render size at high quality, a quarter at low (V10). Two compute passes, each writing a reduced rgba16f image
 	// the render graph owns: x the occlusion's visibility
 	// (1 open, 0 closed), y the view depth in metres, which the blur and the shading's upsampling weigh by. Set 0
 	// is the bindless array the depth and the first image are read through; set 1 binding 0 is the image written.

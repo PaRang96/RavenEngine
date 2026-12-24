@@ -127,8 +127,10 @@ namespace Raven
 			std::uint32_t Show = RAVEN_SHOW_LOOK;
 			// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
 			float Sharpening = 0.0f;
-			// Where the scene area starts in the target: pixel positions minus this address the scene's images.
+			// Where the scene area starts in the target: pixel positions minus this are positions in the area.
 			std::int32_t Origin[2]{};
+			// The scene's render size over the area's size: positions in the area times this address the scene's images.
+			float SceneScale[2]{ 1.0f, 1.0f };
 		};
 
 		struct SkyConstants
@@ -300,14 +302,19 @@ namespace Raven
 			std::span<const std::uint32_t> SkyFragment;
 		};
 
-		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
+		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer. The scene is rendered at
+		// renderExtent, at most sceneArea's size, and scaled to sceneArea once, in the tone map.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
+			const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent, std::uint32_t graphicsFamily,
+			VulkanTextureDescriptors& bindless, VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
+		// Waits for the frames in flight and builds the render graph again for another scene area or render size.
+		// Temporal history starts again; pipelines, the drawn depth range, the measured exposure and GI's placement stay.
+		// After an exception the renderer has no usable graph: the caller destroys it.
+		void Resize(const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent);
 		LitPipelineFactory GetLitPipelineFactory() const;
 		Pipelines GetPipelines() const;
 		bool IsCurrent(const LitPipelineFactory& factory) const noexcept;
@@ -577,9 +584,10 @@ namespace Raven
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
-		// The view rectangle in the swapchain image (docs/EditorDesign.md, section 3.5); the scene is rendered at its size.
+		// The view rectangle in the swapchain image (docs/EditorDesign.md, section 3.5), and the size the scene is rendered
+		// at, which the tone map scales to that rectangle.
 		VkRect2D m_SceneArea{};
-		VkExtent2D m_Extent{};
+		VkExtent2D m_RenderExtent{};
 		std::size_t m_ImageCount = 0;
 		std::unique_ptr<VulkanRenderGraph> m_Graph;
 		VulkanRenderGraph::ImageId m_SceneColor = 0;
@@ -590,8 +598,8 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_Display = 0;
 		VulkanRenderGraph::ImageId m_SmaaEdges = 0;
 		VulkanRenderGraph::ImageId m_SmaaWeights = 0;
-		// Frames this renderer has recorded; before the first, there is no history.
-		std::uint64_t m_ResolvedFrames = 0;
+		// Frames recorded with the current graph; before the first, its images hold no previous frame.
+		std::uint64_t m_GraphFrames = 0;
 		// Four shadow cascades in the quarters of one depth image (docs/VisualQualityDesign.md, T8).
 		VulkanRenderGraph::ImageId m_ShadowAtlas = 0;
 		// The local lights' shadow tiles (V6b).
@@ -602,7 +610,7 @@ namespace Raven
 		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
 		VulkanRenderGraph::ImageId m_ProbeLight = 0;
 		VulkanRenderGraph::ImageId m_Reflections = 0;
-		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
+		// Bloom's levels, from half the scene's render size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
 		// tiles have any line.

@@ -354,8 +354,8 @@ namespace Raven
 	}
 
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
+		const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent, std::uint32_t graphicsFamily,
+		VulkanTextureDescriptors& bindless, VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 		VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 		VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
@@ -364,11 +364,11 @@ namespace Raven
 		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_Skinning(skinning), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
 		  m_Voxels(voxels), m_Probes(probes),
-		  m_AntiAliasing(antiAliasing), m_SceneArea(sceneArea), m_Extent(sceneArea.extent),
+		  m_AntiAliasing(antiAliasing), m_SceneArea(sceneArea), m_RenderExtent(renderExtent),
 		  m_Quality(quality)
 	{
 		if (m_Device == VK_NULL_HANDLE || swapchain.Get() == VK_NULL_HANDLE ||
-			swapchain.GetImageViews().empty() || m_Extent.width == 0 || m_Extent.height == 0)
+			swapchain.GetImageViews().empty())
 			throw std::runtime_error("A drawable swapchain is required for the frame renderer");
 		if (quality.Sun.Resolution == 0 || quality.AmbientDivisor == 0 || quality.BloomLevels == 0 ||
 			quality.BloomLevels > VulkanBloom::MaxLevels || quality.ShadowedLights > MaxShadowedLights)
@@ -467,10 +467,23 @@ namespace Raven
 		}
 	}
 
+	void VulkanFrameRenderer::Resize(const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent)
+	{
+		// The frames in flight use the graph's images and the descriptor sets that BuildGraph writes.
+		for (const auto& frame : m_Frames)
+			m_Timeline.Wait(frame.Submitted);
+		m_SceneArea = sceneArea;
+		m_RenderExtent = renderExtent;
+		// Dropped first, so the old and the new images never take memory together.
+		m_Graph.reset();
+		m_GraphFrames = 0;
+		BuildGraph(swapchain);
+	}
+
 	void VulkanFrameRenderer::BuildGraph(const VulkanSwapchain& swapchain)
 	{
 		m_Graph = std::make_unique<VulkanRenderGraph>(m_DeviceOwner, m_PhysicalDevice, m_Bindless, swapchain.GetExtent(),
-			m_SceneArea, m_OutputFormat,
+			m_SceneArea, m_RenderExtent, m_OutputFormat,
 			swapchain.GetImages(), swapchain.GetImageViews());
 		DeclareImages();
 		AddPreparePasses();
@@ -500,6 +513,9 @@ namespace Raven
 	void VulkanFrameRenderer::DeclareImages()
 	{
 		auto& graph = *m_Graph;
+		// Images without a size of their own have the scene's render size. What is made for the display's pixels, from
+		// the tone map on, has the scene area's.
+		const auto area = m_SceneArea.extent;
 		m_SceneColor = graph.AddImage({ "Scene color", SceneColorFormat });
 		m_SceneMotion = graph.AddImage({ "Scene motion", SceneMotionFormat });
 		const auto mode = m_AntiAliasing.Mode;
@@ -508,9 +524,9 @@ namespace Raven
 			m_Resolved = graph.AddImage({ "Resolved color", SceneColorFormat });
 		if (mode == AntiAliasing::Smaa)
 		{
-			m_Display = graph.AddImage({ "Display color", SmaaDisplayFormat });
-			m_SmaaEdges = graph.AddImage({ "SMAA edges", VK_FORMAT_R8G8_UNORM });
-			m_SmaaWeights = graph.AddImage({ "SMAA weights", VK_FORMAT_R8G8B8A8_UNORM });
+			m_Display = graph.AddImage({ "Display color", SmaaDisplayFormat, area });
+			m_SmaaEdges = graph.AddImage({ "SMAA edges", VK_FORMAT_R8G8_UNORM, area });
+			m_SmaaWeights = graph.AddImage({ "SMAA weights", VK_FORMAT_R8G8B8A8_UNORM, area });
 		}
 		m_SceneDepth = graph.AddImage({ "Scene depth", m_DepthFormat });
 		// The shadow atlases are written and read within their frame, so every frame slot shares one of each
@@ -519,7 +535,7 @@ namespace Raven
 			true });
 		m_LocalShadowAtlas = graph.AddImage({ "Local shadow atlas", m_DepthFormat,
 			{ LocalShadowTile * LocalShadowTilesPerRow, LocalShadowTile * m_LocalShadowRows }, 1, true });
-		// Ambient occlusion at a fraction of the output's size, half at high quality, traced then blurred
+		// Ambient occlusion at a fraction of the scene's render size, half at high quality, traced then blurred
 		// (docs/VisualQualityDesign.md, V7, V10).
 		m_AmbientTraced = graph.AddImage({ "Ambient occlusion", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		m_AmbientBlurred = graph.AddImage({ "Ambient occlusion, blurred", AmbientFormat, {}, m_Quality.AmbientDivisor });
@@ -534,12 +550,14 @@ namespace Raven
 			const std::uint32_t divisor = 2u << level;
 			m_BloomLevels[level] = graph.AddImage({ "Bloom 1/" + std::to_string(divisor), BloomFormat, {}, divisor });
 		}
-		// Outlines (V8, V10): the outlined meshes with their own depth, then each pixel's line and, one texel per tile,
-		// whether the tile has any.
+		// Outlines (V8, V10): the outlined meshes with their own depth, then each display pixel's line and, one texel per
+		// tile, whether the tile has any.
 		m_Outline = graph.AddImage({ "Outline", OutlineFormat });
 		m_OutlineDepth = graph.AddImage({ "Outline depth", m_DepthFormat });
-		m_OutlineEdges = graph.AddImage({ "Outline edges", OutlineFormat });
-		m_OutlineTiles = graph.AddImage({ "Outline tiles", OutlineFormat, {}, VulkanOutlines::TileTexels });
+		m_OutlineEdges = graph.AddImage({ "Outline edges", OutlineFormat, area });
+		constexpr std::uint32_t tile = VulkanOutlines::TileTexels;
+		m_OutlineTiles = graph.AddImage({ "Outline tiles", OutlineFormat,
+			{ (area.width + tile - 1) / tile, (area.height + tile - 1) / tile } });
 	}
 
 	// Characters' vertices, uploads, culling, the local lights' clusters and the sky's maps: compute work before any
@@ -647,7 +665,7 @@ namespace Raven
 				if (!queue.Look.AutoExposure || !MeasuresExposure(m_Recording.View))
 					return;
 				m_Exposure.Record(context.Commands, context.Slot, m_Recording.Bindless,
-					{ m_Graph->GetBindlessElement(m_SceneColor, context.Slot), m_Extent.width, m_Extent.height,
+					{ m_Graph->GetBindlessElement(m_SceneColor, context.Slot), m_RenderExtent.width, m_RenderExtent.height,
 						1.0f / std::max(queue.Frame.Exposure.X, 1.0e-30f) });
 			} });
 
@@ -656,7 +674,7 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context)
 			{
 				m_DepthRange.Record(context.Commands, context.Slot, m_Recording.Bindless,
-					{ m_Graph->GetBindlessElement(m_SceneDepth, context.Slot), m_Extent.width, m_Extent.height, 0 });
+					{ m_Graph->GetBindlessElement(m_SceneDepth, context.Slot), m_RenderExtent.width, m_RenderExtent.height, 0 });
 			} });
 	}
 
@@ -675,9 +693,12 @@ namespace Raven
 			{
 				if (!UsesOutlines())
 					return;
+				// Lines keep their width in display pixels whatever the scene's render size.
+				const auto lines = m_Graph->GetExtent(m_OutlineEdges);
+				const auto outlined = m_Graph->GetExtent(m_Outline);
 				m_Outlines.Record(context.Commands, context.Slot, m_Recording.Bindless,
-					{ m_Graph->GetBindlessElement(m_Outline, context.Slot), m_Extent.width, m_Extent.height, 0,
-						m_Extent.width, m_Extent.height });
+					{ m_Graph->GetBindlessElement(m_Outline, context.Slot), lines.width, lines.height, 0,
+						outlined.width, outlined.height });
 			}, { m_OutlineEdges, m_OutlineTiles } });
 	}
 
@@ -690,7 +711,7 @@ namespace Raven
 		// cleared to black when the scene covers only part of it (the view rectangle, docs/EditorDesign.md, section 3.5).
 		const auto outputExtent = graph.GetExtent(VulkanRenderGraph::Output);
 		const bool wholeOutput = m_SceneArea.offset.x == 0 && m_SceneArea.offset.y == 0 &&
-			m_Extent.width == outputExtent.width && m_Extent.height == outputExtent.height;
+			m_SceneArea.extent.width == outputExtent.width && m_SceneArea.extent.height == outputExtent.height;
 		VkClearValue black{};
 		black.color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
 		const VulkanRenderGraph::Attachment output{ VulkanRenderGraph::Output,
@@ -787,6 +808,8 @@ namespace Raven
 		constants.EncodeSrgb = encodeSrgb ? 1u : 0u;
 		constants.Origin[0] = context.Origin.x;
 		constants.Origin[1] = context.Origin.y;
+		constants.SceneScale[0] = static_cast<float>(m_RenderExtent.width) / static_cast<float>(context.Extent.width);
+		constants.SceneScale[1] = static_cast<float>(m_RenderExtent.height) / static_cast<float>(context.Extent.height);
 		static_assert(static_cast<std::uint32_t>(ECS::CameraToneMapper::AgX) == RAVEN_TONE_MAPPER_AGX &&
 			static_cast<std::uint32_t>(ECS::CameraToneMapper::Neutral) == RAVEN_TONE_MAPPER_NEUTRAL &&
 			static_cast<std::uint32_t>(ECS::CameraToneMapper::Aces) == RAVEN_TONE_MAPPER_ACES);
@@ -1226,8 +1249,8 @@ namespace Raven
 		const auto extent = m_Graph->GetExtent(m_AmbientTraced);
 		VulkanAmbientOcclusion::TraceConstants constants;
 		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
-		constants.Width = m_Extent.width;
-		constants.Height = m_Extent.height;
+		constants.Width = m_RenderExtent.width;
+		constants.Height = m_RenderExtent.height;
 		// The noise turns each frame only for temporal anti-aliasing, which averages it; otherwise it would flicker.
 		constants.Frame = m_AntiAliasing.Mode == AntiAliasing::Temporal ? m_AmbientFrame++ : 0u;
 		constants.Projection = { projection(0, 0), projection(1, 1), projection(2, 2), projection(2, 3) };
@@ -1464,11 +1487,11 @@ namespace Raven
 		VulkanProbes::SurfaceConstants constants;
 		constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
 		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
-		constants.Width = m_Extent.width;
-		constants.Height = m_Extent.height;
+		constants.Width = m_RenderExtent.width;
+		constants.Height = m_RenderExtent.height;
 		constants.Frame = m_FrameCount;
-		// The previous slot's lit image holds the previous frame once this renderer has drawn one, unless the camera cut.
-		if (reflections && m_FrameCount != 0 && !recording.Queue->ResetHistory)
+		// The previous slot's lit image holds the previous frame once this graph has drawn one, unless the camera cut.
+		if (reflections && m_GraphFrames != 0 && !recording.Queue->ResetHistory)
 			constants.Previous = m_Graph->GetBindlessElement(m_SceneColor, VulkanRenderGraph::PreviousSlot(context.Slot));
 		m_Probes.RecordSurfacePass(pass, context.Commands, context.Slot, recording.Bindless, recording.Slot->FrameSet,
 			m_Voxels.GetSet(), constants, m_Graph->GetExtent(reflections ? m_Reflections : m_ProbeLight));
@@ -1514,8 +1537,8 @@ namespace Raven
 		constants.Motion = m_Graph->GetBindlessElement(m_SceneMotion, context.Slot);
 		constants.Depth = m_Graph->GetBindlessElement(m_SceneDepth, context.Slot);
 		constants.History = m_Graph->GetBindlessElement(m_Resolved, VulkanRenderGraph::PreviousSlot(context.Slot));
-		// The previous slot's copy holds a frame only once this renderer has resolved one into it.
-		constants.Reset = queue.ResetHistory || m_ResolvedFrames == 0 ? 1u : 0u;
+		// The previous slot's copy holds a frame only once this graph has resolved one into it.
+		constants.Reset = queue.ResetHistory || m_GraphFrames == 0 ? 1u : 0u;
 		constants.Width = context.Extent.width;
 		constants.Height = context.Extent.height;
 		constants.Feedback = TemporalFeedback;
@@ -1618,7 +1641,7 @@ namespace Raven
 		m_Recording = { &frame, &queue, &meshes, bindlessTextures, &offsets, view, timed };
 		Record(frame, imageIndex, timed ? metrics->Start : 0);
 		m_Recording = {};
-		++m_ResolvedFrames;
+		++m_GraphFrames;
 
 		// The binary semaphores serve acquire and present; the timeline value marks this frame.
 		VkSemaphoreSubmitInfoKHR acquired{};

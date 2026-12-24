@@ -852,3 +852,27 @@ Step 9 of the plan (V-G). The owner's answers, one item at a time:
    - **The captures showed that fallback.** Every reference was frame 0, so the captures accepted in item 1 had no sky reflections or sky-coloured fill in any lit scene. Rebaselined in `out/captures/m8-v10-reference-2` (a second capture repeats every pixel); every lit scene differs from `m8-v10-reference`, Overlook in 99.8% of its pixels. Old and new side by side: `out/captures/m8-v10-review-2`, for the owner.
    - Not a defect: Materials views Metal-Rough Spheres from behind, because glTF's front (+Z) imports as the engine's forward (+Y) and the scene's camera looks forward; and its two lowest rows and labels are below the floor. Sample layout only; left as accepted.
 8. **The Nsight trace** (CQ2-RLOOK-03 steps 2-4): later (owner, 2026-12-06). Nothing waits on it: the depth pass is 2.3–2.5 ms of a 9.9–10.4 ms field frame against 16.6 ms, and a useful trace needs the laptop free of other GPU work. It stays open in TODO; Nsight Graphics is downloaded, and installing it needs the owner at the laptop.
+
+### Render scale (2026-12-25, pull request)
+
+A contributor's proposal, for the owner to accept or change. The scene can render with fewer pixels than the area it is shown in, and is scaled up to that area once.
+
+- **Why now.** V-F lists temporal upscaling "(FSR 2/3 or a render scale)" with the trigger "GPU budget pressure, or a weaker minimum spec". The contributor reads the measurements below as GPU budget pressure. No frame budget is set for macOS, so this is a reading offered to the owner, not a decision the owner has made. Measured on a MacBook Pro (M4 Pro, 16 GPU cores) at 3840 × 2160 on a 60 Hz display (Release, high, TAA, FIFO, median of three runs):
+
+  | Driver | Scene | Every pixel | Scale 0.75 (2880 × 1620) | Slow frame interval (p95), before / after |
+  | --- | --- | --- | --- | --- |
+  | MoltenVK | Overlook | 51.2 FPS | 59.8 FPS | 33.5 / 17.2 ms |
+  | MoltenVK | Hall | 40.6 FPS | 59.8 FPS | 33.5 / 17.3 ms |
+  | KosmicKrisp | Overlook | 50.7 FPS | 60.0 FPS | 33.5 / 17.4 ms |
+  | KosmicKrisp | Hall | 42.9 FPS | 60.0 FPS | 33.5 / 17.3 ms |
+
+  High is tuned for 2560 × 1440, and this display has 2.25 times those pixels. Rendering every pixel took 19.5 ms (Overlook) and 24.6 ms (Hall) of GPU time on MoltenVK against a 16.7 ms refresh, and a frame that misses a refresh waits for the next one. Before any render scale existed, smaller windows showed the same: 2880 × 1620 held 60 Hz on both drivers, and 3200 × 1800 fell to 57.7 FPS in Hall on KosmicKrisp.
+- **Two sizes.** The scene area says where the scene is shown; the render size says how many pixels it has. Scene color, depth, motion, the TAA resolve, ambient occlusion, probe light, reflections, bloom and the outlined meshes follow the render size. SMAA's images, the outlines' lines and tiles, and the output follow the area. The camera jitter and the light clusters count rendered pixels; cameras, picking and the editor stay in display pixels.
+- **One upscale, in the tone map.** The tone map reads the scene through the Catmull-Rom filter TAA uses for its history (`Resample.hlsli`), and sharpens (with TAA only, as before) from neighbours one display pixel away. The value and overdraw views take the nearest texel, because a filter would mix counts. Outline lines, UI and the developer panels are drawn at the display's own size. At scale 1 the shader reads texels directly, as it did before; the six reference captures stay within 1/255.
+- **What was not taken.**
+  - *Temporal upsampling* (resolving at the area's size) keeps more detail at low scales, but adds a full-size pass on machines that are short of GPU time, needs a longer jitter sequence, and leaves SMAA and no anti-aliasing without an upscale. It can still follow: once the resolved image has the area's size, the tone map's scale is 1.
+  - *A smaller drawable* would also soften the UI, text and outlines, leaves the filter to the system, and exists only on macOS.
+  - *A scaled viewport in full-size images* changes every pass that sizes itself from a texture, bleeds at the edge of the used part, and keeps the largest size's memory.
+- **The setting.** `GraphicsSettings::RenderScale` is a share from 0.5 to 1 along each axis, or automatic, the default. It is saved with the player's other graphics settings; `--render-scale auto|<0.5-1>` sets it for one run. Automatic picks the largest twelfth, from 6/12 up, whose pixels fit 2560 × 1440, so that size and smaller ones render every pixel and 3840 × 2160 starts at 8/12. It stays there: nothing adjusts it while the game runs. It is enabled per platform (`PlatformCapabilities::AutomaticRenderScale`), today only on macOS, where it was measured; elsewhere automatic renders every pixel. The log names the render size whenever it changes, and the frame trace and the GPU timing panel show it.
+- **Changing it at runtime.** A change of the scale, or of the view rectangle, waits for the frames in flight and rebuilds only the render graph and its images. Pipelines, the measured exposure, the drawn depth range and GI's placement stay; TAA's history and the reflections' previous frame start again. If the images cannot be made, the frame renderer is rebuilt, and it goes back to the last settings that worked, as for the quality tiers.
+- **Limits.** Sprites and debug lines are part of the scene, so they are scaled with it, and a debug line gets wider by one over the scale.

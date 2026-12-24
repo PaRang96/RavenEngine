@@ -37,8 +37,8 @@ namespace Raven
 	// Passes declare their attachments and the images they read; the graph creates the images, begins and
 	// ends rendering, places every barrier between passes and frames, and times each pass on the GPU.
 	// Images exist once per frame slot, so consecutive frames in flight never wait on each other's
-	// images. The graph is built once per output size: the frame renderer that owns it is recreated with
-	// the swapchain. Pass order is the declaration order; a pass records its own commands.
+	// images. The graph is built for one output, scene area and render size: the frame renderer that owns it builds
+	// another when any of them changes. Pass order is the declaration order; a pass records its own commands.
 	class VulkanRenderGraph
 	{
 	public:
@@ -55,8 +55,9 @@ namespace Raven
 		{
 			std::string Name;
 			VkFormat Format = VK_FORMAT_UNDEFINED;
-			// A fixed size, such as a shadow atlas; zero follows the scene area's size divided by Divisor (rounded up),
-			// such as half-resolution ambient occlusion (docs/VisualQualityDesign.md, V7).
+			// A size of its own, such as a shadow atlas or an image as large as the scene area; zero follows the scene's
+			// render size divided by Divisor (rounded up), such as half-resolution ambient occlusion
+			// (docs/VisualQualityDesign.md, V7).
 			VkExtent2D Extent{};
 			std::uint32_t Divisor = 1;
 			// One image for every frame slot instead of one per slot, for an image no frame reads after the next
@@ -77,8 +78,8 @@ namespace Raven
 		{
 			VkCommandBuffer Commands = VK_NULL_HANDLE;
 			std::size_t Slot = 0;
-			// The attachments' size; for a pass that writes the output, and a pass without attachments, the scene
-			// area's (docs/EditorDesign.md, section 3.5).
+			// The attachments' size; for a pass that writes the output, the scene area's (docs/EditorDesign.md,
+			// section 3.5), and for a pass without attachments, the scene's render size.
 			VkExtent2D Extent{};
 			// Where the scene area starts in the output, for a pass that writes the output: its viewport and scissor
 			// cover only the area, and pixel positions there are offset by this. Zero for every other pass.
@@ -111,11 +112,11 @@ namespace Raven
 		};
 
 		// `sceneArea` is the part of the output the scene is drawn into (the view rectangle, docs/EditorDesign.md,
-		// section 3.5): images that follow the output's size take its size instead, and passes that write the output
-		// draw the scene there. It lies within `outputExtent`.
+		// section 3.5): passes that write the output draw the scene there. It lies within `outputExtent`. `renderExtent`
+		// is how many pixels the scene is rendered with, at most the area's: images without a size of their own follow it.
 		VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkFormat outputFormat,
-			std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews);
+			VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkExtent2D renderExtent,
+			VkFormat outputFormat, std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews);
 		~VulkanRenderGraph();
 
 		// Declares an image, created once per slot by Compile.
@@ -135,8 +136,6 @@ namespace Raven
 		// The slot whose images a frame in slot reads as the previous frame's.
 		static constexpr std::size_t PreviousSlot(std::size_t slot) noexcept { return (slot + FrameSlots - 1) % FrameSlots; }
 		VkFormat GetFormat(ImageId image) const;
-		// The scene area's size.
-		VkExtent2D GetExtent() const noexcept { return m_Extent; }
 		VkExtent2D GetExtent(ImageId image) const;
 		std::span<const std::string> GetPassNames() const noexcept { return m_PassNames; }
 
@@ -191,7 +190,9 @@ namespace Raven
 		const VulkanPhysicalDevice& m_PhysicalDevice;
 		VulkanTextureDescriptors& m_Bindless;
 		VkDevice m_Device = VK_NULL_HANDLE;
-		VkExtent2D m_Extent{};
+		// The scene area's size, and the size the scene is rendered at before it is scaled to the area.
+		VkExtent2D m_AreaExtent{};
+		VkExtent2D m_RenderExtent{};
 		VkExtent2D m_OutputExtent{};
 		VkOffset2D m_Origin{};
 		std::vector<VkImage> m_OutputImages;

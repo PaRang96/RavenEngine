@@ -37,6 +37,7 @@ namespace
 		bool QualityGiven = false;
 		bool AntiAliasingGiven = false;
 		bool SharpeningGiven = false;
+		bool RenderScaleGiven = false;
 		std::optional<WindowPosition> Position;
 		std::optional<std::pair<std::uint32_t, std::uint32_t>> BorderlessSize;
 	};
@@ -60,35 +61,30 @@ namespace
 		return value;
 	}
 
-	// Returns false when `option` is not a presentation option.
-	bool ParsePresentationOption(std::string_view option, int argc, char* argv[], int& index, PresentationOptions& result)
+	// Nothing for text that is not a number from `low` to `high`. from_chars reads the decimal point the same in every
+	// locale.
+	std::optional<float> ParseFraction(std::string_view text, float low, float high)
 	{
-		const auto next = [&](const char* expected) -> std::string_view
-		{
-			if (++index == argc)
-				throw std::invalid_argument(std::string(option) + " expects " + expected);
-			return argv[index];
-		};
-		if (option == "--present")
-		{
-			const auto mode = next("fifo, mailbox or immediate");
-			if (mode == "fifo")
-				result.Renderer.Present = PresentMode::Fifo;
-			else if (mode == "mailbox")
-				result.Renderer.Present = PresentMode::Mailbox;
-			else if (mode == "immediate")
-				result.Renderer.Present = PresentMode::Immediate;
-			else
-				throw std::invalid_argument("--present expects fifo, mailbox or immediate");
-		}
-		else if (option == "--max-fps")
-		{
-			const auto rate = ParseInteger(next("a frame rate (0 for none)"), "--max-fps");
-			if (rate < 0 || rate > 10000)
-				throw std::invalid_argument("--max-fps expects 0 to 10000");
-			result.Renderer.MaxFrameRate = static_cast<double>(rate);
-		}
-		else if (option == "--anti-aliasing")
+		float value = 0.0f;
+		const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+		if (error != std::errc{} || end != text.data() + text.size() || !(value >= low && value <= high))
+			return std::nullopt;
+		return value;
+	}
+
+	// The word after `option`.
+	std::string_view NextWord(std::string_view option, const char* expected, int argc, char* argv[], int& index)
+	{
+		if (++index == argc)
+			throw std::invalid_argument(std::string(option) + " expects " + expected);
+		return argv[index];
+	}
+
+	// The options that choose how the scene looks. Returns false when `option` is none of them.
+	bool ParseGraphicsOption(std::string_view option, int argc, char* argv[], int& index, PresentationOptions& result)
+	{
+		const auto next = [&](const char* expected) { return NextWord(option, expected, argc, argv, index); };
+		if (option == "--anti-aliasing")
 		{
 			const auto mode = next("taa, smaa or none");
 			if (mode == "taa")
@@ -103,14 +99,21 @@ namespace
 		}
 		else if (option == "--sharpening")
 		{
-			// from_chars reads the decimal point the same in every locale.
-			const auto text = next("a sharpening from 0 to 1");
-			float value = -1.0f;
-			const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-			if (error != std::errc{} || end != text.data() + text.size() || !(value >= 0.0f && value <= 1.0f))
+			const auto value = ParseFraction(next("a sharpening from 0 to 1"), 0.0f, 1.0f);
+			if (!value)
 				throw std::invalid_argument("--sharpening expects a number from 0 to 1");
-			result.Renderer.Graphics.Sharpening = value;
+			result.Renderer.Graphics.Sharpening = *value;
 			result.SharpeningGiven = true;
+		}
+		else if (option == "--render-scale")
+		{
+			const auto text = next("auto or a number from 0.5 to 1");
+			const auto value = text == "auto" ? std::optional(GraphicsSettings::AutomaticRenderScale) :
+				ParseFraction(text, GraphicsSettings::MinRenderScale, 1.0f);
+			if (!value)
+				throw std::invalid_argument("--render-scale expects auto or a number from 0.5 to 1");
+			result.Renderer.Graphics.RenderScale = *value;
+			result.RenderScaleGiven = true;
 		}
 		else if (option == "--quality")
 		{
@@ -134,6 +137,36 @@ namespace
 				result.Renderer.GlobalIllumination = false;
 			else
 				throw std::invalid_argument("--gi expects on or off");
+		}
+		else
+			return false;
+		return true;
+	}
+
+	// Returns false when `option` is not a presentation option.
+	bool ParsePresentationOption(std::string_view option, int argc, char* argv[], int& index, PresentationOptions& result)
+	{
+		if (ParseGraphicsOption(option, argc, argv, index, result))
+			return true;
+		const auto next = [&](const char* expected) { return NextWord(option, expected, argc, argv, index); };
+		if (option == "--present")
+		{
+			const auto mode = next("fifo, mailbox or immediate");
+			if (mode == "fifo")
+				result.Renderer.Present = PresentMode::Fifo;
+			else if (mode == "mailbox")
+				result.Renderer.Present = PresentMode::Mailbox;
+			else if (mode == "immediate")
+				result.Renderer.Present = PresentMode::Immediate;
+			else
+				throw std::invalid_argument("--present expects fifo, mailbox or immediate");
+		}
+		else if (option == "--max-fps")
+		{
+			const auto rate = ParseInteger(next("a frame rate (0 for none)"), "--max-fps");
+			if (rate < 0 || rate > 10000)
+				throw std::invalid_argument("--max-fps expects 0 to 10000");
+			result.Renderer.MaxFrameRate = static_cast<double>(rate);
 		}
 		else if (option == "--gpu")
 		{
@@ -160,6 +193,22 @@ namespace
 		else
 			return false;
 		return true;
+	}
+
+	void ApplyPresentation(const PresentationOptions& options, ApplicationConfig& config, WindowDesc& description)
+	{
+		config.Renderer = options.Renderer;
+		config.QualityFromCommandLine = options.QualityGiven;
+		config.AntiAliasingFromCommandLine = options.AntiAliasingGiven;
+		config.SharpeningFromCommandLine = options.SharpeningGiven;
+		config.RenderScaleFromCommandLine = options.RenderScaleGiven;
+		if (options.BorderlessSize)
+		{
+			description.Position = options.Position;
+			description.Borderless = true;
+			description.Width = options.BorderlessSize->first;
+			description.Height = options.BorderlessSize->second;
+		}
 	}
 
 	// A packaged player's marker (scripts/BuildPlayer.py): which game it runs, the window title and
@@ -225,7 +274,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--quality low|medium|high] [--gi on|off] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
 		"[--<game option>...]";
 }
@@ -396,20 +445,9 @@ int main(int argc, char* argv[])
 			if (!config.SimulationSeed)
 				config.SimulationSeed = 1;
 		}
-		config.Renderer = presentation.Renderer;
-		config.QualityFromCommandLine = presentation.QualityGiven;
-		config.AntiAliasingFromCommandLine = presentation.AntiAliasingGiven;
-		config.SharpeningFromCommandLine = presentation.SharpeningGiven;
-
 		WindowDesc description;
 		description.Title = playerBuild ? player->Title : "RavenEngine | " + game + (develop ? " | F5 reload" : "");
-		if (presentation.BorderlessSize)
-		{
-			description.Position = presentation.Position;
-			description.Borderless = true;
-			description.Width = presentation.BorderlessSize->first;
-			description.Height = presentation.BorderlessSize->second;
-		}
+		ApplyPresentation(presentation, config, description);
 		if (const char* trace = std::getenv("RAVEN_FRAME_TRACE"); trace && *trace)
 			config.FrameTracePath = trace;
 		// This run's log and crash reports go to the user-data folder (docs/ReleaseDesign.md, R1 and R2);
