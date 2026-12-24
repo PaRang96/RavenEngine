@@ -24,20 +24,35 @@ namespace Raven
 			return lease ? lease->GetAnimation() : nullptr;
 		}
 
-		// One character's work for the frame, gathered on the frame thread and posed on a worker.
-		struct Job
+		// Characters go to the workers in runs, a few per thread, so that neither one queued job a character nor one
+		// slow run decides the frame's wait.
+		constexpr std::uint32_t RunsPerThread = 4;
+		// Joint poses a run works in: the character's, the clip's own and the crossfade's.
+		constexpr std::size_t PosesPerRun = 3 * MaxSkeletonJoints;
+
+		// One character's joint-to-model matrices, in `scratch` (PosesPerRun) without allocating.
+		void PoseCharacter(const PoseRequest& request, std::span<JointPose> scratch, std::span<Mat4> joints)
 		{
-			ECS::Entity Entity;
-			std::shared_ptr<const ModelSkeleton> Skeleton;
-			std::shared_ptr<const AnimationClip> Clip;
-			const ClipBinding* Binding = nullptr;
-			float Time = 0.0f;
-			std::shared_ptr<const AnimationClip> FadeFrom;
-			const ClipBinding* FadeBinding = nullptr;
-			float FadeTime = 0.0f;
-			// How much of Clip shows over FadeFrom.
-			float Weight = 1.0f;
-		};
+			const auto& skeleton = *request.Skeleton;
+			const auto count = skeleton.Joints.size();
+			const auto rest = [&skeleton](std::span<JointPose> poses)
+			{
+				for (std::size_t joint = 0; joint < poses.size(); ++joint)
+					poses[joint] = skeleton.Joints[joint].Rest;
+			};
+			const auto poses = scratch.first(count);
+			const auto sampled = scratch.subspan(MaxSkeletonJoints, MaxSkeletonJoints);
+			rest(poses);
+			if (request.Binding)
+				SampleBound(*request.Clip, *request.Binding, request.Time, sampled, poses);
+			if (!request.FadeBinding || request.Weight >= 1.0f)
+				return JointModelMatrices(skeleton, poses, joints);
+			const auto from = scratch.subspan(2 * MaxSkeletonJoints, count);
+			rest(from);
+			SampleBound(*request.FadeFrom, *request.FadeBinding, request.FadeTime, sampled, from);
+			BlendPoses(from, poses, request.Weight);
+			JointModelMatrices(skeleton, from, joints);
+		}
 	}
 
 	float AdvanceClipTime(float time, float seconds, float duration, bool loop) noexcept
@@ -98,7 +113,7 @@ namespace Raven
 	{
 		for (auto& [key, binding] : m_Bindings)
 			binding.Used = false;
-		std::vector<Job> jobs;
+		m_Requests.clear();
 		registry.View<const ECS::AnimatorComponent>().Each([&](ECS::Entity entity, const ECS::AnimatorComponent& animator)
 		{
 			if (!scene.Owns(entity))
@@ -107,7 +122,7 @@ namespace Raven
 			auto skeleton = lease ? lease->GetSkeleton() : nullptr;
 			if (!skeleton)
 				return true;
-			Job job;
+			PoseRequest job;
 			job.Entity = entity;
 			job.Skeleton = std::move(skeleton);
 			// The frame shows the pose `lag` before the last step's.
@@ -124,41 +139,44 @@ namespace Raven
 					job.FadeFrom->Compressed.Duration(), animator.Loop);
 				job.Weight = std::clamp((animator.FadeElapsed - lag) / animator.FadeLength, 0.0f, 1.0f);
 			}
-			jobs.push_back(std::move(job));
+			m_Requests.push_back(std::move(job));
 			return true;
 		});
 		std::erase_if(m_Bindings, [](const auto& entry) { return !entry.second.Used; });
 
-		m_Posed.resize(jobs.size());
-		const auto pose = [&](std::uint32_t index) noexcept
+		Pose(m_Requests, workers);
+		// Clips a scene let go of are not kept alive until the next frame.
+		m_Requests.clear();
+	}
+
+	void PoseStore::Pose(std::span<const PoseRequest> requests, JobSystem* workers)
+	{
+		const auto count = static_cast<std::uint32_t>(requests.size());
+		// Everything grows here, so the workers never allocate.
+		m_Posed.resize(count);
+		for (std::uint32_t index = 0; index < count; ++index)
 		{
-			const auto& job = jobs[index];
-			const auto& joints = job.Skeleton->Joints;
-			std::vector<JointPose> poses(joints.size());
-			for (std::size_t joint = 0; joint < joints.size(); ++joint)
-				poses[joint] = joints[joint].Rest;
-			std::vector<JointPose> scratch(MaxSkeletonJoints);
-			if (job.Binding)
-				SampleBound(*job.Clip, *job.Binding, job.Time, scratch, poses);
-			if (job.FadeBinding && job.Weight < 1.0f)
-			{
-				std::vector<JointPose> from(joints.size());
-				for (std::size_t joint = 0; joint < joints.size(); ++joint)
-					from[joint] = joints[joint].Rest;
-				SampleBound(*job.FadeFrom, *job.FadeBinding, job.FadeTime, scratch, from);
-				BlendPoses(from, poses, job.Weight);
-				poses.swap(from);
-			}
+			const auto& request = requests[index];
 			auto& posed = m_Posed[index];
-			posed.Entity = job.Entity;
-			posed.Skeleton = job.Skeleton;
-			posed.Joints = JointModelMatrices(*job.Skeleton, poses);
+			posed.Entity = request.Entity;
+			posed.Skeleton = request.Skeleton;
+			posed.Joints.resize(request.Skeleton->Joints.size());
+		}
+		const auto runs = std::min(count, workers ? (workers->GetWorkerCount() + 1) * RunsPerThread : 1u);
+		if (m_Scratch.size() < runs * PosesPerRun)
+			m_Scratch.resize(runs * PosesPerRun);
+		const auto pose = [&](std::uint32_t run) noexcept
+		{
+			const auto first = static_cast<std::uint32_t>(std::uint64_t{ count } * run / runs);
+			const auto last = static_cast<std::uint32_t>(std::uint64_t{ count } * (run + 1) / runs);
+			const auto scratch = std::span(m_Scratch).subspan(run * PosesPerRun, PosesPerRun);
+			for (auto index = first; index < last; ++index)
+				PoseCharacter(requests[index], scratch, m_Posed[index].Joints);
 		};
-		const auto count = static_cast<std::uint32_t>(jobs.size());
 		if (workers)
-			workers->ParallelFor(count, pose);
+			workers->ParallelFor(runs, pose);
 		else
-			for (std::uint32_t index = 0; index < count; ++index)
-				pose(index);
+			for (std::uint32_t run = 0; run < runs; ++run)
+				pose(run);
 	}
 }

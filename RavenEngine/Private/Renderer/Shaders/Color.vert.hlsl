@@ -17,6 +17,9 @@ struct RavenViewConstants
 [[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
 [[vk::binding(RAVEN_SCENE_PREVIOUS_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> PreviousObjects;
+// Read for skinned objects only (docs/SkeletalAnimationDesign.md, T6).
+[[vk::binding(RAVEN_SCENE_MESHES, 2)]] StructuredBuffer<RavenMeshData> Meshes;
+[[vk::binding(RAVEN_SCENE_PREVIOUS_POSITIONS, 2)]] ByteAddressBuffer PreviousPositions;
 
 #ifdef RAVEN_OFFSET_BOUND
 // The declared bound, kept in the compiled program as specialization constant 1 so the engine reads
@@ -46,12 +49,24 @@ struct VertexOutput
 	[[vk::location(9)]] float4 PreviousClip : TEXCOORD6;
 };
 
+// A vertex's position in the previous frame, in its object's space: a skinned one moved by itself.
+float3 PreviousPosition(RavenObjectData object, float3 position, uint vertex)
+{
+	if ((object.Flags & RAVEN_OBJECT_SKINNED) == 0)
+		return position;
+	const RavenMeshData mesh = Meshes[object.Group];
+	if (mesh.PreviousPositions == 0)
+		return position;
+	return asfloat(PreviousPositions.Load3((mesh.PreviousPositions - 1u + vertex - uint(mesh.VertexOffset)) * 12u));
+}
+
+// SV_VertexID is the Vulkan vertex index, which includes the command's vertexOffset.
 // SV_InstanceID is the Vulkan instance index, which includes the command's firstInstance.
 // The clip position is Invariant (SPIR-V decoration 18; a separate output, since the decoration may not sit on a
 // struct member): every pipeline running this program computes the same position, which the depth prepass and the
 // shaded pass's EQUAL test rely on.
 // A local light's tile clips at its near plane, as Shadow.vert.hlsl explains; every other view keeps everything.
-VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
+VertexOutput VSMain(VertexInput input, uint vertex : SV_VertexID, uint instance : SV_InstanceID,
 	[[vk::ext_decorate(18)]] out float4 clipPosition : SV_Position, out float clipDistance : SV_ClipDistance0)
 {
 	const uint slot = Visible[instance];
@@ -62,8 +77,9 @@ VertexOutput VSMain(VertexInput input, uint instance : SV_InstanceID,
 	float3 world = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
 	// Where the vertex was last frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
 	const RavenObjectData previous = PreviousObjects[slot];
-	float3 previousWorld = float3(dot(previous.World[0], local), dot(previous.World[1], local),
-		dot(previous.World[2], local));
+	const float4 previousLocal = float4(PreviousPosition(object, input.Position, vertex), 1.0);
+	float3 previousWorld = float3(dot(previous.World[0], previousLocal), dot(previous.World[1], previousLocal),
+		dot(previous.World[2], previousLocal));
 	output.Normal = object.Normal[0].xyz * input.Normal.x + object.Normal[1].xyz * input.Normal.y
 		+ object.Normal[2].xyz * input.Normal.z;
 	// Tangents follow the surface, so they take the object's own linear part; the fragment stage

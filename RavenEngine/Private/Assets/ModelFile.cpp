@@ -165,7 +165,8 @@ namespace Raven
 		return result;
 	}
 
-	std::uint32_t SkinPaletteBuilder::Add(std::uint32_t joint, const Mat4& inverseBind, const std::filesystem::path& path)
+	std::uint32_t SkinPaletteBuilder::Add(std::uint32_t joint, std::string_view jointPath, const Mat4& inverseBind,
+		const std::filesystem::path& path)
 	{
 		for (std::size_t index = 0; index < m_Palette.size(); ++index)
 		{
@@ -181,7 +182,30 @@ namespace Raven
 		if (m_Palette.size() >= MaxSkinPalette)
 			throw std::runtime_error("Cannot import model " + PathToUtf8(path) + ": one mesh is bound to more than " +
 				std::to_string(MaxSkinPalette) + " joints");
-		m_Palette.push_back({ joint, inverseBind });
+		m_Palette.push_back({ joint, inverseBind, std::string(jointPath) });
 		return static_cast<std::uint32_t>(m_Palette.size() - 1);
+	}
+
+	std::vector<SkinJoint> SkinPaletteBuilder::Take(std::span<SkinVertex> skin)
+	{
+		std::vector<bool> used(m_Palette.size());
+		for (const auto& vertex : skin)
+			for (std::size_t slot = 0; slot < MaxSkinInfluences; ++slot)
+				if (vertex.Weights[slot] != 0)
+					used.at(vertex.Joints[slot]) = true;
+		std::vector<SkinJoint> kept;
+		std::vector<std::uint8_t> places(m_Palette.size());
+		for (std::size_t entry = 0; entry < m_Palette.size(); ++entry)
+			if (used[entry])
+			{
+				places[entry] = static_cast<std::uint8_t>(kept.size());
+				kept.push_back(std::move(m_Palette[entry]));
+			}
+		m_Palette.clear();
+		// An unweighted slot names no entry in particular; 0 keeps equal vertices equal.
+		for (auto& vertex : skin)
+			for (std::size_t slot = 0; slot < MaxSkinInfluences; ++slot)
+				vertex.Joints[slot] = vertex.Weights[slot] != 0 ? places[vertex.Joints[slot]] : std::uint8_t{ 0 };
+		return kept;
 	}
 }

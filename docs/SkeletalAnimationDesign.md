@@ -126,7 +126,7 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 | T4 | A skin stream beside the vertex pool: four joint indices and four weights per source vertex (8 bytes); `ColorVertex` unchanged | Only skinned meshes pay for it |
 | T5 | Each visible skinned character gets a range of the vertex pool for this frame's skinned vertices and a buffer of last frame's positions; it is a mesh of its own in the GPU scene's mesh table, so it has its own indirect command, sharing its source mesh's indices. Pose-sharing units share one range and draw as instances | The per-mesh grouping then serves skinned characters unchanged; the record does not grow (B0 contract 3) |
 | T6 | Motion vectors: a mesh-table entry may name last frame's positions; the lit vertex program reads them for such meshes instead of applying the previous transform | Correct TAA on moving limbs; the lit vertex interface (its inputs) is unchanged |
-| T7 | Bounds: each clip's bounds computed at import; a character's bounds are its playing clips' union, used by culling, shadows and GI's moved-object changes (G5b) | Conservative and cheap; no per-frame readback |
+| T7 | Bounds: each clip's bounds computed at import; a character's bounds are its playing clips' union, used by culling, shadows and GI's moved-object changes (G5b). *Changed at A3 (T24): from the frame's own palette* | Conservative and cheap; no per-frame readback |
 | T8 | Linear blend skinning with joint matrices, normals and tangents by the same matrices; dual-quaternion skinning later if shoulders and wrists need it | The standard, cheapest form; content shows whether more is needed |
 | T9 | The animator's state (states, times, parameters) is a plain component, advanced on the fixed tick by an engine system, so root motion, events and joint-attached colliders are deterministic; poses are sampled each frame at the interpolated time into a host-side pose store, not a component | Gameplay stays deterministic and reloadable; drawing stays smooth at any frame rate |
 | T10 | Pose sampling, blending and the joint matrices run on the job system's workers (`ParallelFor` over characters); the frame thread uploads the matrices into the frame's ring | The CPU cost spreads over cores; no game code on workers (FutureDecisions §11) |
@@ -275,4 +275,34 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 
 - **T3 measured (Mac, Release, `AnimationRuntimeTests`).** Decoding and compressing each file's clips, all of them: `Rig_Medium_MovementBasic` 11 clips, 36 + 16 ms (FBX) and 8 + 16 ms (glTF); `Rig_Medium_General` 15 clips, 71 + 398 ms (FBX) and 13 + 151 ms (glTF). One clip, `Spawn_Air` (40 frames), takes 194 ms in FBX and 71 ms in glTF; every other takes at most 3 ms. Its cause is not yet looked at. A clip is its own asset and loads in the background, so the scene waits only on those it preloads. The clips are 7.6 to 9.3 times smaller compressed (487,680 → 63,750 bytes for General's FBX).
 - **Checked (Mac, 2026-12-23).** In a clean checkout with only these changes, Debug and Release build, pass 17 of 17 tests and pass `Test-Live3D.py`. `AnimationRuntimeTests`, new: Walking_A bound to the Knight puts every joint where it is on the clip file's own skeleton, in both formats; a missing joint and another rest pose are refused; clip time, blending and `PlayClip` are checked. `StepAnimators` and `PoseStore` have no test of their own; they were seen running in the Physics scene, whose joint lines walk in the joint view. The meshes stay in the bind pose until A3.
-- **Next.** Timing the runtime against AN-D's CPU budget (section 9 asks for it at A2), not done yet; then A3.
+- **Timed (Mac M1 Pro, Release, 2026-12-23; section 9 asks for it at A2).** `AnimationBenchmark` (`Tests/Benchmarks`) poses 2,000 Knights of 24 joints on 9 workers and the frame thread, 600 frames: 0.26 ms median with one clip each (p95 0.31), 0.31 ms with half of them in a crossfade (p95 0.33), 1.15 ms on one thread. It times the posing alone, not finding the characters; the laptop's numbers are A7's.
+
+### A3 — Compute skinning (2026-12-23, built on macOS)
+
+- **What it does.** Characters draw in their poses, in every pass: depth, shadows, GI's voxels and probes, outlines and the lit scene. A "Skinning" pass runs first in the frame, one compute dispatch for all of them (`VulkanSkinning`, `Shaders/Skinning.comp.hlsl`), and writes each skinned mesh's vertices into a range of the vertex pool that belongs to its entity (T5). Everything after it draws that range as an ordinary mesh.
+- **On the CPU.** After the poses, `SkinnedMeshes` finds the skinned meshes each character wears, down to the next character, and writes their palette matrices and bounds into the render world on the workers. A mesh binds to its character's skeleton by joint name path, as clips do; one that names a joint the skeleton lacks is reported once and stays in its bind pose. The frame trace has an `animation_ns` column for the poses and the skins, which `world_ns` no longer includes (T14).
+- **Motion vectors (T6).** The pass keeps where each vertex was in the last frame; the lit vertex program reads it for skinned meshes and then applies the previous object transform.
+- **GI and the mesh table.** A pose that moved is a changed place (G5b), not a new world: only a change to a mesh that objects share, or a mesh's own reload, restarts the probes. A character that appears or leaves no longer does.
+- **Delegated choices, for confirmation.**
+
+| # | Choice | Reason |
+| --- | --- | --- |
+| T23 | Every posed character is skinned, seen or not, until A6's level of detail (T11) | Shadows and GI see characters the camera does not; choosing which to leave out belongs with T11 |
+| T24 | Bounds come from each frame's palette: the box of the vertices each joint moves, carried by its matrix (T7 changed) | Always holds the vertices, blends, layers and later IK included, and is tighter than a union of whole clips; it falls out of the matrices already computed |
+| T25 | A mesh's palette keeps only the joints that move one of its vertices | Files list the whole skeleton for every part: the Knight's nine parts drop from 207 matrices a frame to 25, and posing 2,000 of them from 1.43 to 0.23 ms |
+| T26 | When the vertex pool has no room, a character stays in its bind pose and that is logged once | The scene keeps running |
+
+- **Checked (Mac, 2026-12-23).** Debug and Release pass 17 of 17 tests and `Test-Live3D.py`, `Test-Editor.py` passes in Release, and the Physics scene is clean under synchronization validation. `AnimationRuntimeTests` checks, for the Knight and the walker in both formats, that the rest pose gives the stored mesh back (within 0.003 mm), that every vertex stays inside its bounds through a walk, that palettes hold no unused joint, and that a missing joint is refused; each check was seen failing on broken code. On screen, skinning with identity matrices matches the unskinned mesh (7 of 11 million colour values differ by more than 8 of 255), and turning the previous positions off brings back jagged edges and smearing on a walking Knight. `SkinnedMeshes` and the GPU pass have no automated test of their own.
+- **Cost (Mac M1 Pro, Release, high, GI on, 3840 × 2160).** No change without characters: Overlook 50.3 ms a frame against 50.2 before, Hall 65.3 against 65.5.
+- **Open for A6: 2,000 full-detail Knights are over AN-D's budgets.** A scratch scene of 2,000 Knights (nine parts, 6,235 vertices and 5,800 triangles each, about three times AN-D's unit), none of them shared or simplified:
+
+| | Measured | AN-D |
+| --- | --- | --- |
+| Animation on the CPU | 2.2 ms median, 2.7 ms p95 | ≤ 1.5 ms |
+| Skinned vertices with previous positions | about 900 MB (6,235 × 72 bytes × 2,000); device memory grew from 915 to 2,034 MB, the pools' spare room included | ≤ 256 MB |
+| Recording the draws | 26 ms; 0.3 ms before A3 | — |
+| Whole frame | 139 ms; 98 ms before A3, drawing the bind pose | ≤ 16.6 ms |
+
+  The recording time is the Mac driver's: each skinned part is an indirect command of its own (18,000 here), and KosmicKrisp walks them one by one on the CPU. Windows' drivers are expected to take them as one call; not measured. A6's shared poses, drawn as instances (AN-D (b), T5), cut all four; merging a unit's parts into one mesh cuts the draws ninefold. The skinning pass's own GPU time is not measured: the Mac's timestamps do not time compute passes, so it waits for Windows (A7).
+- **Not yet.** Picking and the editor's selection still use the bind pose (A5), as does the view of the skinned bounds (T14, A5).
+- **Next.** A4, blending.

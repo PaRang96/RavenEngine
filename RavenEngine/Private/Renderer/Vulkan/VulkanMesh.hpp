@@ -2,6 +2,7 @@
 
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/SkinVertex.hpp"
 #include "Renderer/MeshBounds.hpp"
 
 #include <cstdint>
@@ -13,8 +14,10 @@ namespace Raven
 {
 	class VulkanUploadBatch;
 
-	// Device-local vertex and index pools shared by every lit mesh (docs/RendererDesign.md, R6).
-	// Rendering thread only. Draws bind both pools once and select a mesh by its ranges.
+	// Device-local vertex and index pools shared by every lit mesh (docs/RendererDesign.md, R6), and a third with the
+	// joints and weights of skinned meshes' vertices (docs/SkeletalAnimationDesign.md, T4).
+	// Rendering thread only. Draws bind the first two once and select a mesh by its ranges. Skinning reads the vertex
+	// pool and writes the skinned copies into ranges of the same pool, so a skinned mesh draws like any other.
 	class VulkanMeshPool
 	{
 	public:
@@ -24,21 +27,31 @@ namespace Raven
 			std::uint32_t VertexCount = 0;
 			std::uint32_t FirstIndex = 0;
 			std::uint32_t IndexCount = 0;
+			// A skinned mesh's joints and weights, one per vertex; none for a static mesh.
+			std::uint32_t FirstSkin = 0;
+			std::uint32_t SkinCount = 0;
 		};
 
-		VulkanMeshPool(const VulkanDevice& device);
+		// maxStorageRange is the device's limit on a storage buffer binding, which the vertex pool stays within since
+		// skinning binds all of it.
+		VulkanMeshPool(const VulkanDevice& device, VkDeviceSize maxStorageRange);
 
 		// Copies through a staging buffer, recorded into the per-frame upload batch with no submission or
 		// wait of its own (B0 contract 5; FD-22): a barrier orders the copy after earlier use of the pools,
 		// the batch's closing barrier before later vertex input, and the batch keeps the staging buffer
 		// and any outgrown pool buffer until the GPU has run it. A failure leaves the pools unchanged.
 		Ranges Upload(VulkanUploadBatch& uploads, std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices);
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
 		// Only once the GPU no longer reads the ranges, which retirement of the mesh data ensures (R3).
 		void Free(const Ranges& ranges) noexcept;
+		// A range of vertices whose contents a compute program writes, freed by FreeVertices under the same rule. It
+		// grows the pool like Upload.
+		std::uint32_t ReserveVertices(VulkanUploadBatch& uploads, std::uint32_t count);
+		void FreeVertices(std::uint32_t first, std::uint32_t count) noexcept;
 
 		VkBuffer GetVertices() const noexcept { return m_Vertices.Buffer->Get(); }
 		VkBuffer GetIndices() const noexcept { return m_Indices.Buffer->Get(); }
+		VkBuffer GetSkins() const noexcept { return m_Skins.Buffer->Get(); }
 
 		VulkanMeshPool(const VulkanMeshPool&) = delete;
 		VulkanMeshPool& operator=(const VulkanMeshPool&) = delete;
@@ -64,12 +77,13 @@ namespace Raven
 		const VulkanDevice& m_DeviceOwner;
 		Pool m_Vertices;
 		Pool m_Indices;
+		Pool m_Skins;
 	};
 
 	struct VulkanMeshData
 	{
 		VulkanMeshData(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices);
+			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin);
 		// Returns the ranges to the pool; the mesh data is retired until the GPU is done with it.
 		~VulkanMeshData();
 
@@ -84,6 +98,10 @@ namespace Raven
 		std::vector<Vec3> PickVertices;
 		std::vector<std::uint32_t> PickIndices;
 		MeshBounds LocalBounds;
+		// How many palette entries a skinned mesh's vertices name; 0 for a static mesh.
+		std::uint32_t PaletteSize = 0;
+		// Unique to these contents, so what was derived from them is known to be out of date after a reload.
+		std::uint64_t Id = 0;
 		VulkanMeshPool::Ranges Ranges;
 	};
 
@@ -91,7 +109,7 @@ namespace Raven
 	{
 	public:
 		VulkanMesh(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices);
+			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
 
 		void SwapData(VulkanMesh& other) noexcept { m_Data.swap(other.m_Data); }
 

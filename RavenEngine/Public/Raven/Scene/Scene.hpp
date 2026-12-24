@@ -117,6 +117,7 @@ namespace Raven
 		friend class SceneCommands;
 		friend class SceneSerializer;
 		friend class RenderWorld;
+		friend class SkinnedMeshes;
 		struct EntityHash
 		{
 			std::size_t operator()(ECS::Entity entity) const noexcept;

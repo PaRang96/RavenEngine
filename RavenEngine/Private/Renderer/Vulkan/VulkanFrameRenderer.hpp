@@ -17,6 +17,7 @@
 #include "Renderer/Vulkan/VulkanPipelineSwaps.hpp"
 #include "Renderer/Vulkan/VulkanFrameData.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
+#include "Renderer/Vulkan/VulkanSkinning.hpp"
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
 #include "Renderer/Vulkan/VulkanExposure.hpp"
@@ -302,7 +303,7 @@ namespace Raven
 		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
+			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
@@ -544,6 +545,7 @@ namespace Raven
 		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
 		// Owned by the context; outlive the renderer.
 		VulkanGpuScene& m_Scene;
+		VulkanSkinning& m_Skinning;
 		VulkanDepthRange& m_DepthRange;
 		VulkanEnvironment& m_Environment;
 		VulkanExposure& m_Exposure;
@@ -617,6 +619,8 @@ namespace Raven
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
 		std::vector<double> m_PassTimes;
+		// The upload and culling pass among them, which the frame trace also reports alone.
+		std::size_t m_PreparePass = 0;
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;

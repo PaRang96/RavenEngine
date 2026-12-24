@@ -28,18 +28,22 @@ namespace Raven
 
 	std::vector<Mat4> JointModelMatrices(const ModelSkeleton& skeleton, std::span<const JointPose> poses)
 	{
-		if (poses.size() != skeleton.Joints.size())
+		std::vector<Mat4> result(skeleton.Joints.size());
+		JointModelMatrices(skeleton, poses, result);
+		return result;
+	}
+
+	void JointModelMatrices(const ModelSkeleton& skeleton, std::span<const JointPose> poses, std::span<Mat4> matrices)
+	{
+		if (poses.size() != skeleton.Joints.size() || matrices.size() != poses.size())
 			throw std::invalid_argument("A pose needs one transform per joint");
-		std::vector<Mat4> result;
-		result.reserve(poses.size());
 		for (std::size_t joint = 0; joint < poses.size(); ++joint)
 		{
 			const auto local = JointPoseMatrix(poses[joint]);
 			// Parents come first (ModelSkeleton).
 			const auto parent = skeleton.Joints[joint].Parent;
-			result.push_back(parent < 0 ? local : result[static_cast<std::size_t>(parent)] * local);
+			matrices[joint] = parent < 0 ? local : matrices[static_cast<std::size_t>(parent)] * local;
 		}
-		return result;
 	}
 
 	void AddSkeletonLines(const ModelSkeleton& skeleton, std::span<const Mat4> pose, const Mat4& world,

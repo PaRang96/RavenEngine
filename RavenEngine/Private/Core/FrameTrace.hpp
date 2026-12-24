@@ -30,6 +30,8 @@ namespace Raven
 		std::int64_t Gameplay = 0;
 		std::int64_t SceneGather = 0;
 		std::int64_t WorldTransforms = 0;
+		// Sampling the characters' poses and their skins (docs/SkeletalAnimationDesign.md, T14).
+		std::int64_t Animation = 0;
 		std::int64_t RenderPrepare = 0;
 		std::int64_t RecordSubmit = 0;
 		std::int64_t FenceWait = 0;

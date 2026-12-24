@@ -46,7 +46,9 @@ struct RavenMeshData
 	// The group's indirect command; commands are contiguous per pipeline.
 	uint CommandIndex;
 	float4 Center;
-	float4 HalfExtent;
+	float3 HalfExtent;
+	// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
+	uint PreviousPositions;
 };
 
 // VkDrawIndexedIndirectCommand.
@@ -71,5 +73,8 @@ struct RavenDrawCommand
 #define RAVEN_SCENE_MATERIAL_VALUES 7
 // The object records as the previous frame drew them, for motion vectors (docs/VisualQualityDesign.md, V-C).
 #define RAVEN_SCENE_PREVIOUS_OBJECTS 8
+// Skinned vertices' positions in the previous frame, float3 each in their object's space, for motion vectors
+// (docs/SkeletalAnimationDesign.md, T6).
+#define RAVEN_SCENE_PREVIOUS_POSITIONS 9
 
 #endif

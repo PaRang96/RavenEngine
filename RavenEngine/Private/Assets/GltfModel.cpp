@@ -445,7 +445,9 @@ namespace Raven
 					if (skin.inverse_bind_matrices && !cgltf_accessor_read_float(skin.inverse_bind_matrices, joint, inverseBind, 16))
 						GltfError(path, "a skin's inverse bind matrix cannot be read");
 					const auto stored = Multiply(EngineMatrix(inverseBind), toStored);
-					result.JointEntries.push_back(palette.Add(joints.Index.at(skin.joints[joint]), ToMat4(stored, path), path));
+					const auto index = joints.Index.at(skin.joints[joint]);
+					result.JointEntries.push_back(palette.Add(index, scene.Nodes[joints.Nodes[index]].Path, ToMat4(stored, path),
+						path));
 				}
 				return result;
 			}
@@ -454,7 +456,8 @@ namespace Raven
 				if (const auto joint = joints.Index.find(parent); joint != joints.Index.end())
 				{
 					const auto inverseBind = InverseAffine(scene.Worlds[joints.Nodes[joint->second]], path);
-					result.RigidEntry = palette.Add(joint->second, ToMat4(inverseBind, path), path);
+					result.RigidEntry = palette.Add(joint->second, scene.Nodes[joints.Nodes[joint->second]].Path,
+						ToMat4(inverseBind, path), path);
 					return result;
 				}
 			GltfError(path, "it merges skinned meshes with a static mesh under no joint; place the model's parts instead "
@@ -685,7 +688,7 @@ namespace Raven
 			// glTF prescribes MikkTSpace tangents when a mesh does not bring its own.
 			if (!allTangents)
 				GenerateTangents(corners.Vertices);
-			return Weld(corners, palette.Take());
+			return Weld(corners, palette.Take(corners.Skin));
 		}
 
 		// A node's translation, rotation and scale in glTF's axes, which animation channels override.

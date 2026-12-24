@@ -11,6 +11,7 @@
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
 #include "Animation/Animators.hpp"
+#include "Animation/SkinnedMeshes.hpp"
 #include "Animation/JointView.hpp"
 #include "Editor/EditorSession.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
@@ -32,6 +33,7 @@
 #include "Raven/Core/Paths.hpp"
 #include "Raven/Renderer/RenderWorld.hpp"
 #include "Renderer/MaterialFile.hpp"
+#include "Renderer/RenderWorldState.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 
@@ -189,6 +191,8 @@ namespace Raven
 		// The joint view's lines, drawn over the meshes (docs/SkeletalAnimationDesign.md, T14).
 		// Characters' poses, sampled once a frame (docs/SkeletalAnimationDesign.md, A2).
 		PoseStore poses;
+		// The meshes those poses move, written into the render world (A3).
+		SkinnedMeshes skins;
 		std::vector<DebugLineVertex> jointLines;
 		bool jointView = false;
 		// The engine's records in user data and settings files, registered on the host's registry like the game's.
@@ -623,17 +627,21 @@ namespace Raven
 					FrameSection gather(metrics ? &metrics->SceneGather : nullptr);
 					boundary.Run(StageBoundary::PostUpdate, [&]
 					{
-						FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
-						if (session.IsPlaying() && interpolator.GetCount() > 0)
-							blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()));
-						// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
-						scene.UpdateWorldTransforms(&workers);
+						{
+							FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
+							if (session.IsPlaying() && interpolator.GetCount() > 0)
+								blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()));
+							// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
+							scene.UpdateWorldTransforms(&workers);
+						}
+						FrameSection animation(metrics ? &metrics->Animation : nullptr);
 						// Poses between the last two steps while the simulation runs, as interpolated transforms are
 						// drawn; the last step's otherwise (T9, T10).
 						const bool running = session.IsPlaying() && !session.IsSimulationPaused();
 						const float lag = running ?
 							static_cast<float>((1.0 - gameplay.GetAlpha()) * gameplay.GetStepSeconds()) : 0.0f;
 						poses.Update(scene, session.GetRegistry(), &workers, lag);
+						skins.Update(scene, session.GetRegistry(), poses, activeRender.GetState().Skins, &workers);
 					});
 					boundary.Run(StageBoundary::Extract, [&] { session.Extract(activeRender, &workers); });
 				}

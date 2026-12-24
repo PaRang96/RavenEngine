@@ -181,6 +181,8 @@ namespace Raven
 			// Per joint, its entry in Named.
 			std::vector<std::size_t> Nodes;
 			std::unordered_map<const ufbx_node*, std::uint32_t> Index;
+
+			std::string_view PathOf(std::uint32_t joint) const { return Named[Nodes[joint]].Path; }
 		};
 
 		Joints FindJoints(const ufbx_scene& scene, const std::filesystem::path& path)
@@ -255,7 +257,8 @@ namespace Raven
 					if (joint == joints.Index.end())
 						FbxError(path, "a skin cluster has no bone");
 					const auto inverseBind = ufbx_matrix_mul(&cluster->geometry_to_bone, &toGeometry);
-					result.ClusterEntries.push_back(palette.Add(joint->second, ToMat4(inverseBind, path), path));
+					result.ClusterEntries.push_back(palette.Add(joint->second, joints.PathOf(joint->second),
+						ToMat4(inverseBind, path), path));
 				}
 				return result;
 			}
@@ -264,7 +267,7 @@ namespace Raven
 				if (const auto joint = joints.Index.find(parent); joint != joints.Index.end())
 				{
 					const auto inverseBind = ufbx_matrix_invert(&parent->node_to_world);
-					result.RigidEntry = palette.Add(joint->second, ToMat4(inverseBind, path), path);
+					result.RigidEntry = palette.Add(joint->second, joints.PathOf(joint->second), ToMat4(inverseBind, path), path);
 					return result;
 				}
 			FbxError(path, "it merges skinned meshes with a static mesh under no joint (" + std::string(node.name.data,
@@ -420,7 +423,8 @@ namespace Raven
 				}
 			if (triangles == 0)
 				FbxError(path, "expected a mesh object");
-			return Weld(std::move(corners), palette.Take(), path);
+			auto entries = palette.Take(corners.Skin);
+			return Weld(std::move(corners), std::move(entries), path);
 		}
 
 		// An animation stack of the file with its clip name (NameClips).
@@ -463,7 +467,8 @@ namespace Raven
 			skin = BindMesh(node, node.geometry_to_node, FindJoints(*scene, path), palette, path);
 		std::size_t triangles = 0;
 		AppendMesh(node, node.geometry_to_node, skin, corners, triangles, path);
-		return Weld(std::move(corners), palette.Take(), path);
+		auto entries = palette.Take(corners.Skin);
+		return Weld(std::move(corners), std::move(entries), path);
 	}
 
 	std::vector<ModelFileNode> ReadFbxNodes(std::span<const std::byte> bytes, const std::filesystem::path& path)

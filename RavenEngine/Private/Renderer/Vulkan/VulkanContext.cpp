@@ -22,6 +22,7 @@
 #include "Core/FrameTrace.hpp"
 #include "Renderer/Vulkan/VulkanDrawQueue.hpp"
 #include "Renderer/Vulkan/VulkanGpuScene.hpp"
+#include "Renderer/Vulkan/VulkanSkinning.hpp"
 #include "Renderer/Vulkan/VulkanDepthRange.hpp"
 #include "Renderer/Vulkan/VulkanSmaaTextures.hpp"
 #include "Renderer/Vulkan/VulkanEnvironment.hpp"
@@ -136,7 +137,7 @@ namespace Raven
 		VulkanFrameRenderer::LitShaders GetLitShaders() const;
 		void CollectResources() noexcept;
 		std::size_t CreateMeshSlot(std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices, bool managed);
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, bool managed);
 		std::size_t CreateTextureSlot(const TextureDesc& description, bool managed, TextureUse use = TextureUse::Engine);
 		const VulkanTexture& CreateTexture(const TextureDesc& description);
 
@@ -221,6 +222,8 @@ namespace Raven
 		std::optional<std::chrono::steady_clock::time_point> m_LastFrame;
 		// GPU-driven lit meshes (docs/GpuDrivenDesign.md, G2/G5); the pass borrows it.
 		VulkanGpuScene m_GpuScene;
+		// The characters' skinned vertices (docs/SkeletalAnimationDesign.md, A3).
+		VulkanSkinning m_Skinning;
 		// The camera's drawn depth range, which fits the shadow cascades (docs/VisualQualityDesign.md, T8).
 		VulkanDepthRange m_DepthRange;
 		// The sky's maps (V4).
@@ -316,13 +319,14 @@ namespace Raven
 		  m_PhysicalDevice(SelectVulkanPhysicalDevice(
 			  m_Instance.Get(), m_Surface.Get(), config.Gpu)),
 		  m_Device(m_PhysicalDevice, m_Instance.Get()),
-		  m_MeshPool(m_Device),
+		  m_MeshPool(m_Device, m_PhysicalDevice.Properties.limits.maxStorageBufferRange),
 		  m_TextureDescriptors(m_Device, m_PhysicalDevice.MaxAnisotropy),
 		  m_FrameLayout(m_Device),
 		  m_Timeline(m_Device),
 		  m_Uploads(m_Device, m_PhysicalDevice, m_Timeline),
 		  m_GpuScene(m_Device, m_Timeline,
 			  m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Cull)),
+		  m_Skinning(m_Device, m_Timeline, m_MeshPool, m_Shaders.Get(ShaderProgram::Skinning)),
 		  m_DepthRange(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
 			  m_Shaders.Get(ShaderProgram::DepthRange)),
 		  m_Environment(m_Device, m_Timeline, m_TextureDescriptors, GetEnvironmentPrograms()),
@@ -584,8 +588,9 @@ namespace Raven
 			m_Renderer->ReplaceSpritePipelines(WordsOf(m_Shaders, sprites, ShaderProgram::SpriteVertex),
 				WordsOf(m_Shaders, sprites, ShaderProgram::SpriteFragment));
 		});
-		publish("GPU scene", compute, [&](VulkanPipelineSwaps&)
+		publish("GPU scene", compute, [&](VulkanPipelineSwaps& swaps)
 		{
+			m_Skinning.PreparePipeline(WordsOf(m_Shaders, compute, ShaderProgram::Skinning), swaps);
 			m_GpuScene.ReplacePipelines(WordsOf(m_Shaders, compute, ShaderProgram::Scatter),
 				WordsOf(m_Shaders, compute, ShaderProgram::Cull));
 		});
@@ -840,7 +845,7 @@ namespace Raven
 		const auto build = [&]
 		{
 			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
-				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
+				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_Skinning, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
 				m_Bloom, m_Outlines, m_Voxels, m_Probes, shaders,
 				m_Timeline,
 				m_Tier, GetAntiAliasingSetup(),
@@ -898,11 +903,11 @@ namespace Raven
 	}
 
 	std::size_t VulkanContext::Impl::CreateMeshSlot(std::span<const ColorVertex> vertices,
-		std::span<const std::uint32_t> indices, bool managed)
+		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, bool managed)
 	{
 		const auto index = ReserveResourceSlot(m_Meshes);
 		// The copies go into the frame's upload batch (FD-22).
-		auto owner = std::make_shared<VulkanMesh>(m_MeshPool, m_Uploads, vertices, indices);
+		auto owner = std::make_shared<VulkanMesh>(m_MeshPool, m_Uploads, vertices, indices, skin);
 		auto& slot = m_Meshes[index];
 		slot.Owner = std::move(owner);
 		++slot.Generation;
@@ -1045,7 +1050,11 @@ namespace Raven
 		m_ResolvedUploads.clear();
 		// Lit meshes and sprites: plan the GPU scene's upload; culling happens on the GPU (G5), and the
 		// blended sprites are sorted here (B0 contract 4).
-		m_GpuScene.Plan(world ? &world->GetState() : nullptr, resolveMesh, m_MeshRevision, view, viewProjection);
+		// Characters first (docs/SkeletalAnimationDesign.md, A3): the scene draws the vertices their skinning writes, and
+		// ranges for new ones may grow the mesh pool through the upload batch below.
+		auto* state = world ? &world->GetState() : nullptr;
+		m_Skinning.Plan(state, resolveMesh, m_Uploads);
+		m_GpuScene.Plan(state, resolveMesh, m_MeshRevision, m_Skinning, view, viewProjection);
 		// Every plan's changes reach the voxel copy, whether or not this frame fills a level (G1), and the probes near
 		// them, which start again or follow faster (G6): all of them after a new world, mesh or material, none when too
 		// many objects moved to list (such a scene's light changes everywhere and all the time).
@@ -1123,7 +1132,7 @@ namespace Raven
 			ColorVertex{ { -0.5f, 0.0f, 0.5f }, { 1.0f, 1.0f, 1.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f } }
 		};
 		const std::array<std::uint32_t, 6> indices{ 0, 1, 2, 2, 3, 0 };
-		const auto index = m_Impl->CreateMeshSlot(vertices, indices, false);
+		const auto index = m_Impl->CreateMeshSlot(vertices, indices, {}, false);
 		m_Impl->m_SpriteMesh = MeshHandle(m_Impl->m_MeshContextId, index, m_Impl->m_Meshes[index].Generation);
 	}
 
@@ -1148,9 +1157,9 @@ namespace Raven
 	}
 
 	MeshHandle VulkanContext::CreateManagedMesh(std::span<const ColorVertex> vertices,
-		std::span<const std::uint32_t> indices)
+		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
 	{
-		const auto index = m_Impl->CreateMeshSlot(vertices, indices, true);
+		const auto index = m_Impl->CreateMeshSlot(vertices, indices, skin, true);
 		return MeshHandle(m_Impl->m_MeshContextId, index, m_Impl->m_Meshes[index].Generation);
 	}
 

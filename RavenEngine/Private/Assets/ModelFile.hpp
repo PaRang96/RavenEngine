@@ -3,6 +3,7 @@
 #include "Raven/Core/Api.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/SkinVertex.hpp"
 
 #include <array>
 #include <cstddef>
@@ -16,19 +17,6 @@
 
 namespace Raven
 {
-	// Per vertex of a skinned mesh, beside its ColorVertex (docs/SkeletalAnimationDesign.md, T4): up to
-	// MaxSkinInfluences entries of the mesh's palette and their weights in 255ths, summing to 255. Unused entries
-	// have weight 0.
-	struct SkinVertex
-	{
-		std::array<std::uint8_t, 4> Joints{};
-		std::array<std::uint8_t, 4> Weights{};
-
-		bool operator==(const SkinVertex&) const = default;
-	};
-
-	static_assert(sizeof(SkinVertex) == 8);
-
 	// One joint a skinned mesh's vertices name: the skeleton's joint, and the matrix from the space the mesh's
 	// vertices are stored in to that joint's space when the mesh was bound. A joint's model transform times its
 	// inverse bind matrix moves a bound vertex with the joint.
@@ -36,6 +24,8 @@ namespace Raven
 	{
 		std::uint32_t Joint = 0;
 		Mat4 InverseBind = Mat4::Identity();
+		// The joint's name path, by which the mesh binds to a skeleton at run time, as clips do.
+		std::string Path;
 	};
 
 	// What the model formats Raven imports (FBX through ufbx, glTF 2.0 through cgltf) decode to.
@@ -130,9 +120,12 @@ namespace Raven
 	class SkinPaletteBuilder
 	{
 	public:
-		// The entry for a joint bound with this matrix; throws past MaxSkinPalette.
-		std::uint32_t Add(std::uint32_t joint, const Mat4& inverseBind, const std::filesystem::path& path);
-		std::vector<SkinJoint> Take() noexcept { return std::move(m_Palette); }
+		// The entry for a joint bound with this matrix, and the joint's name path; throws past MaxSkinPalette.
+		std::uint32_t Add(std::uint32_t joint, std::string_view jointPath, const Mat4& inverseBind,
+			const std::filesystem::path& path);
+		// The palette for the finished vertices, whose entries are renumbered to it: only joints that move one of them.
+		// A file's skin names its whole skeleton for every part, and each entry costs a matrix a frame per character.
+		std::vector<SkinJoint> Take(std::span<SkinVertex> skin);
 
 	private:
 		std::vector<SkinJoint> m_Palette;

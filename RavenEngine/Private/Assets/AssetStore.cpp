@@ -197,6 +197,7 @@ namespace Raven
 		Sky.swap(candidate.Sky);
 		Skeleton.swap(candidate.Skeleton);
 		Animation.swap(candidate.Animation);
+		Skin.swap(candidate.Skin);
 		++Revision;
 		std::swap(Record, candidate.Record);
 		std::swap(ColorSpace, candidate.ColorSpace);
@@ -331,7 +332,9 @@ namespace Raven
 			if (record.Kind == AssetKind::Mesh)
 			{
 				const auto& mesh = std::get<ModelMesh>(decoded->Data);
-				result->Mesh = Renderer.CreateManagedMesh(mesh.Vertices, mesh.Indices);
+				result->Mesh = Renderer.CreateManagedMesh(mesh.Vertices, mesh.Indices, mesh.Skin);
+				if (!mesh.Skin.empty())
+					result->Skin = std::make_shared<const ModelSkin>(MakeModelSkin(mesh));
 			}
 			else if (record.Kind == AssetKind::Texture)
 			{
@@ -648,6 +651,12 @@ namespace Raven
 	std::shared_ptr<const AnimationClip> AssetLease::GetAnimation() const noexcept
 	{
 		return m_Asset ? m_Asset->Animation : nullptr;
+	}
+
+	const std::shared_ptr<const ModelSkin>& AssetLease::GetSkin() const noexcept
+	{
+		static const std::shared_ptr<const ModelSkin> none;
+		return m_Asset ? m_Asset->Skin : none;
 	}
 
 	std::uint64_t AssetLease::GetRevision() const noexcept

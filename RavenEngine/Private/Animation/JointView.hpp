@@ -19,6 +19,9 @@ namespace Raven
 
 	// Joint-to-model matrices of one pose of `skeleton`: `poses` holds one pose per joint, in its order.
 	RAVEN_API std::vector<Mat4> JointModelMatrices(const ModelSkeleton& skeleton, std::span<const JointPose> poses);
+	// The same into `matrices`, which holds one per joint.
+	RAVEN_API void JointModelMatrices(const ModelSkeleton& skeleton, std::span<const JointPose> poses,
+		std::span<Mat4> matrices);
 	// The lines of one skeleton in `pose` (JointModelMatrices), placed by `world`.
 	RAVEN_API void AddSkeletonLines(const ModelSkeleton& skeleton, std::span<const Mat4> pose, const Mat4& world,
 		std::vector<DebugLineVertex>& lines);

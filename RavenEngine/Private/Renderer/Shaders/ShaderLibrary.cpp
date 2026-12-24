@@ -53,6 +53,7 @@ namespace Raven
 			{ ShaderProgram::SpriteFragment, "Sprite.frag.hlsl", "ps_6_0", "PSMain", Group::Sprite },
 			{ ShaderProgram::Scatter, "Scatter.comp.hlsl", "cs_6_0", "CSMain", Group::Scene },
 			{ ShaderProgram::Cull, "Cull.comp.hlsl", "cs_6_0", "CSMain", Group::Scene },
+			{ ShaderProgram::Skinning, "Skinning.comp.hlsl", "cs_6_0", "CSMain", Group::Scene },
 			{ ShaderProgram::DebugLineVertex, "DebugLine.vert.hlsl", "vs_6_0", "VSMain", Group::DebugLine },
 			{ ShaderProgram::DebugLineFragment, "DebugLine.frag.hlsl", "ps_6_0", "PSMain", Group::DebugLine },
 			{ ShaderProgram::OverlayVertex, "Overlay.vert.hlsl", "vs_6_0", "VSMain", Group::Overlay },

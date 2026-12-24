@@ -355,13 +355,13 @@ namespace Raven
 
 	VulkanFrameRenderer::VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
 		const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanDepthRange& depthRange,
+		VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 		VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 		VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 		VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 		const Pipelines* reuse)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Timeline(timeline), m_Bindless(bindless),
-		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_DepthRange(depthRange),
+		  m_Device(device.Get()), m_FrameLayout(frameLayout), m_Scene(scene), m_Skinning(skinning), m_DepthRange(depthRange),
 		  m_Environment(environment), m_Exposure(exposure), m_Lights(lights), m_Ambient(ambient), m_Bloom(bloom), m_Outlines(outlines),
 		  m_Voxels(voxels), m_Probes(probes),
 		  m_AntiAliasing(antiAliasing), m_SceneArea(sceneArea), m_Extent(sceneArea.extent),
@@ -542,10 +542,15 @@ namespace Raven
 		m_OutlineTiles = graph.AddImage({ "Outline tiles", OutlineFormat, {}, VulkanOutlines::TileTexels });
 	}
 
-	// Uploads, culling, the local lights' clusters and the sky's maps: compute work before any drawing.
+	// Characters' vertices, uploads, culling, the local lights' clusters and the sky's maps: compute work before any
+	// drawing.
 	void VulkanFrameRenderer::AddPreparePasses()
 	{
 		auto& graph = *m_Graph;
+		// Characters are skinned once, for every pass that draws them (docs/SkeletalAnimationDesign.md, A3).
+		graph.AddPass({ "Skinning", {}, std::nullopt, false, {},
+			[this](const VulkanRenderGraph::PassContext& context) { m_Skinning.Record(context.Commands, context.Slot); } });
+		m_PreparePass = graph.GetPassNames().size();
 		graph.AddPass({ "Prepare", {}, std::nullopt, false, {},
 			[this](const VulkanRenderGraph::PassContext& context) { RecordPrepare(context); } });
 
@@ -949,7 +954,7 @@ namespace Raven
 		const auto overlay = std::as_bytes(queue.Overlay);
 		VkDeviceSize required = VulkanUploadRing::Align(VulkanUploadRing::Align(VulkanUploadRing::Align(
 			VulkanUploadRing::Align(uniform.size()) + lines.size()) + linesOnTop.size()) + overlay.size()) +
-			m_Scene.GetPlannedBytes();
+			m_Scene.GetPlannedBytes() + m_Skinning.GetPlannedBytes();
 		for (const auto& upload : queue.Uploads)
 			required += VulkanUploadRing::Align(upload.Pixels.size());
 		required += (1 + MaxShadowCascades) * VulkanUploadRing::Align(MaxShadowCullPlanes * sizeof(Vec4));
@@ -1005,7 +1010,8 @@ namespace Raven
 			const auto box = m_Voxels.GetCullPlanes(*offsets.Voxelized);
 			offsets.VoxelPlanes = frame.Ring.Push(std::as_bytes(std::span(box)));
 		}
-		m_Scene.Upload(m_FrameIndex, frame.Ring);
+		m_Skinning.Upload(m_FrameIndex, frame.Ring);
+		m_Scene.Upload(m_FrameIndex, frame.Ring, m_Skinning);
 		return offsets;
 	}
 
@@ -1588,7 +1594,7 @@ namespace Raven
 					metrics->Gpu += m_PassTimes[pass];
 					metrics->GpuPasses[pass] = m_PassTimes[pass];
 				}
-				metrics->GpuCull = m_PassTimes.empty() ? 0.0 : m_PassTimes.front();
+				metrics->GpuCull = m_PreparePass < m_PassTimes.size() ? m_PassTimes[m_PreparePass] : 0.0;
 			}
 			frame.TimestampFrame = 0;
 			// Culled on the GPU; the slot's last submitted frame reports its visible count.
@@ -1649,6 +1655,7 @@ namespace Raven
 			"vkQueueSubmit2KHR");
 		m_Timeline.MarkSubmitted();
 		frame.Submitted = value;
+		m_Skinning.Commit();
 		m_Scene.Commit(m_FrameIndex, timed);
 		if (offsets.Voxelized)
 			m_Voxels.Submitted(*offsets.Voxelized);

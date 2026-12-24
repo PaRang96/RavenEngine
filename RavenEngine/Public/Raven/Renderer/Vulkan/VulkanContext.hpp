@@ -3,6 +3,7 @@
 #include "Raven/Core/Api.hpp"
 
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/SkinVertex.hpp"
 #include "Raven/Renderer/DebugLines.hpp"
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/Assets/AssetId.hpp"
@@ -64,9 +65,10 @@ namespace Raven
 		RAVEN_API const VulkanMesh* ResolveMesh(MeshHandle mesh) const noexcept;
 
 		// Managed resources are borrowed only while their owner holds the handle. Release invalidates
-		// the handle immediately; submitted GPU work retains the required native resources.
+		// the handle immediately; submitted GPU work retains the required native resources. A skinned
+		// mesh brings joints and weights for every vertex.
 		RAVEN_API MeshHandle CreateManagedMesh(std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices);
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
 		RAVEN_API TextureHandle CreateManagedTexture(const TextureDesc& description, TextureUse use = TextureUse::Content);
 		// A material shader's pipeline (docs/RenderingContentDesign.md, B0 contract 7): returns the key that
 		// draws with it, the same for one asset across its reloads. The pipeline is built before the next

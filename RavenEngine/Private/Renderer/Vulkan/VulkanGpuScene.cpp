@@ -7,6 +7,8 @@
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanMesh.hpp"
 #include "Renderer/Vulkan/VulkanShaderModule.hpp"
+#include "Renderer/Vulkan/VulkanSkinning.hpp"
+#include "Raven/ECS/Registry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +24,7 @@ namespace Raven
 		enum Binding : std::uint32_t
 		{
 			Objects = 0, Visible = 1, Materials = 2, Meshes = 3, Commands = 4, ObjectBytes = 5, Upload = 6,
-			MaterialValues = 7, PreviousObjects = 8, Count = 9
+			MaterialValues = 7, PreviousObjects = 8, PreviousPositions = 9, Count = 10
 		};
 
 		struct CullConstants
@@ -77,6 +79,9 @@ namespace Raven
 			bindings[Visible].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
 			// The previous frame's transforms give motion vectors (docs/VisualQualityDesign.md, V-C).
 			bindings[PreviousObjects].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
+			// A skinned vertex moved by itself too (docs/SkeletalAnimationDesign.md, T6).
+			bindings[Meshes].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;
+			bindings[PreviousPositions].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 			// Material shaders read their records and values (B0 contract 1).
 			bindings[Materials].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 			bindings[MaterialValues].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -191,7 +196,7 @@ namespace Raven
 				offsetof(GpuMaterialData, Emissive), offsetof(GpuMaterialData, UvTransform) } },
 			{ set, Meshes, sizeof(MeshEntry), { offsetof(MeshEntry, IndexCount), offsetof(MeshEntry, FirstIndex),
 				offsetof(MeshEntry, VertexOffset), offsetof(MeshEntry, CommandIndex), offsetof(MeshEntry, Center),
-				offsetof(MeshEntry, HalfExtent) } },
+				offsetof(MeshEntry, HalfExtent), offsetof(MeshEntry, PreviousPositions) } },
 			{ set, Commands, sizeof(Command), { offsetof(Command, indexCount), offsetof(Command, instanceCount),
 				offsetof(Command, firstIndex), offsetof(Command, vertexOffset), offsetof(Command, firstInstance) } },
 			// Material values are float4 elements (B0 contract 1).
@@ -202,6 +207,7 @@ namespace Raven
 			{ set, PreviousObjects, sizeof(GpuObjectData), { offsetof(GpuObjectData, WorldRows),
 				offsetof(GpuObjectData, NormalToWorld), offsetof(GpuObjectData, Tint), offsetof(GpuObjectData, Group),
 				offsetof(GpuObjectData, Material), offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Outline) } },
+			{ set, PreviousPositions, sizeof(std::uint32_t), {} },
 		};
 	}
 
@@ -339,8 +345,84 @@ namespace Raven
 			m_BlendSlots.push_back(entry.Slot);
 	}
 
+	VulkanGpuScene::MeshEntry VulkanGpuScene::EntryOf(const DrawGroup& group, std::uint32_t command,
+		const MeshResolver& resolveMesh) const
+	{
+		MeshEntry entry;
+		entry.CommandIndex = command;
+		// Released or replaced mesh data is retired, so these ranges outlive the frame (R3).
+		if (const auto* mesh = resolveMesh ? resolveMesh(group.Key.Mesh) : nullptr)
+		{
+			entry.IndexCount = mesh->Ranges.IndexCount;
+			entry.FirstIndex = mesh->Ranges.FirstIndex;
+			entry.VertexOffset = mesh->Ranges.VertexOffset;
+			// W carries the group's vertex offset bound to culling (B0 contract 2).
+			entry.Center = { mesh->LocalBounds.Center.X, mesh->LocalBounds.Center.Y, mesh->LocalBounds.Center.Z,
+				group.OffsetBound };
+			entry.HalfExtent = mesh->LocalBounds.HalfExtent;
+		}
+		return entry;
+	}
+
+	void VulkanGpuScene::PlanLayout(const RenderWorld::State& world, const MeshResolver& resolveMesh)
+	{
+		m_CommandGroups.clear();
+		// Blended groups get no command: the CPU sorts their objects (B0 contract 4), and their mesh
+		// table entries stay empty, so culling skips them.
+		for (std::uint32_t group = 0; group < m_GroupSlots; ++group)
+			if (world.Groups[group].Live && world.Groups[group].Key.Pipeline.Blend != DrawBlendAlpha)
+				m_CommandGroups.push_back(group);
+		std::stable_sort(m_CommandGroups.begin(), m_CommandGroups.end(), [&world](std::uint32_t left, std::uint32_t right)
+		{
+			return world.Groups[left].Key.Pipeline < world.Groups[right].Key.Pipeline;
+		});
+		m_CommandSprites.clear();
+		for (const auto group : m_CommandGroups)
+			m_CommandSprites.push_back(world.Groups[group].Key.Pipeline.Kind == DrawKindSprite ? 1 : 0);
+		m_SpriteCommands = static_cast<std::uint32_t>(std::count(m_CommandSprites.begin(), m_CommandSprites.end(), 1));
+		m_Ranges.clear();
+		m_SkinnedGroups.clear();
+		m_MeshTable.assign(m_GroupSlots, MeshEntry{});
+		for (std::uint32_t command = 0; command < m_CommandGroups.size(); ++command)
+		{
+			const auto& group = world.Groups[m_CommandGroups[command]];
+			if (m_Ranges.empty() || !(m_Ranges.back().Pipeline == group.Key.Pipeline))
+				m_Ranges.push_back({ group.Key.Pipeline, command, 0 });
+			++m_Ranges.back().Count;
+			m_MeshTable[m_CommandGroups[command]] = EntryOf(group, command, resolveMesh);
+			if (group.Key.Skin != 0)
+				m_SkinnedGroups.push_back(m_CommandGroups[command]);
+		}
+	}
+
+	bool VulkanGpuScene::PlanSkins(const RenderWorld::State& world, const MeshResolver& resolveMesh,
+		const VulkanSkinning& skinning)
+	{
+		bool moved = false;
+		for (const auto index : m_SkinnedGroups)
+		{
+			const auto& group = world.Groups[index];
+			const auto before = m_MeshTable[index];
+			// Without a target the object draws the mesh's own vertices, in the bind pose.
+			auto entry = EntryOf(group, before.CommandIndex, resolveMesh);
+			const auto skin = world.SkinOfIndex[group.Key.Skin - 1];
+			if (const auto* target = skinning.GetTarget(skin); target && entry.IndexCount != 0)
+			{
+				const auto& bounds = world.Skins.Meshes[skin].Bounds;
+				entry.VertexOffset = target->VertexOffset;
+				entry.Center = { bounds.Center.X, bounds.Center.Y, bounds.Center.Z, group.OffsetBound };
+				entry.HalfExtent = bounds.HalfExtent;
+				entry.PreviousPositions = target->Previous + 1;
+			}
+			moved = moved || entry.VertexOffset != before.VertexOffset || entry.FirstIndex != before.FirstIndex ||
+				entry.IndexCount != before.IndexCount;
+			m_MeshTable[index] = entry;
+		}
+		return moved;
+	}
+
 	VkDeviceSize VulkanGpuScene::Plan(RenderWorld::State* world, const MeshResolver& resolveMesh, std::uint64_t meshRevision,
-		const Mat4& view, const Mat4& viewProjection)
+		const VulkanSkinning& skinning, const Mat4& view, const Mat4& viewProjection)
 	{
 		m_World = world;
 		m_DirtySlots.clear();
@@ -391,55 +473,21 @@ namespace Raven
 
 		// The mesh table and the command order follow the groups (B0 contract 3): live groups get
 		// commands, contiguous per pipeline, and each table entry names its command.
-		m_UploadMeshes = m_Full || world->LayoutRevision != m_UploadedLayout || meshRevision != m_UploadedMeshRevision ||
+		m_SharedMeshesChanged = world->SharedLayoutRevision != m_UploadedSharedLayout || meshRevision != m_UploadedMeshRevision;
+		const bool layoutChanged = m_Full || m_SharedMeshesChanged || world->LayoutRevision != m_UploadedLayout ||
 			VkDeviceSize{ m_GroupSlots } * sizeof(MeshEntry) > m_Meshes.Capacity;
-		if (m_UploadMeshes)
-		{
-			m_CommandGroups.clear();
-			// Blended groups get no command: the CPU sorts their objects (B0 contract 4), and their mesh
-			// table entries stay empty, so culling skips them.
-			for (std::uint32_t group = 0; group < m_GroupSlots; ++group)
-				if (world->Groups[group].Live && world->Groups[group].Key.Pipeline.Blend != DrawBlendAlpha)
-					m_CommandGroups.push_back(group);
-			std::stable_sort(m_CommandGroups.begin(), m_CommandGroups.end(), [world](std::uint32_t left, std::uint32_t right)
-			{
-				return world->Groups[left].Key.Pipeline < world->Groups[right].Key.Pipeline;
-			});
-			m_CommandSprites.clear();
-			for (const auto group : m_CommandGroups)
-				m_CommandSprites.push_back(world->Groups[group].Key.Pipeline.Kind == DrawKindSprite ? 1 : 0);
-			m_SpriteCommands = static_cast<std::uint32_t>(std::count(m_CommandSprites.begin(), m_CommandSprites.end(), 1));
-			m_Ranges.clear();
-			m_MeshTable.assign(m_GroupSlots, MeshEntry{});
-			for (std::uint32_t command = 0; command < m_CommandGroups.size(); ++command)
-			{
-				const auto& group = world->Groups[m_CommandGroups[command]];
-				if (m_Ranges.empty() || !(m_Ranges.back().Pipeline == group.Key.Pipeline))
-					m_Ranges.push_back({ group.Key.Pipeline, command, 0 });
-				++m_Ranges.back().Count;
-				// Released or replaced mesh data is retired, so these ranges outlive the frame (R3).
-				auto& entry = m_MeshTable[m_CommandGroups[command]];
-				entry.CommandIndex = command;
-				if (const auto* mesh = resolveMesh ? resolveMesh(group.Key.Mesh) : nullptr)
-				{
-					entry.IndexCount = mesh->Ranges.IndexCount;
-					entry.FirstIndex = mesh->Ranges.FirstIndex;
-					entry.VertexOffset = mesh->Ranges.VertexOffset;
-					// W carries the group's vertex offset bound to culling (B0 contract 2).
-					entry.Center = { mesh->LocalBounds.Center.X, mesh->LocalBounds.Center.Y, mesh->LocalBounds.Center.Z,
-						group.OffsetBound };
-					entry.HalfExtent = { mesh->LocalBounds.HalfExtent.X, mesh->LocalBounds.HalfExtent.Y,
-						mesh->LocalBounds.HalfExtent.Z, 0.0f };
-				}
-			}
-		}
+		if (layoutChanged)
+			PlanLayout(*world, resolveMesh);
+		const bool commandsMoved = PlanSkins(*world, resolveMesh, skinning);
+		// Every pose moves its mesh's bounds, so the table uploads whole while anything is skinned.
+		m_UploadMeshes = layoutChanged || !m_SkinnedGroups.empty();
 		m_CommandCount = static_cast<std::uint32_t>(m_CommandGroups.size());
 		// The blended list follows the culled instance regions in Visible.
 		for (const auto group : m_CommandGroups)
 			m_BlendBase += world->Groups[group].Count;
 		PlanBlended(*world, resolveMesh, view, viewProjection);
 		// Commands take consecutive instance regions sized by their groups' counts (G5).
-		m_UploadTemplates = m_UploadMeshes || world->CountRevision != m_UploadedCounts ||
+		m_UploadTemplates = layoutChanged || commandsMoved || world->CountRevision != m_UploadedCounts ||
 			VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand) > m_Templates.Capacity;
 		if (m_UploadTemplates)
 		{
@@ -509,12 +557,27 @@ namespace Raven
 	void VulkanGpuScene::PlanChanges(const RenderWorld::State& world)
 	{
 		m_ChangedBounds.clear();
-		// A new world or mesh table, or a changed material (a texture arriving among them), changes what every
+		// A new world, a changed mesh, or a changed material (a texture arriving among them), changes what every
 		// place holds.
-		m_ChangedReplaced = m_Full || m_UploadMeshes || m_AllMaterials || !m_MaterialSlots.empty();
+		m_ChangedReplaced = m_Full || m_SharedMeshesChanged || m_AllMaterials || !m_MaterialSlots.empty();
+		const auto isDirty = [&world](std::uint32_t slot) { return slot < world.DirtyFlags.size() && world.DirtyFlags[slot] != 0; };
+		// The slots of characters whose pose moved, unless their object changed too, which lists them below.
+		const auto moved = [&](auto&& visit)
+		{
+			for (const auto& skin : world.Skins.Meshes)
+			{
+				const auto index = ECS::Detail::EntityAccess::Index(skin.Entity);
+				const auto slot = skin.Moved && index < world.SlotOfIndex.size() ? world.SlotOfIndex[index] :
+					RenderWorld::State::NoSlot;
+				if (slot < m_ObjectCount && world.Entities[slot] == skin.Entity && !isDirty(slot))
+					visit(slot);
+			}
+		};
+		std::size_t changed = world.Dirty.size();
+		moved([&changed](std::uint32_t) { ++changed; });
 		// Too many to list: forget the boxes rather than spend the frame on them; the next listable frame
 		// measures them again.
-		if (world.Dirty.size() > MaxListedChanges)
+		if (changed > MaxListedChanges)
 		{
 			m_ChangedAll = true;
 			m_BoundsKnown = false;
@@ -538,16 +601,19 @@ namespace Raven
 		for (std::size_t slot = m_ObjectCount; slot < m_ObjectBounds.size(); ++slot)
 			add(m_ObjectBounds[slot]);
 		m_ObjectBounds.resize(m_ObjectCount, ChangedBounds{ { 1.0f, 1.0f, 1.0f }, { -1.0f, -1.0f, -1.0f } });
+		const auto change = [&](std::uint32_t slot)
+		{
+			add(m_ObjectBounds[slot]);
+			m_ObjectBounds[slot] = BoundsOf(world.Objects[slot]);
+			add(m_ObjectBounds[slot]);
+		};
 		for (const auto slot : world.Dirty)
 			if (slot < m_ObjectCount)
-			{
-				add(m_ObjectBounds[slot]);
-				m_ObjectBounds[slot] = BoundsOf(world.Objects[slot]);
-				add(m_ObjectBounds[slot]);
-			}
+				change(slot);
+		moved(change);
 	}
 
-	void VulkanGpuScene::Upload(std::size_t slotIndex, VulkanUploadRing& ring)
+	void VulkanGpuScene::Upload(std::size_t slotIndex, VulkanUploadRing& ring, const VulkanSkinning& skinning)
 	{
 		auto& slot = m_Slots.at(slotIndex);
 		slot.ReadbackGroups = 0;
@@ -580,6 +646,12 @@ namespace Raven
 		slot.PreviousAfterUpload = objectsReplaced || previousReplaced || m_Full;
 		if (Reserve(m_Materials, VkDeviceSize{ m_MaterialCount } * sizeof(GpuMaterialData), 0))
 			m_PendingMaterials = true;
+		if (m_PreviousPositions != skinning.GetPreviousPositions())
+		{
+			// Skinning retires the one it replaced.
+			m_PreviousPositions = skinning.GetPreviousPositions();
+			++m_BufferRevision;
+		}
 		const VkDeviceSize readbackBytes = std::max<VkDeviceSize>(256,
 			VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand));
 		if (!slot.Readback || slot.Readback->GetSize() < readbackBytes)
@@ -628,7 +700,8 @@ namespace Raven
 				VkDescriptorBufferInfo{ m_Objects.Buffer->Get(), 0, VK_WHOLE_SIZE },
 				VkDescriptorBufferInfo{ slot.Ring, 0, VK_WHOLE_SIZE },
 				VkDescriptorBufferInfo{ m_Values.Buffer->Get(), 0, VK_WHOLE_SIZE },
-				VkDescriptorBufferInfo{ m_Previous.Buffer->Get(), 0, VK_WHOLE_SIZE }
+				VkDescriptorBufferInfo{ m_Previous.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_PreviousPositions->Get(), 0, VK_WHOLE_SIZE }
 			};
 			std::array<VkWriteDescriptorSet, Count> writes{};
 			for (std::uint32_t binding = 0; binding < Count; ++binding)
@@ -857,6 +930,7 @@ namespace Raven
 				m_UploadedValuesRevision = m_World->ValuesRevision;
 			m_PendingMaterials = false;
 			m_UploadedLayout = m_World->LayoutRevision;
+			m_UploadedSharedLayout = m_World->SharedLayoutRevision;
 			m_UploadedCounts = m_World->CountRevision;
 			m_UploadedMeshRevision = m_MeshRevision;
 		}
