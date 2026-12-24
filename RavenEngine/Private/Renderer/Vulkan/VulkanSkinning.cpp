@@ -86,12 +86,12 @@ namespace Raven
 				"vkCreatePipelineLayout (skinning)");
 
 			const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, Count * FrameSlots };
-			VkDescriptorPoolCreateInfo pool{};
-			pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-			pool.maxSets = FrameSlots;
-			pool.poolSizeCount = 1;
-			pool.pPoolSizes = &size;
-			CheckCreation(vkCreateDescriptorPool(m_Device, &pool, nullptr, &m_Descriptors), m_Descriptors,
+			VkDescriptorPoolCreateInfo poolInfo{};
+			poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+			poolInfo.maxSets = FrameSlots;
+			poolInfo.poolSizeCount = 1;
+			poolInfo.pPoolSizes = &size;
+			CheckCreation(vkCreateDescriptorPool(m_Device, &poolInfo, nullptr, &m_Descriptors), m_Descriptors,
 				"vkCreateDescriptorPool (skinning)");
 			std::array<VkDescriptorSetLayout, FrameSlots> layouts{};
 			layouts.fill(m_SetLayout);
