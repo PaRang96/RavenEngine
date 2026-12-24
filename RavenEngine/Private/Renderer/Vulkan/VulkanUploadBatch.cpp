@@ -4,8 +4,6 @@
 #include "Renderer/Vulkan/VulkanFrameTimeline.hpp"
 #include "Renderer/Vulkan/VulkanPhysicalDevice.hpp"
 
-#include <limits>
-
 #include <utility>
 
 namespace Raven
@@ -49,8 +47,7 @@ namespace Raven
 			// Timing is diagnostics: without a pool, uploads still work.
 			if (vkCreateQueryPool(m_Device, &info, nullptr, &m_Queries) != VK_SUCCESS)
 				m_Queries = VK_NULL_HANDLE;
-			m_TimestampMask = bits >= 64 ? std::numeric_limits<std::uint64_t>::max() : (std::uint64_t{ 1 } << bits) - 1;
-			m_TimestampPeriod = physicalDevice.Properties.limits.timestampPeriod;
+			m_TickClock = MakeGpuTickClock(bits, physicalDevice.Properties.limits.timestampPeriod);
 		}
 	}
 
@@ -73,6 +70,8 @@ namespace Raven
 		m_Timeline.Wait(slot.Submitted);
 		// Its previous timestamps are read before the queries are reset.
 		ReadTimestamps(slot);
+		// A result still unread is lost by design, because its queries are about to be reset.
+		slot.Timed = false;
 		CheckVulkanResult(vkResetCommandBuffer(slot.Commands, 0), "vkResetCommandBuffer (upload batch)");
 		VkCommandBufferBeginInfo begin{};
 		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -144,14 +143,20 @@ namespace Raven
 	{
 		if (!slot.Timed || !m_Timeline.Reached(slot.Submitted))
 			return;
-		slot.Timed = false;
-		std::array<std::uint64_t, 2> ticks{};
+		std::array<GpuTick, 2> ticks{};
 		const auto first = static_cast<std::uint32_t>(&slot - m_Slots.data()) * 2;
-		// The batch has completed on the GPU, so its results are available without waiting.
-		if (vkGetQueryPoolResults(m_Device, m_Queries, first, 2, sizeof(ticks), ticks.data(), sizeof(ticks[0]),
-			VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-			m_GpuNanoseconds += static_cast<std::int64_t>(static_cast<double>((ticks[1] - ticks[0]) & m_TimestampMask) *
-				m_TimestampPeriod);
+		const VkResult result = vkGetQueryPoolResults(m_Device, m_Queries, first, 2, sizeof(ticks), ticks.data(),
+			sizeof(ticks[0]), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		// A completed batch's results may still be unavailable. Nothing waits for them: the slot stays timed, so
+		// the next poll reads it again.
+		if (result == VK_NOT_READY ||
+			(result == VK_SUCCESS && (ticks[0].Available == 0 || ticks[1].Available == 0)))
+			return;
+		slot.Timed = false;
+		if (result != VK_SUCCESS)
+			return;
+		if (const auto elapsed = ElapsedNanoseconds(m_TickClock, ticks[0], ticks[1]))
+			m_GpuNanoseconds += static_cast<std::int64_t>(*elapsed);
 	}
 
 	std::int64_t VulkanUploadBatch::TakeGpuNanoseconds() noexcept
