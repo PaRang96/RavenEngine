@@ -124,6 +124,22 @@ namespace Raven
 		{
 			return setting == GraphicsSettings::AutomaticRenderScale ? std::string("automatic") : std::format("{}", setting);
 		}
+
+		// Why the automatic scale is where it is, for log lines.
+		std::string DescribeRenderScaleReason(const RenderScaleController& controller)
+		{
+			const auto change = controller.GetLastChange();
+			if (!change)
+				return controller.GetTargetInterval() > 0.0 ?
+					std::format("start, target {:.2f} ms", controller.GetTargetInterval() * 1000.0) : std::string("start, no target");
+			switch (change->Cause)
+			{
+			case RenderScaleCause::Missed: return std::format("missed {:.1f}% of refreshes", change->MissedShare * 100.0);
+			case RenderScaleCause::Probe: return "probe";
+			case RenderScaleCause::ProbeFailed: return std::format("probe failed, held {:.0f} s", change->HoldSeconds);
+			}
+			throw std::logic_error("Unknown render scale cause");
+		}
 	}
 
 	struct VulkanContext::Impl
@@ -134,7 +150,7 @@ namespace Raven
 		bool PrepareSwapchain();
 		// The view rectangle cut to the swapchain's extent; the whole extent without one.
 		VkRect2D GetSceneArea() const noexcept;
-		// The size the scene is rendered at in an area of that size, from the render scale setting.
+		// The size the scene is rendered at in an area of that size, from the render scale setting and the automatic step.
 		VkExtent2D GetRenderExtent(VkExtent2D area) const noexcept;
 		void ResetSwapchain();
 		// Drops the frame renderer, keeping the swapchain; the next PrepareSwapchain builds it again (V10).
@@ -142,6 +158,10 @@ namespace Raven
 		void BuildRenderer(const VkRect2D& area);
 		// Changes the frame renderer's sizes in place. False when that failed: the renderer is gone, to be built again.
 		bool ResizeRenderer(const VkRect2D& area);
+		// Starts the automatic scale again when something it was measured under changed; true when it did.
+		bool UpdateRenderScale(VkExtent2D area);
+		// Puts the automatic scale at its start for the area. A targetInterval of 0 keeps it there.
+		void StartRenderScale(VkExtent2D area, double targetInterval) noexcept;
 		void LogRenderScale() const;
 		void UseGraphics(const GraphicsSettings& settings);
 		// After a failed build of changed settings: back to m_FallbackGraphics, once. False when there is nothing to go
@@ -168,6 +188,8 @@ namespace Raven
 		void PlanScene(RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh, const Mat4& view,
 			const Mat4& viewProjection, FrameMetrics* metrics);
 		void ReportShaderReloads(std::chrono::steady_clock::time_point frameStart);
+		// Shows the automatic scale the time since the previous frame; the next PrepareSwapchain resizes to a new step.
+		void StepRenderScale(double frameSeconds);
 
 		const std::uint64_t m_MeshContextId = AllocateMeshContextId();
 		const Window& m_Window;
@@ -278,6 +300,20 @@ namespace Raven
 		VkRect2D m_SceneArea{};
 		// The size the frame renderer renders the scene at, before the tone map scales it to m_SceneArea.
 		VkExtent2D m_RenderExtent{};
+		// The automatic render scale, and what it was started for: a change of any of these makes its measurements void.
+		struct RenderScaleInputs
+		{
+			RenderSize Area;
+			GraphicsQuality Quality = GraphicsQuality::High;
+			AntiAliasing Smoothing = AntiAliasing::Temporal;
+			float Setting = GraphicsSettings::AutomaticRenderScale;
+			PresentMode Present = PresentMode::Fifo;
+			double RefreshRate = 0.0;
+
+			friend bool operator==(const RenderScaleInputs&, const RenderScaleInputs&) = default;
+		};
+		RenderScaleController m_RenderScale;
+		std::optional<RenderScaleInputs> m_RenderScaleInputs;
 		bool m_HasPresentedFrame = false;
 
 		// Lit pipelines (every view) build on a worker; a resize may retire the pass meanwhile.
@@ -434,13 +470,16 @@ namespace Raven
 		// A changed quality tier or anti-aliasing drops only the frame renderer (V10); a changed view rectangle or render
 		// scale keeps it and resizes its images.
 		const auto area = GetSceneArea();
-		const bool areaResized = !SameSize(area.extent, m_SceneArea.extent);
-		const bool areaChanged = areaResized || area.offset.x != m_SceneArea.offset.x || area.offset.y != m_SceneArea.offset.y;
+		const bool areaChanged = !SameSize(area.extent, m_SceneArea.extent) || area.offset.x != m_SceneArea.offset.x ||
+			area.offset.y != m_SceneArea.offset.y;
+		const bool scaleStarted = UpdateRenderScale(area.extent);
 		const bool keep = !created && m_Renderer.has_value();
 		if (keep && !areaChanged && SameSize(GetRenderExtent(area.extent), m_RenderExtent))
 		{
 			// A new render scale that gives the same size needs nothing built.
 			m_FallbackGraphics.reset();
+			if (scaleStarted)
+				LogRenderScale();
 			return true;
 		}
 		const bool resized = keep && ResizeRenderer(area);
@@ -465,7 +504,9 @@ namespace Raven
 		const auto renderExtent = GetRenderExtent(area.extent);
 		const bool renderResized = !SameSize(renderExtent, m_RenderExtent);
 		m_RenderExtent = renderExtent;
-		if (areaResized || renderResized)
+		// The first frames after a rebuild say nothing about the scene's cost, whatever caused it.
+		m_RenderScale.SettleAfterResize();
+		if (scaleStarted || renderResized)
 			LogRenderScale();
 		if (resized)
 			return true;
@@ -867,16 +908,39 @@ namespace Raven
 
 	VkExtent2D VulkanContext::Impl::GetRenderExtent(VkExtent2D area) const noexcept
 	{
-		const auto size = StartRenderSize({ area.width, area.height }, m_Config.Graphics.RenderScale,
-			Platform::Capabilities.AutomaticRenderScale);
+		const auto size = SelectRenderSize({ area.width, area.height }, m_Config.Graphics.RenderScale, m_RenderScale.GetStep());
 		return { size.Width, size.Height };
+	}
+
+	bool VulkanContext::Impl::UpdateRenderScale(VkExtent2D area)
+	{
+		const auto& graphics = m_Config.Graphics;
+		const RenderScaleInputs inputs{ { area.width, area.height }, graphics.Quality, graphics.Smoothing, graphics.RenderScale,
+			m_Swapchain->GetPresentMode(), m_Window.GetRefreshRate() };
+		if (m_RenderScaleInputs == inputs)
+			return false;
+		m_RenderScaleInputs = inputs;
+		// Only FIFO waits for refreshes, so only there can one be missed.
+		const bool adjusts = Platform::Capabilities.AutomaticRenderScale &&
+			inputs.Setting == GraphicsSettings::AutomaticRenderScale && inputs.Present == PresentMode::Fifo;
+		StartRenderScale(area, adjusts ?
+			TargetFrameInterval(inputs.RefreshRate, m_Config.MaxFrameRate, m_Tier.TargetFrameRate) : 0.0);
+		return true;
+	}
+
+	void VulkanContext::Impl::StartRenderScale(VkExtent2D area, double targetInterval) noexcept
+	{
+		// Where the platform does not enable it, automatic keeps every pixel.
+		m_RenderScale.Reset(Platform::Capabilities.AutomaticRenderScale ?
+			StaticRenderScaleStep({ area.width, area.height }) : RenderScaleSteps, targetInterval);
 	}
 
 	void VulkanContext::Impl::LogRenderScale() const
 	{
 		const float setting = m_Config.Graphics.RenderScale;
 		const auto source = setting != GraphicsSettings::AutomaticRenderScale ? "fixed " + DescribeRenderScale(setting) :
-			std::string(Platform::Capabilities.AutomaticRenderScale ? "automatic, start" : "automatic, not enabled");
+			"automatic, " + (Platform::Capabilities.AutomaticRenderScale ? DescribeRenderScaleReason(m_RenderScale) :
+				std::string("not enabled"));
 		Log(LogLevel::Info, std::format("Render scale: {} x {} of {} x {} ({})", m_RenderExtent.width, m_RenderExtent.height,
 			m_SceneArea.extent.width, m_SceneArea.extent.height, source));
 	}
@@ -897,6 +961,8 @@ namespace Raven
 			Log(LogLevel::Warning, std::string("Cannot resize the scene's images; building the frame renderer again: ") +
 				error.what());
 			ResetRenderer();
+			// A step this GPU cannot make images for is not tried again.
+			StartRenderScale(area.extent, 0.0);
 			return false;
 		}
 		m_FallbackGraphics.reset();
@@ -943,6 +1009,7 @@ namespace Raven
 			// fatal (docs/DataModelDesign.md, FD-06). No frame uses what the failed build made.
 			if (!RevertGraphics(error.what()))
 				throw;
+			UpdateRenderScale(area.extent);
 			build();
 		}
 		m_RetainedPipelines.reset();
@@ -1030,6 +1097,14 @@ namespace Raven
 				m_TextureDescriptors.ReleaseBinding(*slot.Owner);
 				slot.Owner.reset();
 			}
+	}
+
+	void VulkanContext::Impl::StepRenderScale(double frameSeconds)
+	{
+		// The interval reaches back to the previous frame's start, so it holds that frame's waits.
+		m_RenderScale.Add(frameSeconds, m_Renderer->GetBlockedSeconds());
+		if (m_RenderScale.TakeFloorReport())
+			Log(LogLevel::Info, "Render scale: at its lowest and still missing refreshes; a lower quality tier is the next step");
 	}
 
 	// Automatic exposure (V5): the camera eases toward what the latest measured frame calls for, most of the way in its
@@ -1138,8 +1213,8 @@ namespace Raven
 		// Shader time (B0 contract 1): the renderer's own clock, so material effects run in any play state.
 		const auto now = std::chrono::steady_clock::now();
 		const float seconds = std::chrono::duration<float>(now - m_ClockStart).count();
-		const float delta = m_LastFrame ? std::chrono::duration<float>(now - *m_LastFrame).count() : 0.0f;
-		m_LastFrame = now;
+		const float delta = std::chrono::duration<float>(now - std::exchange(m_LastFrame, now).value_or(now)).count();
+		StepRenderScale(delta);
 		auto exposed = lighting;
 		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
 		// The cascades fit the depth range of the last frame whose reduction was read (T8).

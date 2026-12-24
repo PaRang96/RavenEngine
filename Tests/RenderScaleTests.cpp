@@ -109,10 +109,10 @@ namespace RavenTests
 		RAVEN_CHECK(previous == MinRenderScaleStep);
 
 		constexpr RenderSize area{ 3840, 2160 };
-		RAVEN_CHECK(StartRenderSize(area, 0.0f, false) == area);
-		RAVEN_CHECK((StartRenderSize(area, 0.0f, true) == RenderSize{ 2560, 1440 }));
-		RAVEN_CHECK((StartRenderSize(area, 0.75f, false) == RenderSize{ 2880, 1620 }));
-		RAVEN_CHECK((StartRenderSize(area, 0.75f, true) == RenderSize{ 2880, 1620 }));
+		RAVEN_CHECK(SelectRenderSize(area, 0.0f, RenderScaleSteps) == area);
+		RAVEN_CHECK((SelectRenderSize(area, 0.0f, StaticRenderScaleStep(area)) == RenderSize{ 2560, 1440 }));
+		RAVEN_CHECK((SelectRenderSize(area, 0.75f, RenderScaleSteps) == RenderSize{ 2880, 1620 }));
+		RAVEN_CHECK((SelectRenderSize(area, 0.75f, StaticRenderScaleStep(area)) == RenderSize{ 2880, 1620 }));
 	}
 
 	void TargetIntervals()
@@ -260,6 +260,48 @@ namespace RavenTests
 		RAVEN_CHECK(simulation.Changes.size() == 2 && simulation.Controller.GetStep() == 12);
 	}
 
+	void ProbeCause()
+	{
+		Simulation simulation(8);
+		RAVEN_CHECK(!simulation.Controller.GetLastChange());
+		simulation.Play(0.0, 10.0 + Slack);
+		const auto change = simulation.Controller.GetLastChange();
+		RAVEN_CHECK(change && change->Step == 9 && change->Cause == RenderScaleCause::Probe);
+		// Rounding in the window's sum leaves far less than this.
+		RAVEN_CHECK(change && IsNear(change->MissedShare, 0.0, 1e-9) && change->HoldSeconds == 0.0);
+		simulation.Controller.Reset(8, Target);
+		RAVEN_CHECK(!simulation.Controller.GetLastChange());
+	}
+
+	void ProbeFailedCause()
+	{
+		// Step 9 is clean and step 10 misses 4%.
+		constexpr std::uint32_t clean = 9;
+		Simulation simulation(clean);
+		std::vector<double> holds;
+		while (holds.size() < 3 && simulation.Seconds < 600.0)
+		{
+			const std::size_t changes = simulation.Changes.size();
+			simulation.AddFrame(simulation.Controller.GetStep() > clean ? Target * 1.04 : Target);
+			if (simulation.Changes.size() == changes || simulation.Controller.GetStep() != clean)
+				continue;
+			const auto change = simulation.Controller.GetLastChange();
+			RAVEN_CHECK(change && change->Step == clean && change->Cause == RenderScaleCause::ProbeFailed);
+			RAVEN_CHECK(change && IsNear(change->MissedShare, 0.04, 0.005));
+			holds.push_back(change ? change->HoldSeconds : 0.0);
+		}
+		RAVEN_CHECK((holds == std::vector<double>{ 60.0, 120.0, 240.0 }));
+	}
+
+	void MissedCause()
+	{
+		Simulation simulation(12);
+		simulation.Play(0.17, 2.0 + Slack);
+		const auto change = simulation.Controller.GetLastChange();
+		RAVEN_CHECK(change && change->Step == 11 && change->Cause == RenderScaleCause::Missed);
+		RAVEN_CHECK(change && IsNear(change->MissedShare, 0.17, 0.005) && change->HoldSeconds == 60.0);
+	}
+
 	void Floor()
 	{
 		Simulation simulation(MinRenderScaleStep);
@@ -329,6 +371,9 @@ int main()
 		RavenTests::ClimbsWhenClean();
 		RavenTests::HoldsDouble();
 		RavenTests::ForcedDownHolds();
+		RavenTests::ProbeCause();
+		RavenTests::ProbeFailedCause();
+		RavenTests::MissedCause();
 		RavenTests::Floor();
 		RavenTests::ResetForgets();
 		RavenTests::NoTarget();

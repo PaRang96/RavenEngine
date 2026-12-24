@@ -59,13 +59,10 @@ namespace Raven
 		return MinRenderScaleStep;
 	}
 
-	// The render size before any measurement. A setting of 0 means automatic; where the platform does not enable
-	// that, the scene keeps every pixel of its area.
-	constexpr RenderSize StartRenderSize(RenderSize area, float setting, bool automaticEnabled) noexcept
+	// The render size for the setting. A setting of 0 means automatic, which renders at automaticStep.
+	constexpr RenderSize SelectRenderSize(RenderSize area, float setting, std::uint32_t automaticStep) noexcept
 	{
-		if (setting > 0.0f)
-			return ScaleRenderSize(area, setting);
-		return automaticEnabled ? ScaleRenderSize(area, StaticRenderScaleStep(area)) : area;
+		return setting > 0.0f ? ScaleRenderSize(area, setting) : ScaleRenderSize(area, automaticStep);
 	}
 
 	// The frame interval in seconds the automatic scale holds: the longest of the display's, the frame rate cap's
@@ -104,6 +101,28 @@ namespace Raven
 		{
 			return Frames == 0 ? 0.0 : std::max(Seconds / (Frames * targetInterval) - 1.0, 0.0);
 		}
+	};
+
+	// Why the controller changed the step.
+	enum class RenderScaleCause : std::uint8_t
+	{
+		// Refreshes were missed at a step that was not being tried.
+		Missed,
+		// The step above is being tried.
+		Probe,
+		// The step being tried missed refreshes.
+		ProbeFailed,
+	};
+
+	struct RenderScaleChange
+	{
+		// The step changed to.
+		std::uint32_t Step = 0;
+		RenderScaleCause Cause = RenderScaleCause::Missed;
+		// The missed share of the window that decided the change, as a fraction.
+		double MissedShare = 0.0;
+		// How long the step that was left is held back; 0 for a probe, which leaves none behind.
+		double HoldSeconds = 0.0;
 	};
 
 	// Holds a target frame interval by moving the render scale one step at a time. It steps down when refreshes are
@@ -159,8 +178,9 @@ namespace Raven
 			{
 				const RenderScaleWindow window = m_Fast;
 				m_Fast = {};
-				if (!window.IsCpuLimited() && window.GetMissedShare(m_TargetInterval) >= FastMissedShare)
-					return StepDown();
+				const double missed = window.GetMissedShare(m_TargetInterval);
+				if (!window.IsCpuLimited() && missed >= FastMissedShare)
+					return StepDown(missed);
 			}
 			if (m_Slow.Seconds < SlowWindowSeconds)
 				return std::nullopt;
@@ -168,10 +188,15 @@ namespace Raven
 			m_Slow = {};
 			if (window.IsCpuLimited())
 				return std::nullopt;
-			return window.GetMissedShare(m_TargetInterval) > SlowMissedShare ? StepDown() : StepUp();
+			const double missed = window.GetMissedShare(m_TargetInterval);
+			return missed > SlowMissedShare ? StepDown(missed) : StepUp(missed);
 		}
 
 		std::uint32_t GetStep() const noexcept { return m_Step; }
+		// In seconds; 0 while the controller is off.
+		double GetTargetInterval() const noexcept { return m_TargetInterval; }
+		// The latest step Add returned and why; none since a Reset.
+		std::optional<RenderScaleChange> GetLastChange() const noexcept { return m_LastChange; }
 
 		// Leaves the next frames out and starts the windows again. Steps and Reset do this themselves; the caller
 		// does it after a resize that had another cause.
@@ -206,7 +231,7 @@ namespace Raven
 		};
 
 		// Leaves a step that failed, whether it was being tried or had held before, and holds it back.
-		std::optional<std::uint32_t> StepDown() noexcept
+		std::optional<std::uint32_t> StepDown(double missedShare) noexcept
 		{
 			if (m_Step <= MinRenderScaleStep)
 			{
@@ -221,17 +246,22 @@ namespace Raven
 			if (seconds < MaxHoldSeconds)
 				++hold.Failures;
 			--m_Step;
+			m_LastChange = { m_Step, m_Probing ? RenderScaleCause::ProbeFailed : RenderScaleCause::Missed, missedShare, seconds };
+			m_Probing = false;
 			SettleAfterResize();
 			return m_Step;
 		}
 
 		// After a clean slow window: the current step has passed, and the one above is tried unless it is held.
-		std::optional<std::uint32_t> StepUp() noexcept
+		std::optional<std::uint32_t> StepUp(double missedShare) noexcept
 		{
+			m_Probing = false;
 			m_Holds[m_Step].Failures = 0;
 			if (m_Step >= RenderScaleSteps || m_ElapsedSeconds < m_Holds[m_Step + 1].UntilSeconds)
 				return std::nullopt;
 			++m_Step;
+			m_LastChange = { m_Step, RenderScaleCause::Probe, missedShare, 0.0 };
+			m_Probing = true;
 			SettleAfterResize();
 			return m_Step;
 		}
@@ -240,6 +270,9 @@ namespace Raven
 		double m_TargetInterval = 0.0;
 		double m_ElapsedSeconds = 0.0;
 		std::uint32_t m_SettleFrames = 0;
+		// The current step was stepped up to and has not passed a slow window yet.
+		bool m_Probing = false;
+		std::optional<RenderScaleChange> m_LastChange;
 		RenderScaleWindow m_Fast;
 		RenderScaleWindow m_Slow;
 		// Indexed by step. A held step is a ceiling, since steps are climbed one at a time.

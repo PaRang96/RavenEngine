@@ -1587,17 +1587,27 @@ namespace Raven
 		CheckVulkanResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
 	}
 
+	namespace
+	{
+		// Makes a driver call that can block. Its time is always added to blocked, and to metric when the frame is timed.
+		template <typename Call>
+		auto TimeBlocked(std::int64_t& blocked, std::int64_t* metric, const Call& call)
+		{
+			const FrameSection total(&blocked);
+			const FrameSection section(metric);
+			return call();
+		}
+	}
+
 	bool VulkanFrameRenderer::Draw(const VulkanSwapchain& swapchain, VkQueue graphics,
 		VkQueue present, const VulkanDrawQueue& queue, const VulkanMeshPool& meshes,
 		VkDescriptorSet bindlessTextures, FrameMetrics* metrics, RenderView view)
 	{
 		auto& frame = m_Frames[m_FrameIndex];
 		constexpr auto timeout = std::numeric_limits<std::uint64_t>::max();
-		{
-			// Reuse the slot once its previous frame has completed on the timeline (R3).
-			FrameSection wait(metrics ? &metrics->FenceWait : nullptr);
-			m_Timeline.Wait(frame.Submitted);
-		}
+		m_BlockedNanoseconds = 0;
+		// Reuse the slot once its previous frame has completed on the timeline (R3).
+		TimeBlocked(m_BlockedNanoseconds, metrics ? &metrics->FenceWait : nullptr, [&] { m_Timeline.Wait(frame.Submitted); });
 		FrameSection upload(metrics ? &metrics->RecordSubmit : nullptr);
 		// The slot's previous frame is complete, so its depth range can be read; a frame that drew nothing
 		// keeps the last range.
@@ -1625,10 +1635,10 @@ namespace Raven
 		upload.End();
 
 		std::uint32_t imageIndex = 0;
-		FrameSection acquiring(metrics ? &metrics->AcquireWait : nullptr);
-		const VkResult acquire = vkAcquireNextImageKHR(m_Device, swapchain.Get(), timeout,
-			frame.ImageAvailable, VK_NULL_HANDLE, &imageIndex);
-		acquiring.End();
+		const VkResult acquire = TimeBlocked(m_BlockedNanoseconds, metrics ? &metrics->AcquireWait : nullptr, [&]
+		{
+			return vkAcquireNextImageKHR(m_Device, swapchain.Get(), timeout, frame.ImageAvailable, VK_NULL_HANDLE, &imageIndex);
+		});
 		if (acquire == VK_ERROR_OUT_OF_DATE_KHR)
 			return false;
 		if (acquire != VK_SUBOPTIMAL_KHR)
@@ -1669,8 +1679,10 @@ namespace Raven
 		submission.pCommandBufferInfos = &commandInfo;
 		submission.signalSemaphoreInfoCount = static_cast<std::uint32_t>(signals.size());
 		submission.pSignalSemaphoreInfos = signals.data();
-		CheckVulkanResult(m_DeviceOwner.GetCommands().QueueSubmit2(graphics, 1, &submission, VK_NULL_HANDLE),
-			"vkQueueSubmit2KHR");
+		CheckVulkanResult(TimeBlocked(m_BlockedNanoseconds, nullptr, [&]
+		{
+			return m_DeviceOwner.GetCommands().QueueSubmit2(graphics, 1, &submission, VK_NULL_HANDLE);
+		}), "vkQueueSubmit2KHR");
 		m_Timeline.MarkSubmitted();
 		frame.Submitted = value;
 		m_Skinning.Commit();
@@ -1689,9 +1701,8 @@ namespace Raven
 		presentation.pSwapchains = &handle;
 		presentation.pImageIndices = &imageIndex;
 		submitting.End();
-		FrameSection presenting(metrics ? &metrics->PresentWait : nullptr);
-		const VkResult result = vkQueuePresentKHR(present, &presentation);
-		presenting.End();
+		const VkResult result = TimeBlocked(m_BlockedNanoseconds, metrics ? &metrics->PresentWait : nullptr,
+			[&] { return vkQueuePresentKHR(present, &presentation); });
 		m_FrameIndex = (m_FrameIndex + 1) % m_Frames.size();
 		++m_FrameCount;
 		if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)

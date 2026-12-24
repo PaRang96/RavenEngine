@@ -350,6 +350,9 @@ namespace Raven
 		std::optional<VulkanDepthRange::Range> GetDrawnDepthRange() const noexcept { return m_DrawnDepth; }
 		// The EV100 the most recent completed frame with automatic exposure measured (docs/VisualQualityDesign.md, V5).
 		std::optional<float> TakeMeasuredEv100() noexcept { return std::exchange(m_MeasuredEv100, std::nullopt); }
+		// How long the latest Draw spent in the driver calls that can wait for the GPU or the display: the timeline wait,
+		// image acquisition, the submit and the present.
+		double GetBlockedSeconds() const noexcept { return static_cast<double>(m_BlockedNanoseconds) * 1e-9; }
 		~VulkanFrameRenderer();
 
 		// False requests swapchain recreation. The caller waits for idle before destruction.
@@ -630,6 +633,7 @@ namespace Raven
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;
+		std::int64_t m_BlockedNanoseconds = 0;
 		// Frames rendered, which turns the reflections' rays (G5).
 		std::uint32_t m_FrameCount = 0;
 	};

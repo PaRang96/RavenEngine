@@ -37,6 +37,9 @@ namespace Raven
 		// ambient occlusion's size divided by ReflectionScale: medium's at a quarter of the scene's render size (GI-F, G6).
 		bool Reflections = true;
 		std::uint32_t ReflectionScale = 1;
+		// The frame rate the tier is designed for (GraphicsQuality, RendererConfig.hpp). The automatic render scale never
+		// aims higher: a faster display does not take pixels away from a tier that was not meant to reach its rate.
+		double TargetFrameRate = 60.0;
 	};
 
 	// The tier for quality; with globalIllumination off (RendererConfig), no probes outside the probe view.
@@ -59,6 +62,8 @@ namespace Raven
 			tier.ProbeCascades = 0;
 			tier.ProbeUpdates = 0;
 			tier.Reflections = false;
+			// Medium's: the tier states no rate of its own (docs/VisualQualityDesign.md, Render scale).
+			tier.TargetFrameRate = 120.0;
 			break;
 		case GraphicsQuality::Medium:
 			tier.Sun.Distance = 100.0f;
@@ -69,6 +74,7 @@ namespace Raven
 			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 			tier.ReflectionScale = 2;
 			tier.VoxelFillParts = 4;
+			tier.TargetFrameRate = 120.0;
 			break;
 		case GraphicsQuality::High:
 			break;
