@@ -22,6 +22,9 @@ struct OutlineEdgesConstants
 	uint Width;
 	uint Height;
 	uint Padding;
+	// The outline image's size; Width and Height are the lines image's.
+	uint InputWidth;
+	uint InputHeight;
 };
 [[vk::push_constant]] OutlineEdgesConstants Outline;
 
@@ -62,7 +65,10 @@ void CSMain(uint3 tile : SV_GroupID, uint3 local : SV_GroupThreadID, uint index 
 		uint bytes = 0;
 		if (all(position >= 0) && position.x < int(Outline.Width) && position.y < int(Outline.Height))
 		{
-			const float4 value = RavenTextures[Outline.Input].Load(int3(position, 0));
+			// The input texel under this pixel's center, in integers so that equal sizes give the pixel itself.
+			const uint2 input = (2u * uint2(position) + 1u) * uint2(Outline.InputWidth, Outline.InputHeight) /
+				(2u * uint2(Outline.Width, Outline.Height));
+			const float4 value = RavenTextures[Outline.Input].Load(int3(input, 0));
 			if (value.a > 0.0)
 				bytes = PackBytes(value);
 		}

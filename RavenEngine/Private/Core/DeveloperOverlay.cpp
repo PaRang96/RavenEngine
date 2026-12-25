@@ -4,6 +4,7 @@
 #include "Raven/UI/Ui.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace Raven
@@ -94,6 +95,14 @@ namespace Raven
 
 	void GpuTimingPanel::Add(const FrameMetrics& metrics, std::span<const std::string> passes)
 	{
+		// Ahead of the early return: a frame without a GPU result still has a render size.
+		if (metrics.RenderWidth != 0 && metrics.RenderHeight != 0 &&
+			(metrics.RenderWidth != m_RenderWidth || metrics.RenderHeight != m_RenderHeight))
+		{
+			m_RenderWidth = metrics.RenderWidth;
+			m_RenderHeight = metrics.RenderHeight;
+			m_SceneLine = std::format("Scene: {} x {}", m_RenderWidth, m_RenderHeight);
+		}
 		if (!m_Shown || metrics.GpuFrame == 0 || passes.empty())
 			return;
 		if (!std::ranges::equal(passes, m_Passes))
@@ -124,8 +133,15 @@ namespace Raven
 		const auto row = [&](std::string name, std::size_t column)
 		{
 			values.clear();
+			// NaN marks a pass the driver gave no time for, and sorting NaN is undefined.
 			for (const auto& sample : m_Samples)
-				values.push_back(sample.Passes[column] * 1.0e-6);
+				if (!std::isnan(sample.Passes[column]))
+					values.push_back(sample.Passes[column] * 1.0e-6);
+			if (values.empty())
+			{
+				m_Rows.push_back({ .Name = std::move(name), .Empty = true });
+				return;
+			}
 			std::ranges::sort(values);
 			// The 95th percentile as the benchmark's summary takes it.
 			const auto slow = std::min(values.size() - 1, static_cast<std::size_t>(0.95 * static_cast<double>(values.size())));
@@ -170,6 +186,8 @@ namespace Raven
 			ui.Text("Slow", slow, value);
 		};
 		name.TextColor = value.TextColor = UI::Rgba(0x9AD0FFFF);
+		if (!m_SceneLine.empty())
+			ui.Text("Scene", m_SceneLine, name);
 		ui.Begin("Heading", line);
 		columns("GPU time (ms)", "typical", "slow");
 		ui.End();
@@ -183,7 +201,10 @@ namespace Raven
 			if (index + 1 == m_Rows.size())
 				name.TextColor = value.TextColor = UI::Rgba(0xFFD27AFF);
 			ui.BeginKey("Pass", index, line);
-			columns(row.Name, std::format("{:.2f}", row.Typical), std::format("{:.2f}", row.Slow));
+			if (row.Empty)
+				columns(row.Name, "-", "-");
+			else
+				columns(row.Name, std::format("{:.2f}", row.Typical), std::format("{:.2f}", row.Slow));
 			ui.End();
 		}
 		ui.End();

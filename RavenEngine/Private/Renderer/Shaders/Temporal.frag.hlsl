@@ -4,6 +4,7 @@
 // clipped to the colors around the pixel now, so what moved or appeared does not leave a ghost.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Common.hlsli"
+#include "Resample.hlsli"
 
 struct TemporalConstants
 {
@@ -39,36 +40,6 @@ float3 FromYCoCg(float3 c)
 float3 LoadColor(int2 texel)
 {
 	return max(RavenTextures[Constants.Color].Load(int3(texel, 0)).rgb, 0.0);
-}
-
-// The history between texels, with a Catmull-Rom filter from nine bilinear fetches (Jimenez and Sousa), so
-// it stays sharp as it is resampled every frame.
-float3 SampleHistory(float2 uv, float2 size)
-{
-	const float2 position = uv * size;
-	const float2 center = floor(position - 0.5) + 0.5;
-	const float2 f = position - center;
-	const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-	const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-	const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-	const float2 w3 = f * f * (-0.5 + 0.5 * f);
-	const float2 w12 = w1 + w2;
-	const float2 offset12 = w2 / w12;
-	const float2 uv0 = (center - 1.0) / size;
-	const float2 uv3 = (center + 2.0) / size;
-	const float2 uv12 = (center + offset12) / size;
-	Texture2D<float4> history = RavenTextures[Constants.History];
-	float3 result = 0.0;
-	result += history.SampleLevel(RavenSamplers[0], float2(uv0.x, uv0.y), 0).rgb * (w0.x * w0.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv12.x, uv0.y), 0).rgb * (w12.x * w0.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv3.x, uv0.y), 0).rgb * (w3.x * w0.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv0.x, uv12.y), 0).rgb * (w0.x * w12.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv12.x, uv12.y), 0).rgb * (w12.x * w12.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv3.x, uv12.y), 0).rgb * (w3.x * w12.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv0.x, uv3.y), 0).rgb * (w0.x * w3.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv12.x, uv3.y), 0).rgb * (w12.x * w3.y);
-	result += history.SampleLevel(RavenSamplers[0], float2(uv3.x, uv3.y), 0).rgb * (w3.x * w3.y);
-	return max(result, 0.0);
 }
 
 // Moves the history toward the box's center until it lies inside (Playdead, INSIDE).
@@ -142,7 +113,9 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0
 	const float3 spread = sqrt(max(squares / 9.0 - mean * mean, 0.0));
 	const float3 boxLow = max(low, mean - 1.25 * spread);
 	const float3 boxHigh = min(high, mean + 1.25 * spread);
-	const float3 history = ClipToBox(ToYCoCg(SampleHistory(historyUv, size)), boxLow, boxHigh);
+	const float3 filtered =
+		SampleCatmullRom(RavenTextures[Constants.History], RavenSamplers[0], historyUv, size);
+	const float3 history = ClipToBox(ToYCoCg(filtered), boxLow, boxHigh);
 
 	// Weighted by inverse luminance, so a single bright sample does not flicker through the average.
 	const float currentWeight = (1.0 - Constants.Feedback) / (1.0 + current.x);

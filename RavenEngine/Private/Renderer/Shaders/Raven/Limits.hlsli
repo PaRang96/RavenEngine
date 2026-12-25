@@ -12,7 +12,7 @@
 #define RAVEN_CLUSTER_MAX_LIGHTS 64
 #define RAVEN_CLUSTER_MAX_DECALS 32
 
-// Bloom's chain (docs/VisualQualityDesign.md, V8, T11): at most this many levels, from half the output's size down to
+// Bloom's chain (docs/VisualQualityDesign.md, V8, T11): at most this many levels, from half the scene's render size down to
 // 1/64, each half the one before; the quality tier draws this many or fewer (V10). The glow is the mean of the levels
 // drawn, so it keeps the light it spreads.
 #define RAVEN_BLOOM_LEVELS 6

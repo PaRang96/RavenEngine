@@ -16,5 +16,6 @@ namespace Raven::Platform
 		.SystemClipboard = true,
 		.ImeInput = true,
 		.CommandKeyShortcuts = true,
+		.AutomaticRenderScale = true,
 	};
 }

@@ -66,6 +66,8 @@ namespace Raven
 			{ "record_upload_ns", WriteMetric<&FrameMetrics::RecordUpload> },
 			{ "editor_ui_ns", WriteMetric<&FrameMetrics::EditorUi> },
 			{ "animation_ns", WriteMetric<&FrameMetrics::Animation> },
+			{ "render_width", WriteMetric<&FrameMetrics::RenderWidth> },
+			{ "render_height", WriteMetric<&FrameMetrics::RenderHeight> },
 		};
 
 		std::string Quote(const std::string& text)
