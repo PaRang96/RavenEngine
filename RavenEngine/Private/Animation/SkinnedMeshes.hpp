@@ -137,6 +137,8 @@ namespace Raven
 		{
 			std::vector<Job> Jobs;
 			std::vector<Wear> Wears;
+			// The characters' meshes without a skin.
+			std::vector<ECS::Entity> Carried;
 			std::vector<std::uint32_t> Walk;
 			Recent Last;
 			std::uint32_t Matrices = 0;

@@ -72,6 +72,9 @@ namespace Raven
 		// (RAVEN_SHADOW_NORMAL_OFFSET and up to RAVEN_SHADOW_GRAZING_OFFSET more), since a LOD's shadow would otherwise
 		// fall on the finer one the camera draws. An error is the farthest a LOD strays, so little of it reaches this far.
 		static constexpr float ShadowLodError = 2.5f;
+		// A shadow view leaves out casters whose box is smaller than this many of its texels, corner to corner (CR4): the
+		// shadow filter spreads what they would cover over at least as many, so hardly a trace of it is left.
+		static constexpr float SmallestCasterTexels = 3.0f;
 		// In the voxel copy, a share of the voxel being filled.
 		static constexpr float VoxelLodError = 0.25f;
 

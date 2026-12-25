@@ -162,6 +162,17 @@ namespace Raven
 				const auto left = object.Group;
 				auto key = state.Groups[left].Key;
 				const auto skin = SkinKey(entity, key.Mesh);
+				// A unit's mesh that keeps showing a skin stays out of GI's copy, too; any other may have joined or left one.
+				if (key.Skin == 0 || skin == 0)
+				{
+					const auto flags = (object.Flags & ~GpuObjectNoBounce) |
+						BounceFlag(entity, m_Meshes.At<ECS::StaticMeshComponent>(m_Meshes.Find(entity)));
+					if (flags != object.Flags)
+					{
+						object.Flags = flags;
+						state.MarkDirty(slot);
+					}
+				}
 				if (key.Skin == skin)
 					return;
 				// Only the group follows the skin, and thousands of crowd units change it in one frame.
@@ -506,8 +517,23 @@ namespace Raven
 			if (skin < skins.Meshes.size())
 				return skins.Meshes[skin].Entity == entity && skins.Meshes[skin].Mesh == mesh ? index + 1 : 0;
 			const auto& wearer = skins.Wearers[skin - skins.Meshes.size()];
-			return wearer.Entity == entity && skins.Shared[wearer.Skin].Mesh == mesh ?
+			return wearer.Entity == entity && wearer.Skin != SkinWearer::NoSkin && skins.Shared[wearer.Skin].Mesh == mesh ?
 				DrawGroupKey::SharedSkinBit | wearer.Skin : 0;
+		}
+
+		// GpuObjectNoBounce when an entity's mesh stays out of GI's voxel copy (docs/CrowdsDesign.md, CR4): by its setting,
+		// or for the meshes of animated units.
+		std::uint32_t BounceFlag(Entity entity, const ECS::StaticMeshComponent& mesh) const noexcept
+		{
+			if (mesh.Bounce != ECS::MeshBounce::Auto)
+				return mesh.Bounce == ECS::MeshBounce::Off ? GpuObjectNoBounce : 0u;
+			const auto index = IndexOf(entity);
+			const auto skin = index < m_State.SkinOfIndex.size() ? m_State.SkinOfIndex[index] : RenderWorld::State::NoSlot;
+			const auto& skins = m_State.Skins;
+			if (skin == RenderWorld::State::NoSlot)
+				return 0;
+			const auto worn = skin < skins.Meshes.size() ? skins.Meshes[skin].Entity : skins.Wearers[skin - skins.Meshes.size()].Entity;
+			return worn == entity ? GpuObjectNoBounce : 0u;
 		}
 
 		// The group of a key, adding one (from the free list first) for a new key.
@@ -903,7 +929,8 @@ namespace Raven
 		void Place(GpuObjectData& object, const Mat4& world) const noexcept
 		{
 			const bool hidden = (object.Flags & GpuObjectEditorHidden) != 0 || !IsDrawable(world);
-			object.Flags = (object.Flags & (GpuObjectShadowBits | GpuObjectEditorHidden | GpuObjectSkinned)) |
+			object.Flags = (object.Flags & (GpuObjectShadowBits | GpuObjectEditorHidden | GpuObjectSkinned |
+				GpuObjectNoBounce)) |
 				(hidden ? GpuObjectHidden : 0u);
 			for (std::size_t row = 0; row < 3; ++row)
 				object.WorldRows[row] = { world(row, 0), world(row, 1), world(row, 2), world(row, 3) };
@@ -981,7 +1008,7 @@ namespace Raven
 			object.Flags = (mesh.Shadows == ECS::MeshShadows::Off ? GpuObjectNoShadow :
 				mesh.Shadows == ECS::MeshShadows::Only ? GpuObjectShadowOnly : 0u) |
 				((marks & RenderWorld::State::MarkHidden) != 0 ? GpuObjectEditorHidden : 0u) |
-				(state.Groups[group].Key.Skin != 0 ? GpuObjectSkinned : 0u);
+				(state.Groups[group].Key.Skin != 0 ? GpuObjectSkinned : 0u) | BounceFlag(entity, mesh);
 			// The outline (V8), which the count of outlined objects follows.
 			const auto outline = m_Outlines.Find(entity);
 			const auto outlineWord = (marks & RenderWorld::State::MarkSelected) != 0 ? state.SelectionOutline :

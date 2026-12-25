@@ -302,7 +302,7 @@ Owner decisions (2026-12-25, settled one at a time):
 | --- | --- | --- |
 | 1 | Order | Crowds is the next milestone, ahead of blending and attachments (A4, A5) and the editor's panels (M10). |
 | 2 | Done | The exit below: reinforcements hold 5,000 fighting, both camera views, the slowest 1% of frames within 20 ms, and a 10,000 run that is recorded only. |
-| 3 | GI | Crowd and far units receive bounced light but stay out of GI's voxel copy; large movers and units near the camera stay in; a mesh setting overrides. Box stand-ins are built only if CR4's with-and-without comparison shows the owner a problem. |
+| 3 | GI | Crowd and far units receive bounced light but stay out of GI's voxel copy; large movers and units near the camera stay in; a mesh setting overrides. Box stand-ins are built only if CR4's with-and-without comparison shows the owner a problem. *(CR4, 2026-12-25: units near the camera made GI's light jump as they walked, so they are out too; accepted by the owner.)* |
 | 4 | Variety | Designed for eight unit types on screen at once, the heaviest about 6,000 triangles with up to 60 joints. The pose cache has a size limit from the start, and one run with mixed types is recorded. Riders, mounts and heavier units wait for content that needs them. |
 | 5 | Machines | The drawing and battle steps (CR0 to CR4, CR8, CR9) are built on Windows first; the simulation steps (CR5 to CR7) on the Mac first, each with one laptop run for its timing. Budgets and acceptance stay on the laptop. |
 | 6 | The LODs' library | meshoptimizer 1.3 (MIT); the owner approved the download with CR2 on 2026-12-25. |
@@ -315,7 +315,7 @@ Direction: cost follows what is on screen and what differs, not the number of un
 - [x] CR1: one run of the frozen 5,000 at about 400 and about 120 triangles, to confirm that cost follows triangles. *Passed 2026-12-25 ([results](docs/CrowdsDesign.md#1-first-results)).*
 - [x] CR2: LODs and merged parts at import; the LOD picked on the GPU per view; artist-made LODs. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#6-cr2-lods-built-2026-12-25)).*
 - [x] CR3: the pose cache and the three tiers; compact skinning output. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#7-cr3-shared-poses-built-2026-12-25)).*
-- [ ] CR4: the shadow rule for small casters; crowd units out of GI's copy. *Stage 1 exit: the Battle scene without simulation inside every GPU row below.*
+- [ ] CR4 (built 2026-12-25, [results](docs/CrowdsDesign.md#8-cr4-shadows-and-gi-for-a-crowd-built-2026-12-25); the look accepted by the owner; the exit is open, since some rows go over when the GPU runs warm): the shadow rule for small casters; crowd units out of GI's copy. *Stage 1 exit: the Battle scene without simulation inside every GPU row below.*
 - [ ] CR5: the crowd backend, as a CPU benchmark first (beside CR2 to CR4), then behind `MoverComponent`.
 - [ ] CR6: group paths on a walkable grid; the ground-height query.
 - [ ] CR7: batched range and nearest queries, events on the step for cached poses, orders through the input stream. *Stage 2 exit: one step within 3.5 ms; the battle repeats exactly in the determinism check.*

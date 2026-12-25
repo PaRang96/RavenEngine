@@ -55,11 +55,13 @@ namespace Raven
 		bool Filled = false;
 	};
 
-	// A mesh entity that shows a shared skin this frame, by its place in SkinFrame::Shared.
+	// A mesh entity of a character that shows a shared skin this frame, by its place in SkinFrame::Shared, or one any
+	// character carries, such as a shield, with NoSkin.
 	struct SkinWearer
 	{
+		static constexpr std::uint32_t NoSkin = 0xffffffffu;
 		ECS::Entity Entity;
-		std::uint32_t Skin = 0;
+		std::uint32_t Skin = NoSkin;
 	};
 
 	// The camera the last frame was drawn from, which decides how large a character is on screen.
@@ -80,7 +82,7 @@ namespace Raven
 		// The meshes with a pose of their own.
 		std::vector<SkinnedMesh> Meshes;
 		std::vector<SkinMatrix> Matrices;
-		// The shared skins, each at a place it keeps, and who shows them.
+		// The shared skins, each at a place it keeps, and the meshes that show one or are carried.
 		std::vector<SharedSkin> Shared;
 		std::vector<SkinWearer> Wearers;
 		// Written by the renderer.

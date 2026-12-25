@@ -1085,18 +1085,19 @@ namespace Raven
 		views[viewCount++] = { VulkanGpuScene::CameraView, planes[0], 6, Kind::Camera, cameraTolerance };
 		for (std::uint32_t cascade = 0; cascade < shadows.Count; ++cascade)
 			views[viewCount++] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade], Kind::Shadow,
-				{ .Base = shadowTexels * shadows.TexelSizes[cascade] } };
+				{ .Base = shadowTexels * shadows.TexelSizes[cascade], .SmallestSize = SmallestCasterTexels / ShadowLodError } };
 		const auto localShadows = m_Lights.GetShadows(context.Slot);
 		for (std::uint32_t light = 0; light < localShadows.size(); ++light)
 			views[viewCount++] = { FirstLocalShadowView + light, planes[FirstLocalShadowView + light],
 				localShadows[light].PlaneCount, Kind::Shadow,
-				{ .Eye = localShadows[light].Position, .Slope = shadowTexels * localShadows[light].TexelPerMetre } };
+				{ .Eye = localShadows[light].Position, .Slope = shadowTexels * localShadows[light].TexelPerMetre,
+					.SmallestSize = SmallestCasterTexels / ShadowLodError } };
 		// The outlined meshes, within the camera's frustum (V8), at the LODs the camera draws.
 		if (UsesOutlines())
 			views[viewCount++] = { OutlineCullView, planes[0], 6, Kind::Outline, cameraTolerance };
-		// The meshes in the voxel copy's level being filled, as the camera would draw them (G1).
+		// The meshes in the voxel copy's level being filled, without the crowd (G1; docs/CrowdsDesign.md, CR4).
 		if (recording.Offsets->Voxelized)
-			views[viewCount++] = { VoxelCullView, recording.Offsets->VoxelPlanes, 6, Kind::Camera,
+			views[viewCount++] = { VoxelCullView, recording.Offsets->VoxelPlanes, 6, Kind::Voxels,
 				{ .Base = voxelShare * VulkanVoxels::VoxelSize(recording.Offsets->Voxelized->Level) } };
 		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), viewCount));
 		if (m_Recording.Timed)

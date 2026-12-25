@@ -65,6 +65,8 @@ namespace Raven
 			Shadow = RAVEN_CULL_SHADOW,
 			// The outlined meshes the camera draws (docs/VisualQualityDesign.md, V8).
 			Outline = RAVEN_CULL_OUTLINE,
+			// The camera's meshes without those kept out of GI's voxel copy (docs/CrowdsDesign.md, CR4).
+			Voxels = RAVEN_CULL_VOXELS,
 		};
 		// Creates views up to count (never fewer than the camera's); their buffers follow the world.
 		void ReserveViews(std::uint32_t count);
@@ -77,6 +79,8 @@ namespace Raven
 			Vec3 Eye{};
 			float Base = 0.0f;
 			float Slope = 0.0f;
+			// Objects smaller than this many times that distance, corner to corner, are left out (CR4).
+			float SmallestSize = 0.0f;
 		};
 
 		// One view to cull this frame: its planes, (x, y, z, w) with visible bounds where dot + w >= 0, were
@@ -153,7 +157,8 @@ namespace Raven
 		// What the planned frame changed, for copies of the world kept on the GPU, such as the voxel copy
 		// (docs/GlobalIlluminationDesign.md, G1): every place an object left or entered, or All when the change is
 		// not one of places (a new world, mesh or material: Replaced, which GI's probes start again from, G6) or too many
-		// objects moved to list. A character's mesh changes places as its pose moves it.
+		// objects moved to list. A character's mesh changes places as its pose moves it. Objects kept out of the voxel copy
+		// (GpuObjectNoBounce) are no part of it.
 		struct Changes
 		{
 			bool All = false;

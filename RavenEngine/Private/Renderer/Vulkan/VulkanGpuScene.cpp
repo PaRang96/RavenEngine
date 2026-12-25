@@ -40,6 +40,7 @@ namespace Raven
 			Vec3 Eye;
 			float ErrorBase;
 			float ErrorSlope;
+			float SmallestSize;
 		};
 
 		struct ScatterConstants
@@ -50,7 +51,7 @@ namespace Raven
 			std::uint32_t Padding;
 		};
 
-		static_assert(sizeof(CullConstants) == 36);
+		static_assert(sizeof(CullConstants) == 40);
 		static_assert(sizeof(VkDrawIndexedIndirectCommand) == 20);
 
 		constexpr VkPipelineStageFlags2KHR GeometryStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
@@ -240,7 +241,8 @@ namespace Raven
 		result.Buffers = GetBufferLayouts(0);
 		result.PushConstantOffsets = { offsetof(CullConstants, PlaneOffset), offsetof(CullConstants, PlaneCount),
 			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Kind), offsetof(CullConstants, Eye),
-			offsetof(CullConstants, ErrorBase), offsetof(CullConstants, ErrorSlope) };
+			offsetof(CullConstants, ErrorBase), offsetof(CullConstants, ErrorSlope),
+			offsetof(CullConstants, SmallestSize) };
 		result.LocalSize = { 64, 1, 1 };
 		return result;
 	}
@@ -579,7 +581,8 @@ namespace Raven
 	VulkanGpuScene::ChangedBounds VulkanGpuScene::BoundsOf(const GpuObjectData& object) const noexcept
 	{
 		ChangedBounds bounds{ { 1.0f, 1.0f, 1.0f }, { -1.0f, -1.0f, -1.0f } };
-		if (object.Group >= m_MeshTable.size() || m_MeshTable[object.Group].LodCount == 0)
+		if ((object.Flags & GpuObjectNoBounce) != 0 || object.Group >= m_MeshTable.size() ||
+			m_MeshTable[object.Group].LodCount == 0)
 			return bounds;
 		// As Cull.comp.hlsl places it, with the material's vertex offset bound in Center.w (B0 contract 2).
 		const auto& mesh = m_MeshTable[object.Group];
@@ -619,8 +622,15 @@ namespace Raven
 					visit(slot);
 			}
 		};
-		std::size_t changed = world.Dirty.size();
-		moved([&changed](std::uint32_t) { ++changed; });
+		// An object the copies leave out, now and before, changes nothing in them: a crowd's units move every frame.
+		const auto concerns = [&](std::uint32_t slot)
+		{
+			return (world.Objects[slot].Flags & GpuObjectNoBounce) == 0 ||
+				(slot < m_ObjectBounds.size() && m_ObjectBounds[slot].Min.X <= m_ObjectBounds[slot].Max.X);
+		};
+		auto changed = static_cast<std::size_t>(std::count_if(world.Dirty.begin(), world.Dirty.end(),
+			[&](std::uint32_t slot) { return slot < m_ObjectCount && concerns(slot); }));
+		moved([&](std::uint32_t slot) { changed += concerns(slot) ? 1 : 0; });
 		// Too many to list: forget the boxes rather than spend the frame on them; the next listable frame
 		// measures them again.
 		if (changed > MaxListedChanges)
@@ -654,7 +664,7 @@ namespace Raven
 			add(m_ObjectBounds[slot]);
 		};
 		for (const auto slot : world.Dirty)
-			if (slot < m_ObjectCount)
+			if (slot < m_ObjectCount && concerns(slot))
 				change(slot);
 		moved(change);
 	}
@@ -877,7 +887,8 @@ namespace Raven
 			for (const auto& view : views)
 			{
 				const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount,
-					static_cast<std::uint32_t>(view.Kind), view.Tolerance.Eye, view.Tolerance.Base, view.Tolerance.Slope };
+					static_cast<std::uint32_t>(view.Kind), view.Tolerance.Eye, view.Tolerance.Base, view.Tolerance.Slope,
+					view.Tolerance.SmallestSize };
 				vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
 					&m_Views[view.View].Sets[slotIndex], 0, nullptr);
 				vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cull), &cull);

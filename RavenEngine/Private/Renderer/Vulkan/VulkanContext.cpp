@@ -262,6 +262,7 @@ namespace Raven
 		VulkanUploadBatch m_Uploads;
 		const std::chrono::steady_clock::time_point m_ClockStart = std::chrono::steady_clock::now();
 		std::optional<std::chrono::steady_clock::time_point> m_LastFrame;
+		ShadowFitHold m_ShadowFit;
 		// GPU-driven lit meshes (docs/GpuDrivenDesign.md, G2/G5); the pass borrows it.
 		VulkanGpuScene m_GpuScene;
 		// The characters' skinned vertices (docs/SkeletalAnimationDesign.md, A3).
@@ -1291,13 +1292,16 @@ namespace Raven
 		StepRenderScale(delta);
 		auto exposed = lighting;
 		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
-		// The cascades fit the depth range of the last frame whose reduction was read (T8).
-		const auto drawn = m_Renderer->GetDrawnDepthRange();
+		// The cascades fit the depth ranges of the last frames whose reduction was read (T8).
+		if (cameraView->Cut)
+			m_ShadowFit.Reset();
+		std::optional<ShadowFit> fit;
+		if (const auto drawn = m_Renderer->GetDrawnDepthRange())
+			fit = m_ShadowFit.Follow({ drawn->Nearest, drawn->Farthest }, delta);
 		const auto temporal = NextTemporalView(m_RenderExtent, cameraView->Cut);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
 			m_PhysicalDevice.Has(VulkanFeature::DepthClamp),
-			drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) : std::nullopt,
-			temporal, seconds, delta);
+			fit, temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
 		m_DrawQueue.Sharpening = m_Config.Graphics.Smoothing == AntiAliasing::Temporal ? m_Config.Graphics.Sharpening : 0.0f;
 		m_DrawQueue.DebugLines = debugLines.Tested;

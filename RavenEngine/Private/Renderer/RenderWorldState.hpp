@@ -36,7 +36,8 @@ namespace Raven
 		// Index into the per-mesh draw groups and their mesh table entries.
 		std::uint32_t Group = 0;
 		std::uint32_t Material = 0;
-		// RAVEN_OBJECT_* bits (Shaders/Raven/Limits.hlsli): hidden, non-finite, no shadow, shadow only, skinned.
+		// RAVEN_OBJECT_* bits (Shaders/Raven/Limits.hlsli): hidden, non-finite, no shadow, shadow only, skinned,
+		// no bounce.
 		std::uint32_t Flags = 0;
 		// The object's outline (docs/VisualQualityDesign.md, V8), 0 for none: the display color's sRGB bytes in bits
 		// 0-23, and RAVEN_OUTLINE_* fields in bits 24-31 (Shaders/Raven/Limits.hlsli).
@@ -96,11 +97,14 @@ namespace Raven
 	// Bit 5: the object draws vertices skinned this frame, which moved by themselves too, so its motion vectors read
 	// where they were (docs/SkeletalAnimationDesign.md, T6); placement keeps it.
 	inline constexpr std::uint32_t GpuObjectSkinned = 32;
+	// Bit 6 keeps the object out of GI's voxel copy (StaticMeshComponent::Bounce, docs/CrowdsDesign.md, CR4); placement
+	// keeps it.
+	inline constexpr std::uint32_t GpuObjectNoBounce = 64;
 	// The shaders read the same bits (Raven/Limits.hlsli).
 	static_assert(GpuMaterialLit == RAVEN_MATERIAL_LIT && GpuMaterialCutout == RAVEN_MATERIAL_CUTOUT &&
 		GpuObjectHidden == RAVEN_OBJECT_HIDDEN && GpuObjectNonFinite == RAVEN_OBJECT_NON_FINITE &&
 		GpuObjectNoShadow == RAVEN_OBJECT_NO_SHADOW && GpuObjectShadowOnly == RAVEN_OBJECT_SHADOW_ONLY &&
-		GpuObjectSkinned == RAVEN_OBJECT_SKINNED);
+		GpuObjectSkinned == RAVEN_OBJECT_SKINNED && GpuObjectNoBounce == RAVEN_OBJECT_NO_BOUNCE);
 
 	// The key of a material without a file: the entity's inline MaterialComponent values. The color is
 	// compared by its bits, so equal values share an entry.

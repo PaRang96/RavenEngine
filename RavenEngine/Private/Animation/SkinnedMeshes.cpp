@@ -93,6 +93,8 @@ namespace Raven
 					}
 					if (last.Lease && last.Lease->GetSkin())
 						AddMesh(scene, registry, posed, node.Entity, *last.Lease, run);
+					else
+						run.Carried.push_back(node.Entity);
 				}
 				for (auto child = node.FirstChild; child != Scene::NoNode; child = scene.m_Nodes[child].NextSibling)
 				{
@@ -257,6 +259,9 @@ namespace Raven
 				}
 				frame.Wearers.push_back({ wear.Mesh.Entity, wear.Place });
 			}
+		for (const auto& run : runs)
+			for (const auto entity : run.Carried)
+				frame.Wearers.push_back({ entity, SkinWearer::NoSkin });
 		DropUnused();
 		ChooseHold();
 		frame.Shared.resize(m_Places.size());
@@ -285,8 +290,8 @@ namespace Raven
 
 	void SkinnedMeshes::ChooseHold()
 	{
-		// At eight, 26 clips of a second each on eight unit types are about 800 poses, which fit at 10,000 vertices each.
-		constexpr std::uint32_t MostHold = 8;
+		// At sixteen, 26 clips of a second each on eight unit types are about 800 poses, which fit at 10,000 vertices each.
+		constexpr std::uint32_t MostHold = 16;
 		// How long the poses must have fitted easily before they come closer together again.
 		constexpr std::uint32_t CalmFrames = 120;
 		std::uint32_t used = 0;
@@ -358,6 +363,7 @@ namespace Raven
 			auto& run = m_Runs[index];
 			run.Jobs.clear();
 			run.Wears.clear();
+			run.Carried.clear();
 			// The scene's assets and the bindings may have changed since the last frame.
 			run.Last = {};
 			run.Matrices = 0;

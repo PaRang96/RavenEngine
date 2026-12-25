@@ -63,7 +63,9 @@ namespace Raven
 		// The most characters that get one, those the game marks (AnimatorComponent::Hero) and then the tallest on
 		// screen. The marked ones all do.
 		std::uint32_t MaxHeroes = 150;
-		// Below this many pixels a crowd pose holds twice as long.
+		// Below this many pixels a crowd pose holds twice as long, 30 a second: the steps no longer show.
+		float SmallPixels = 80.0f;
+		// Below this many, four times as long.
 		float FarPixels = 20.0f;
 		// How many of its 1 / SharedRate seconds every crowd pose holds, a power of two: more than one while the poses
 		// would not fit in memory (SkinnedMeshes::GetHold).
@@ -82,8 +84,9 @@ namespace Raven
 	class PoseStore
 	{
 	public:
-		// How many poses a second a crowd shows.
-		static constexpr float SharedRate = 30.0f;
+		// How many poses a second a crowd shows at most (PoseTiers): with fewer, units near the camera and their shadows
+		// visibly move in steps at 60 FPS.
+		static constexpr float SharedRate = 60.0f;
 
 		// A posed character: joint-to-model matrices, one per joint of its skeleton, borrowed from the store until the
 		// next Update or Pose.

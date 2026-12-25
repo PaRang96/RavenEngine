@@ -38,6 +38,23 @@ namespace Raven
 		float Farthest = 0.0f;
 	};
 
+	// The range the cascades follow: everything drawn in the last few seconds. A unit passing the camera, or a gap to the
+	// horizon, moves a single frame's range by many steps, and each step gives every shadow other texels (CR4).
+	class ShadowFitHold
+	{
+	public:
+		// Widens at once to hold `drawn`; narrows once nothing in the last HoldSeconds to twice that needed the width.
+		ShadowFit Follow(ShadowFit drawn, float seconds) noexcept;
+		// After a cut, which shows another place.
+		void Reset() noexcept { *this = {}; }
+
+	private:
+		static constexpr float HoldSeconds = 2.0f;
+		std::optional<ShadowFit> m_Current;
+		std::optional<ShadowFit> m_Before;
+		float m_Age = 0.0f;
+	};
+
 	// The sun's view of each cascade: world to clip, with reverse-Z depth (T5), so depth 1 is nearest the
 	// sun. Clip x and y map to the cascade's square in the atlas with y downward, as Vulkan viewports do.
 	struct ShadowCascades

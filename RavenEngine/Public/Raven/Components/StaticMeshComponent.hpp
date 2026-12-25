@@ -20,6 +20,19 @@ namespace Raven::ECS
 		Only = 2,
 	};
 
+	// Whether global illumination sees a mesh: blocks the light that bounces about the scene, adds its own colour to it and
+	// shows in glossy reflections. Every mesh receives that light (docs/CrowdsDesign.md, CR4). Pinned values, only appended.
+	enum class MeshBounce : std::uint8_t
+	{
+		// As On, except for the meshes of animated units: about as wide as the light's points are far apart, they would
+		// switch them off and on as they walk, and the ground around them with them.
+		Auto = 0,
+		// Always, for a unit that must show up in it, such as a glowing one.
+		On = 1,
+		// Never: small clutter that moves.
+		Off = 2,
+	};
+
 	struct StaticMeshComponent : Component
 	{
 		// Persistent mesh identity (docs/DataModelDesign.md, FD-09). The render world resolves it to
@@ -27,10 +40,12 @@ namespace Raven::ECS
 		AssetRef<MeshAsset> Mesh;
 		Vec4 Tint{ 1.0f, 1.0f, 1.0f, 1.0f };
 		MeshShadows Shadows = MeshShadows::On;
+		MeshBounce Bounce = MeshBounce::Auto;
 
-		RAVEN_COMPONENT(Raven::ECS::StaticMeshComponent, Mesh, Tint, Shadows);
+		RAVEN_COMPONENT(Raven::ECS::StaticMeshComponent, Mesh, Tint, Shadows, Bounce);
 		RAVEN_COMPONENT_DISPLAY(
 			Field("Tint").Color(),
-			Field("Shadows").Choices("On, Off, Only"));
+			Field("Shadows").Choices("On, Off, Only"),
+			Field("Bounce").Choices("Auto, On, Off"));
 	};
 }

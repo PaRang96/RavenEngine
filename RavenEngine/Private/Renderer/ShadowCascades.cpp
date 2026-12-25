@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Raven
 {
@@ -113,6 +114,22 @@ namespace Raven
 		// The fit is a few frames old, so it is widened toward the camera and away from it.
 		constexpr float FitNearMargin = 0.8f;
 		constexpr float FitFarMargin = 1.15f;
+	}
+
+	ShadowFit ShadowFitHold::Follow(ShadowFit drawn, float seconds) noexcept
+	{
+		const auto hold = [](ShadowFit range, const std::optional<ShadowFit>& other)
+		{
+			return other ? ShadowFit{ std::max(range.Nearest, other->Nearest), std::min(range.Farthest, other->Farthest) } : range;
+		};
+		m_Age += seconds;
+		if (m_Age >= HoldSeconds)
+		{
+			m_Before = std::exchange(m_Current, std::nullopt);
+			m_Age = 0.0f;
+		}
+		m_Current = hold(drawn, m_Current);
+		return hold(*m_Current, m_Before);
 	}
 
 	ShadowCascades ComputeShadowCascades(const Mat4& view, const Mat4& projection, Vec3 sunDirection,

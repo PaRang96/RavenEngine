@@ -1,6 +1,6 @@
 # Crowds: design note
 
-Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7).** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
+Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7). CR4 built the same day; the owner saw shadow jitter and doubted GI; three causes were fixed, and the owner accepted the look the same day. Its exit stays open (section 8).** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
 
 **Goal:** 5,000 animated units fight at 60 FPS on the minimum-spec laptop at 2560 × 1440, high, GI on, in a design that can grow to 10,000.
 
@@ -229,7 +229,8 @@ Built in two parts: a rough crowd for the look check, which the owner accepted o
 | Tier | Who | Pose |
 | --- | --- | --- |
 | Hero | Those the game marks, then those at least 250 pixels tall, tallest first, until there are 150 | Its own, every frame, with blends between clips |
-| Crowd | Everyone else | The one its clip has at the last thirtieth of a second, shared; clips change with a cut |
+| Crowd | Everyone else | The one its clip has at the last sixtieth of a second, shared; clips change with a cut |
+| Crowd, small | Under 80 pixels | As crowd, 30 poses a second |
 | Far | Under 20 pixels | As crowd, 15 poses a second |
 
 - **Size on screen** comes from the box the skeleton rests in and the camera the last frame was drawn from. A unit behind the camera counts by its distance, since its shadow may be in view.
@@ -243,13 +244,13 @@ Built in two parts: a rough crowd for the look check, which the owner accepted o
 - **`VulkanSkinning`** skins it once and keeps it.
 - **Compact vertices.** A skinned vertex is 20 bytes in place of 60 (`Shaders/SkinnedVertex.hlsli`): the position in full, the normal and the tangent as two packed directions. The vertex programs read it from a pool of its own; indices, texture coordinates and colors stay with the stored mesh and are never copied. Heroes use the same path.
 - **One set of draws per mesh.** Groups that differ only in their pose share their indirect draws, so the number of draws follows the unit types and LODs, not the poses.
-- **The limit** is eight million vertices (160 MB). Beyond it, skins unused longest go. When the ones *in use* pass it, the crowd's poses come at half the rate (30, 15, 7.5, then 3.75 a second) until they fit, and return to the full rate once they have taken under a third of it for 120 frames. No unit loses its pose. If even the lowest rate does not fit, a warning says so once and the memory grows.
+- **The limit** is eight million vertices (160 MB). Beyond it, skins unused longest go. When the ones *in use* pass it, the crowd's poses come at half the rate (from 60 down to 3.75 a second) until they fit, and return to the full rate once they have taken under a third of it for 120 frames. No unit loses its pose. If even the lowest rate does not fit, a warning says so once and the memory grows.
 - **Threads.** Finding what each unit plays, its size on screen and its skin runs on the shared workers and only reads; a worker keeps its last answer, since a crowd's neighbours wear the same model; new skins are added on the frame thread afterwards. A second process has nothing to do here: the work is short and shares the scene.
 
 ### The points of section 3
 
 1. **Motion vectors: settled.** The previous object record names the group the unit left. Its skin is still kept, so the vertex program reads the same vertex there. Where that skin lacks the vertex, or it was another mesh's, the unit's own movement counts. A shared skin's group therefore stays while the skin does, without units too.
-2. **30 poses a second: accepted** by the owner at the look check.
+2. **30 poses a second: accepted** by the owner at the look check. *(CR4: 60 for units of 80 pixels or more, after the owner saw shadows jitter; section 8.)*
 3. **Memory: settled** by the compact vertices and the limit above.
 4. **Draws: settled.** 6 for 5,000 Knights on twelve clips, against 25,001 before CR3 and about 2,000 in the rough crowd.
 5. **Units changing entries: no problem at this size.** Moving a unit rewrites one record; transforms and sync take 0.5 ms on slow frames. The per-unit pose word is not needed.
@@ -285,3 +286,75 @@ Bold misses its row; the voxel copy is CR4's.
 - **Checked by hand, without a tracked test:** a limit of 400,000 vertices, where the poses slowed down until they fitted; and 40 marked heroes, which kept poses of their own. A CPU test cannot load a skeleton without the asset store.
 
 For the look check, two films of the `middle` view at 1920 × 1080 are in `out/suggestions/crowds/`: `cr3-1-shared-poses.mp4`, where every unit in sight is a crowd unit, and `cr3-2-own-poses.mp4`, the same battle with a pose for each.
+
+## 8. CR4: shadows and GI for a crowd (built 2026-12-25)
+
+The technical choices are delegated ones. Keeping the crowd out of GI is owner decision 3. That decision kept units near the camera in; the look round below takes them out too, which the owner accepted the same day.
+
+### What was built
+
+- **Animated units stay out of GI's voxel copy.** They receive bounced light, but do not block it, colour it or show in glossy reflections. Heroes stayed in at first; the look round below says why they no longer do.
+- **A setting per mesh, `StaticMeshComponent::Bounce`:** Auto follows the rule above, On always keeps a mesh in, Off always leaves it out. Scene files without it read as Auto.
+- **What a unit carries follows it.** A mesh without a skin on an animated unit, such as a shield, is out too. Otherwise 5,000 moving shields would bring the cost back.
+- **Moving units no longer count as changes** (`VulkanGpuScene::PlanChanges`). They were more than the 4,096 changes a frame can list, so every level of the copy was filled again all the time.
+- **Too small to cast.** `Cull.comp.hlsl` leaves a mesh out of a shadow map when its box is under three of the map's texels there, corner to corner (`SmallestCasterTexels`). It holds for the sun's cascades and for local lights. `--lod-error 0` turns it off with the LODs.
+- **Threads and processes:** the unit's mark is one bit in its record, and both tests run in the culling pass that runs anyway. There is nothing to move to a worker or a process.
+
+### Results before the look round
+
+With heroes still in GI's copy. The Battle scene as in section 7, both cases measured one after the other. Milliseconds, typical / slow.
+
+| Row | High, crowd in GI | High | Close, crowd in GI | Close | Budget (slow) |
+| --- | --- | --- | --- | --- | --- |
+| GI voxel copy | 0.39 / **1.07** | 0 / 0 | 0.39 / **1.02** | 0.05 / 0.45 | 0.5 |
+| CPU: preparation and recording | 0.49 / 0.74 | 0.28 / 0.36 | 0.81 / 0.96 | 0.39 / 0.51 | 1.5 |
+| CPU: whole frame | 1.6 / 2.2 | 1.4 / 1.8 | 2.2 / 2.6 | 1.7 / 2.2 | 8.0 |
+
+- **The voxel copy is inside its row** in all four runs of each view: 0 ms from the high view, 0.44 to 0.47 ms close, where the heroes move in it.
+- **The stage 1 exit, every GPU row inside, is not met reliably.** The laptop's GPU slows down as it warms up and reaches its power limit. All four runs had rows over:
+
+  | Run | High view, slow frames | Close view, slow frames |
+  | --- | --- | --- |
+  | The first three (clock noted in the third: 1,095 to 1,455 MHz) | Probes and reflections 2.2 to 2.3, everything else 2.1 to 2.2 | Depth and scene 5.8 to 6.2, probes and reflections 2.0 to 2.1, everything else 2.0 to 2.1 |
+  | The last (1,326 MHz on average) | Every row inside | Depth and scene 5.9, probes and reflections 2.2, everything else 2.1 |
+
+  The whole GPU frame stayed at 11 ms or less of 14, and the frame rate at 102 to 105 FPS close and 114 to 124 high.
+- **CR4 did not cause it.** CR3's build and this one, run in turn in the close view, cost the same in every other row at like clocks. At about 1,500 MHz every row of this one was inside: depth and scene 4.6, probes and reflections 1.9, everything else 1.7. At about 1,300 MHz they were 5.2, 2.02 and 2.02. Section 7's numbers were read without noting the clock; later measurements should note it.
+- **The shadow rule changes nothing to be seen in Overlook or the 50k field,** compared with and without it. By their size, the Battle scene's units never fall under it. With the field's objects a quarter of their size, shadows take 0.12 ms instead of 0.40 (typical), and only faint shadows of distant objects a few pixels tall are gone. Frame times of Overlook, Hall and the plain 50k field were not measured again.
+- **The voxel view** shows the heroes near the camera and none of the crowd, also when units carry plain meshes. Validation reported nothing.
+
+### The first comparison for the owner
+
+In `out/suggestions/crowds/`, the crowd in GI above and CR4, with heroes still in GI, below: `cr4-1-close.png`, `cr4-2-middle.png`, `cr4-3-high.png`.
+
+- Deep between the units it is lighter. With the crowd in GI those places are almost black.
+- The high view loses a dark blotch where the copy's finest levels held the crowd.
+- Lost: units in the crowd no longer tint each other or the ground.
+- If the owner sees a problem, box stand-ins are the next thing to try (owner decision 3).
+
+### The look round (2026-12-25)
+
+The owner did not accept the look: "Shadow jittering is still problem. Maybe... the GI is not working properly". Both were true. They were found with a diagnostic build, since removed, that plays exactly 1/60 s a frame and can move the camera evenly, so every frame can be compared.
+
+| What was seen | Cause | Fix |
+| --- | --- | --- |
+| Dark, hard-edged shapes on the ground that jump as Knights near the camera walk, and black gaps between them | A Knight is about as wide as GI's probes are far apart. In the voxel copy it covered probes and switched them off (G8), and the ground between them took the light of the few left, up to a straight cell edge | Meshes of animated units, heroes too, stay out of the copy (`RenderWorldSync::BounceFlag`). `Bounce` On still puts one in |
+| Every shadow edge jitters while the camera moves among units | The cascades followed the nearest and farthest depth of single frames (`ShadowFit`). A unit passing the camera or a gap to the horizon moved that by many steps, and each step gives all shadows other texels | The cascades follow everything drawn in the last 2 to 4 seconds (`ShadowFitHold`): they widen at once and narrow late. A cut starts afresh |
+| Units and their shadows move in steps | Shared poses came 30 times a second, every other frame at 60 FPS | 60 a second for units of at least 80 pixels, 30 below, 15 below 20 as before |
+
+**Measured,** the same frames before and after:
+
+| | Before | After |
+| --- | --- | --- |
+| Changes of the cascades' size in a 7 s move at 2 m/s in the close view | 165 | 1 |
+| Jerk of the middle view: the mean change of a pixel's change from frame to frame, of 255 (1.23 with a pose for every unit) | 1.59 | 1.27 |
+| Open ground beside the Knights, bounced light only: mean change per captured frame, of 255 | 0.34 | 0.05 |
+
+- **Not a GI fault:** the dark rectangles on the Physics scene's floor are its texture; they are there with GI off.
+- **Cost.** In a pair of runs at about 1,600 MHz the close view's GPU frame is 6.65 ms (6.63 before, typical). Reflections cost 0.1 ms more, since rays go past the units; the voxel copy costs nothing. The close view with one type takes 0.68 GiB of graphics memory (0.60 before); the other cases are as in section 7.
+- **CPU: animation** on slow frames is 0.7 ms from above and 0.9 close with one type, 0.9 and **1.2** with eight (budget 1.0). At 60 poses a second for every unit, eight types took 1.5 ms from above, which is why small units keep 30.
+- **The stage 1 exit is still open,** as above: at about 1,300 MHz, probes and reflections, everything else and, close, depth and scene go over their rows.
+- **Lost:** units near the camera no longer darken or tint the ground through GI, or show in glossy floors. Ambient occlusion and the sun's shadow still ground them.
+- **Limits.** A rigid object that moves and is about a metre wide can still switch probes off as it passes; the Physics scene's showed no jump. `Bounce` Off is the way out. The cascades still change size when a view opens up, once. Above 60 FPS, crowd poses still hold for two frames or more.
+
+`out/suggestions/crowds/cr4-4-jitter-before-after.mp4` shows five seconds of the close view while the camera moves, before above and after below.

@@ -169,7 +169,8 @@ namespace Raven
 		{
 			// A step's rounding must not hold a pose back by one.
 			frame = static_cast<std::uint32_t>(character.Request.Time * SharedRate + 1.0e-3f);
-			const auto hold = std::max(tiers.Hold, character.Pixels < tiers.FarPixels ? 2u : 1u);
+			const auto hold = std::max(tiers.Hold, character.Pixels < tiers.FarPixels ? 4u :
+				character.Pixels < tiers.SmallPixels ? 2u : 1u);
 			frame &= ~(hold - 1);
 		}
 		if (frame >= binding.Shared.size())

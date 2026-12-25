@@ -41,10 +41,12 @@
 #define RAVEN_MESH_LODS 5
 
 // What a culling view draws (Cull.comp.hlsl): the camera skips meshes that only cast shadows; a shadow view skips
-// those that cast none; the outline view keeps only outlined meshes the camera would draw.
+// those that cast none; the outline view keeps only outlined meshes the camera would draw; the voxel copy skips what
+// the camera skips and those kept out of it.
 #define RAVEN_CULL_CAMERA 0
 #define RAVEN_CULL_SHADOW 1
 #define RAVEN_CULL_OUTLINE 2
+#define RAVEN_CULL_VOXELS 3
 
 // LocalLightComponent's shapes, pinned to ECS::LocalLightShape.
 #define RAVEN_LIGHT_POINT 0
@@ -151,12 +153,13 @@
 #define RAVEN_MATERIAL_CUTOUT 2
 
 // Object record flag bits (GpuObjectHidden, GpuObjectNonFinite, GpuObjectNoShadow, GpuObjectShadowOnly,
-// GpuObjectSkinned).
+// GpuObjectSkinned, GpuObjectNoBounce).
 #define RAVEN_OBJECT_HIDDEN 1
 #define RAVEN_OBJECT_NON_FINITE 2
 #define RAVEN_OBJECT_NO_SHADOW 4
 #define RAVEN_OBJECT_SHADOW_ONLY 8
 #define RAVEN_OBJECT_SKINNED 32
+#define RAVEN_OBJECT_NO_BOUNCE 64
 // In a mesh entry's Skin (GpuScene.hlsli): the skin is one its objects share (docs/CrowdsDesign.md, CR3).
 #define RAVEN_SHARED_SKIN 0x80000000u
 // A skinned mesh's Flags (Skinning.comp.hlsl): its copy holds nothing yet, and it is a shared skin, whose earlier positions
