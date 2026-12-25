@@ -1,6 +1,6 @@
 # Crowds: design note
 
-Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me").** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
+Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7).** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
 
 **Goal:** 5,000 animated units fight at 60 FPS on the minimum-spec laptop at 2560 × 1440, high, GI on, in a design that can grow to 10,000.
 
@@ -219,3 +219,69 @@ No content has artist-made LODs yet, so the Knight's own ones were written into 
 - **A third character.** The repository has two with enough triangles, so the flight helmet stood in.
 - **LOD4 looks different when enlarged.** It loses the arms and thins the legs, from about 100 m (160 m at 1440), where a Knight is 14 to 20 pixels tall. In the high view, far ranks look a little darker and thinner than with full meshes, and a line shows where a LOD changes. The owner accepted this on 2026-12-25 from the pictures in `out/suggestions/crowds/` (`cr2-1` to `cr2-4`).
 - **Moving units were not compared for popping** where a LOD changes; the pictures are still ones. CR3's look check covers it.
+
+## 7. CR3: shared poses (built 2026-12-25)
+
+Built in two parts: a rough crowd for the look check, which the owner accepted on 2026-12-25, then the rest. The technical choices are delegated ones.
+
+### How a unit is posed
+
+| Tier | Who | Pose |
+| --- | --- | --- |
+| Hero | Those the game marks, then those at least 250 pixels tall, tallest first, until there are 150 | Its own, every frame, with blends between clips |
+| Crowd | Everyone else | The one its clip has at the last thirtieth of a second, shared; clips change with a cut |
+| Far | Under 20 pixels | As crowd, 15 poses a second |
+
+- **Size on screen** comes from the box the skeleton rests in and the camera the last frame was drawn from. A unit behind the camera counts by its distance, since its shadow may be in view.
+- `--hero-pixels <pixels>` moves the hero line for a run; 0 gives every unit its own pose, for comparing.
+- The game sees one unit in every tier. It marks a hero with `AnimatorComponent::Hero`; marked ones always get a pose of their own, also beyond 150.
+
+### How a shared pose is kept
+
+- **`PoseStore`** (`Private/Animation/Animators`) samples a clip's pose the first time it is shown and keeps it until its clip has gone unused for 600 frames. A crowd in full swing samples almost nothing.
+- **`SkinnedMeshes`** keeps one *shared skin* per mesh and pose, at a fixed place in `SkinFrame::Shared`. It holds only the first vertices, down to the finest LOD its nearest unit needs; a nearer unit makes it anew.
+- **`VulkanSkinning`** skins it once and keeps it.
+- **Compact vertices.** A skinned vertex is 20 bytes in place of 60 (`Shaders/SkinnedVertex.hlsli`): the position in full, the normal and the tangent as two packed directions. The vertex programs read it from a pool of its own; indices, texture coordinates and colors stay with the stored mesh and are never copied. Heroes use the same path.
+- **One set of draws per mesh.** Groups that differ only in their pose share their indirect draws, so the number of draws follows the unit types and LODs, not the poses.
+- **The limit** is eight million vertices (160 MB). Beyond it, skins unused longest go. When the ones *in use* pass it, the crowd's poses come at half the rate (30, 15, 7.5, then 3.75 a second) until they fit, and return to the full rate once they have taken under a third of it for 120 frames. No unit loses its pose. If even the lowest rate does not fit, a warning says so once and the memory grows.
+- **Threads.** Finding what each unit plays, its size on screen and its skin runs on the shared workers and only reads; a worker keeps its last answer, since a crowd's neighbours wear the same model; new skins are added on the frame thread afterwards. A second process has nothing to do here: the work is short and shares the scene.
+
+### The points of section 3
+
+1. **Motion vectors: settled.** The previous object record names the group the unit left. Its skin is still kept, so the vertex program reads the same vertex there. Where that skin lacks the vertex, or it was another mesh's, the unit's own movement counts. A shared skin's group therefore stays while the skin does, without units too.
+2. **30 poses a second: accepted** by the owner at the look check.
+3. **Memory: settled** by the compact vertices and the limit above.
+4. **Draws: settled.** 6 for 5,000 Knights on twelve clips, against 25,001 before CR3 and about 2,000 in the rough crowd.
+5. **Units changing entries: no problem at this size.** Moving a unit rewrites one record; transforms and sync take 0.5 ms on slow frames. The per-unit pose word is not needed.
+
+### The Battle scene now
+
+Each unit plays clips in a random order of its own: walks, runs and idles for one to five seconds, with hits, throws and pick-ups between them (`Games/Samples/Source/BattleUnits.cpp`). A third camera, `middle`, is for looking at the crowd where it is largest on screen; the benchmark measures it only when asked (`--view middle`).
+
+### Results: the gate passes
+
+The laptop, Release, 2560 × 1440, high, GI on, Fifo, one run of 10 s a view. Milliseconds, typical / slow (the slowest 5% start here). "Before" is CR2's walking run, where every unit played one clip. "Eight types" is the same battle with the Knight copied to eight models, each with its own mesh, textures, skeleton and poses.
+
+| Row | High, before | High | High, eight types | Close, before | Close | Close, eight types | Budget (slow) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Skinning | 14.5 / 15.5 | 0 / 0 | 0 / 0.01 | 12.6 / 15.0 | 0.06 / 0.07 | 0.12 / 0.14 | 0.8 |
+| Depth and scene | 2.9 / 3.5 | 3.1 / 3.8 | 3.1 / 3.7 | 4.1 / 4.2 | 4.4 / 4.8 | 4.4 / 4.9 | 5.5 |
+| Sun shadows | 0.7 / 0.9 | 0.6 / 1.0 | 0.5 / 0.9 | 1.0 / 1.0 | 0.8 / 1.3 | 1.2 / 1.3 | 2.0 |
+| GI voxel copy | 0.7 / 0.8 | 0.4 / **0.8** | 0.4 / **0.7** | 0.6 / 0.6 | 0.5 / **0.9** | 0.4 / **0.9** | 0.5 |
+| Probes and reflections | – | 1.5 / 1.8 | 1.5 / 2.0 | – | 1.2 / 1.6 | 1.3 / 1.8 | 2.0 |
+| Whole GPU frame | 21.4 / 23.1 | 7.0 / 8.0 | 6.9 / 7.6 | 20.9 / 23.4 | 8.5 / 9.1 | 8.8 / 9.4 | 14.0 |
+| CPU: animation | 4.1 / 5.1 | 0.53 / 0.69 | 0.69 / 0.82 | 4.2 / 5.1 | 0.58 / 0.79 | 0.76 / 0.98 | 1.0 |
+| CPU: transforms and render-world sync | 0.4 / 0.6 | 0.3 / 0.5 | 0.4 / 0.6 | – | 0.3 / 0.5 | 0.3 / 0.5 | 1.0 |
+| CPU: preparation and recording | 4.3 / 5.4 | 0.4 / 0.7 | 0.5 / 0.8 | 4.7 / 5.3 | 0.6 / 0.8 | 0.6 / 0.8 | 1.5 |
+| CPU: whole frame | 9.4 / 11.5 | 1.5 / 2.1 | 1.7 / 2.4 | 10.0 / 11.4 | 1.7 / 2.3 | 2.0 / 2.5 | 8.0 |
+| Graphics memory, all of the engine | 2.76 GiB | 0.54 GiB | 0.68 GiB | – | 0.60 GiB | 0.84 GiB | – |
+| Draws | 25,001 | 6 | 41 | 25,001 | 6 | 41 | – |
+| Frame rate | 46 | 122 | 123 | 46 | 112 | 108 | 60 |
+
+Bold misses its row; the voxel copy is CR4's.
+
+- **Memory:** the close scene without its units takes 0.51 GiB, so the units add 0.09 GiB with one type and 0.33 GiB with eight, against 0.5 GB.
+- **Eight types leave animation little room** in the close view (0.98 of 1.0 ms on slow frames). More units or types at once need this looked at again (CR9).
+- **Checked by hand, without a tracked test:** a limit of 400,000 vertices, where the poses slowed down until they fitted; and 40 marked heroes, which kept poses of their own. A CPU test cannot load a skeleton without the asset store.
+
+For the look check, two films of the `middle` view at 1920 × 1080 are in `out/suggestions/crowds/`: `cr3-1-shared-poses.mp4`, where every unit in sight is a crowd unit, and `cr3-2-own-poses.mp4`, the same battle with a pose for each.

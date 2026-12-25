@@ -34,6 +34,23 @@ float3 RavenDecodeSrgb(float3 value)
 	return select(value <= 0.04045, low, high);
 }
 
+// A direction's place on the octahedral map, -1 to 1 on each axis: the upper half (Z up) in the centre diamond, the
+// lower half folded into the corners.
+float2 RavenOctahedralEncode(float3 direction)
+{
+	const float3 n = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+	const float2 signs = select(n.xy >= 0.0, float2(1.0, 1.0), float2(-1.0, -1.0));
+	return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * signs;
+}
+
+float3 RavenOctahedralDecode(float2 coordinates)
+{
+	float3 n = float3(coordinates, 1.0 - abs(coordinates.x) - abs(coordinates.y));
+	if (n.z < 0.0)
+		n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, float2(1.0, 1.0), float2(-1.0, -1.0));
+	return normalize(n);
+}
+
 // Where a ray enters and leaves a box, as distances along it; axis is the one whose slab it enters last.
 float2 RavenRaySlabs(float3 origin, float3 inverse, float3 low, float3 high, out uint axis)
 {

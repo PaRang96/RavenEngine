@@ -1,6 +1,6 @@
 #pragma once
 
-// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, Interaction, Rotators, Doors,
+// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, BattleUnits, Interaction, Rotators, Doors,
 // FogOfWar),
 // and the helpers they share. SamplesGame.cpp only registers.
 
@@ -90,6 +90,7 @@ namespace Samples
 
 	// Fixed step.
 	void PatrolSystem(SystemContext& context);
+	void BattleUnitSystem(SystemContext& context);
 	// Update.
 	void FreeFlySystem(SystemContext& context);
 	void OrbitCameraSystem(SystemContext& context);

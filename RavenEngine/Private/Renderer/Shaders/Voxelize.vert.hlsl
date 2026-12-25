@@ -4,6 +4,7 @@
 // pixel falls in. The M1 has no geometry shader to pick one axis per triangle, so each draws all three.
 #include "Raven/Material.hlsli"
 #include "Raven/Voxels.hlsli"
+#include "SkinnedVertex.hlsli"
 
 // VulkanVoxels::VoxelizeConstants. RecordDraw pushes the axis as the view index.
 struct RavenVoxelizeConstants
@@ -20,6 +21,8 @@ struct RavenVoxelizeConstants
 
 [[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
+[[vk::binding(RAVEN_SCENE_MESHES, 2)]] StructuredBuffer<RavenMeshData> Meshes;
+[[vk::binding(RAVEN_SCENE_SKINNED_VERTICES, 2)]] ByteAddressBuffer SkinnedVertices;
 
 struct VertexInput
 {
@@ -28,12 +31,15 @@ struct VertexInput
 	[[vk::location(3)]] float2 UV : TEXCOORD0;
 };
 
-RavenVoxelizeVarying VSMain(VertexInput input, uint instance : SV_InstanceID, out float4 clipPosition : SV_Position)
+RavenVoxelizeVarying VSMain(VertexInput input, uint vertex : SV_VertexID, uint instance : SV_InstanceID,
+	out float4 clipPosition : SV_Position)
 {
 	const uint slot = Visible[instance];
 	const RavenObjectData object = Objects[slot];
 	const RavenMaterialData material = RavenMaterials[object.Material];
-	const float4 local = float4(input.Position, 1.0);
+	uint skinned;
+	const float4 local = float4(RavenFindSkinnedVertex(object, Meshes, vertex, skinned) ?
+		RavenSkinnedPosition(SkinnedVertices, skinned) : input.Position, 1.0);
 	const float3 world = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
 	RavenVoxelizeVarying output;
 	output.Voxel = (world - RavenVoxelize.Origin.xyz) / RavenVoxelize.Origin.w;

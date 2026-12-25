@@ -19,8 +19,8 @@ namespace Raven
 
 	// Device-local vertex and index pools shared by every lit mesh (docs/RendererDesign.md, R6), and a third with the
 	// joints and weights of skinned meshes' vertices (docs/SkeletalAnimationDesign.md, T4).
-	// Rendering thread only. Draws bind the first two once and select a mesh by its ranges. Skinning reads the vertex
-	// pool and writes the skinned copies into ranges of the same pool, so a skinned mesh draws like any other.
+	// Rendering thread only. Draws bind the first two once and select a mesh by its ranges. A fourth pool holds what
+	// skinning writes, a range for each skinned copy, which the vertex programs read (SkinnedVertex.hlsli).
 	class VulkanMeshPool
 	{
 	public:
@@ -36,8 +36,8 @@ namespace Raven
 			std::uint32_t SkinCount = 0;
 		};
 
-		// maxStorageRange is the device's limit on a storage buffer binding, which the vertex pool stays within since
-		// skinning binds all of it.
+		// maxStorageRange is the device's limit on a storage buffer binding, which the pools that skinning and the vertex
+		// programs bind whole stay within.
 		VulkanMeshPool(const VulkanDevice& device, VkDeviceSize maxStorageRange);
 
 		// Copies through a staging buffer, recorded into the per-frame upload batch with no submission or
@@ -49,14 +49,15 @@ namespace Raven
 			std::span<const SkinVertex> skin = {});
 		// Only once the GPU no longer reads the ranges, which retirement of the mesh data ensures (R3).
 		void Free(const Ranges& ranges) noexcept;
-		// A range of vertices whose contents a compute program writes, freed by FreeVertices under the same rule. It
-		// grows the pool like Upload.
-		std::uint32_t ReserveVertices(VulkanUploadBatch& uploads, std::uint32_t count);
-		void FreeVertices(std::uint32_t first, std::uint32_t count) noexcept;
+		// A range of skinned vertices, whose contents a compute program writes, freed by FreeSkinned under the same rule.
+		// It grows its pool like Upload.
+		std::uint32_t ReserveSkinned(VulkanUploadBatch& uploads, std::uint32_t count);
+		void FreeSkinned(std::uint32_t first, std::uint32_t count) noexcept;
 
 		VkBuffer GetVertices() const noexcept { return m_Vertices.Buffer->Get(); }
 		VkBuffer GetIndices() const noexcept { return m_Indices.Buffer->Get(); }
 		VkBuffer GetSkins() const noexcept { return m_Skins.Buffer->Get(); }
+		VkBuffer GetSkinned() const noexcept { return m_Skinned.Buffer->Get(); }
 
 		VulkanMeshPool(const VulkanMeshPool&) = delete;
 		VulkanMeshPool& operator=(const VulkanMeshPool&) = delete;
@@ -83,6 +84,7 @@ namespace Raven
 		Pool m_Vertices;
 		Pool m_Indices;
 		Pool m_Skins;
+		Pool m_Skinned;
 	};
 
 	struct VulkanMeshData

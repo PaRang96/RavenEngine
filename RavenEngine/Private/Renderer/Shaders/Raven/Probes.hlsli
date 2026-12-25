@@ -11,6 +11,7 @@
 #ifndef RAVEN_PROBES_HLSLI
 #define RAVEN_PROBES_HLSLI
 
+#include "Common.hlsli"
 #include "Limits.hlsli"
 
 static const int3 RavenProbeGrid = int3(RAVEN_PROBE_GRID_X, RAVEN_PROBE_GRID_Y, RAVEN_PROBE_GRID_Z);
@@ -19,23 +20,6 @@ static const uint RavenProbesPerCascade = RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_
 static const uint2 RavenProbeTiles = uint2(RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Z, RAVEN_PROBE_GRID_Y * RAVEN_PROBE_CASCADES);
 static const uint RavenIrradianceTile = RAVEN_PROBE_IRRADIANCE + 2;
 static const uint RavenDistanceTile = RAVEN_PROBE_DISTANCE + 2;
-
-// A direction's place on the octahedral map, -1 to 1 on each axis: the upper half (Z up) in the centre diamond, the
-// lower half folded into the corners.
-float2 RavenOctahedralEncode(float3 direction)
-{
-	const float3 n = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
-	const float2 signs = select(n.xy >= 0.0, float2(1.0, 1.0), float2(-1.0, -1.0));
-	return n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * signs;
-}
-
-float3 RavenOctahedralDecode(float2 coordinates)
-{
-	float3 n = float3(coordinates, 1.0 - abs(coordinates.x) - abs(coordinates.y));
-	if (n.z < 0.0)
-		n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, float2(1.0, 1.0), float2(-1.0, -1.0));
-	return normalize(n);
-}
 
 // A cell's slot in its cascade's grid: the cell modulo the grid, never negative. The grid's sides are powers of two
 // (Limits.hlsli), so a mask.

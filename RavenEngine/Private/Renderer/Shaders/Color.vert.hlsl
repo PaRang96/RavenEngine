@@ -3,6 +3,7 @@
 // which moves each vertex by the material's RavenOffset (docs/RenderingContentDesign.md, B0 contract 2).
 
 #include "Raven/Material.hlsli"
+#include "SkinnedVertex.hlsli"
 
 // The view being drawn (docs/VisualQualityDesign.md, T3): 0 is the camera, 1 to 4 the sun's shadow cascades, and
 // from RAVEN_FIRST_LOCAL_SHADOW_VIEW on a local light's shadow tile (V6b), which draw these same objects from the
@@ -22,6 +23,7 @@ struct RavenViewConstants
 // Read for skinned objects only (docs/SkeletalAnimationDesign.md, T6).
 [[vk::binding(RAVEN_SCENE_MESHES, 2)]] StructuredBuffer<RavenMeshData> Meshes;
 [[vk::binding(RAVEN_SCENE_PREVIOUS_POSITIONS, 2)]] ByteAddressBuffer PreviousPositions;
+[[vk::binding(RAVEN_SCENE_SKINNED_VERTICES, 2)]] ByteAddressBuffer SkinnedVertices;
 
 #ifdef RAVEN_OFFSET_BOUND
 // The declared bound, kept in the compiled program as specialization constant 1 so the engine reads
@@ -51,15 +53,20 @@ struct VertexOutput
 	[[vk::location(9)]] float4 PreviousClip : TEXCOORD6;
 };
 
-// A vertex's position in the previous frame, in its object's space: a skinned one moved by itself.
-float3 PreviousPosition(RavenObjectData object, float3 position, uint vertex)
+// Where a skinned vertex was in the previous frame, in its object's space: it moved by itself too.
+float3 PreviousPosition(RavenObjectData object, RavenObjectData previous, float3 position, uint vertex)
 {
-	if ((object.Flags & RAVEN_OBJECT_SKINNED) == 0)
-		return position;
 	const RavenMeshData mesh = Meshes[object.Group];
-	if (mesh.PreviousPositions == 0)
+	const uint own = vertex - uint(mesh.VertexOffset);
+	if ((mesh.Skin & RAVEN_SHARED_SKIN) == 0)
+		return asfloat(PreviousPositions.Load3((mesh.SkinDetail + own) * 12u));
+	// A crowd unit showed another shared skin of the same mesh, which is still kept. Where that one lacks this vertex, or
+	// the unit had a skin of its own, only the unit's movement counts.
+	const RavenMeshData before = Meshes[previous.Group];
+	if (previous.Group == object.Group || (before.Skin & RAVEN_SHARED_SKIN) == 0 || before.VertexOffset != mesh.VertexOffset ||
+		own >= before.SkinDetail)
 		return position;
-	return asfloat(PreviousPositions.Load3((mesh.PreviousPositions - 1u + vertex - uint(mesh.VertexOffset)) * 12u));
+	return RavenSkinnedPosition(SkinnedVertices, (before.Skin & ~RAVEN_SHARED_SKIN) - 1u + own);
 }
 
 // The LOD this instance draws, for the LOD view: the instances of a group's LODs follow each other, a region for each.
@@ -86,12 +93,22 @@ VertexOutput VSMain(VertexInput input, uint vertex : SV_VertexID, uint instance 
 	const uint slot = Visible[instance];
 	const RavenObjectData object = Objects[slot];
 	const RavenMaterialData material = RavenMaterials[object.Material];
+	// Where the vertex was last frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
+	const RavenObjectData previous = PreviousObjects[slot];
+	float3 previousPosition = input.Position;
+	uint skinned;
+	if (RavenFindSkinnedVertex(object, Meshes, vertex, skinned))
+	{
+		const RavenSkinnedVertex moved = RavenLoadSkinnedVertex(SkinnedVertices, skinned);
+		input.Position = moved.Position;
+		input.Normal = moved.Normal;
+		input.Tangent = moved.Tangent;
+		previousPosition = PreviousPosition(object, previous, moved.Position, vertex);
+	}
 	VertexOutput output;
 	const float4 local = float4(input.Position, 1.0);
 	float3 world = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
-	// Where the vertex was last frame, for motion vectors (docs/VisualQualityDesign.md, V-C).
-	const RavenObjectData previous = PreviousObjects[slot];
-	const float4 previousLocal = float4(PreviousPosition(object, input.Position, vertex), 1.0);
+	const float4 previousLocal = float4(previousPosition, 1.0);
 	float3 previousWorld = float3(dot(previous.World[0], previousLocal), dot(previous.World[1], previousLocal),
 		dot(previous.World[2], previousLocal));
 	output.Normal = object.Normal[0].xyz * input.Normal.x + object.Normal[1].xyz * input.Normal.y

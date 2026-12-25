@@ -54,6 +54,9 @@ namespace Raven
 		skin.Reach.reserve(boxes.size());
 		for (const auto& box : boxes)
 			skin.Reach.push_back(box.ToBounds());
+		skin.Lods.push_back({ 0.0f, static_cast<std::uint32_t>(mesh.Vertices.size()) });
+		for (const auto& lod : mesh.Lods)
+			skin.Lods.push_back({ lod.Error, lod.VertexCount });
 		return skin;
 	}
 

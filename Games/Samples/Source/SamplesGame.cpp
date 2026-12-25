@@ -31,6 +31,8 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Component<DemoComponent>();
 	systems.Component<OrderToggleComponent>();
 	systems.Component<PatrolComponent>();
+	systems.Component<BattleClipsComponent>();
+	systems.Component<BattleUnitComponent>();
 	systems.Component<FogOfWarComponent>();
 	systems.Component<VisionComponent>();
 
@@ -48,6 +50,7 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Action({ PlayContext, ContinueAction, ActionKind::Button, next });
 
 	systems.Add({ "Patrol", SystemPhase::FixedUpdate, 0, &PatrolSystem });
+	systems.Add({ "BattleUnits", SystemPhase::FixedUpdate, 1, &BattleUnitSystem });
 	systems.Add({ "FreeFly", SystemPhase::Update, 0, &FreeFlySystem });
 	systems.Add({ "OrbitCamera", SystemPhase::Update, 0, &OrbitCameraSystem });
 	systems.Add({ "MeshRotation", SystemPhase::Update, 10, &MeshRotationSystem });

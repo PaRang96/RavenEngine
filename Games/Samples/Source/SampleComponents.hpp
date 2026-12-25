@@ -118,6 +118,25 @@ namespace Samples
 		RAVEN_COMPONENT(Samples::PatrolComponent, Center, Radius, Speed, Angle);
 	};
 
+	// The clips the Battle scene's units play in turn (docs/CrowdsDesign.md, CR3), one per scene: some go round for a
+	// while, the others play once.
+	struct BattleClipsComponent : Raven::ECS::Component
+	{
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 6> Rounds{};
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 6> Once{};
+		RAVEN_COMPONENT(Samples::BattleClipsComponent, Rounds, Once);
+	};
+
+	// A Battle unit, which stands for a fighting one until CR7 brings the fight: it keeps changing clips at random.
+	struct BattleUnitComponent : Raven::ECS::Component
+	{
+		// Its own random numbers.
+		std::uint32_t Random = 1;
+		// Seconds until it changes a clip that goes round.
+		float Remaining = 0.0f;
+		RAVEN_COMPONENT(Samples::BattleUnitComponent, Random, Remaining);
+	};
+
 	// One per scene: Overlook's fog of war (docs/VisualQualityDesign.md, V8, the screen mask). A square of ground, cut
 	// into cells, that the units with a VisionComponent see; the rest is explored ground, dimmed and grayed.
 	struct FogOfWarComponent : Raven::ECS::Component

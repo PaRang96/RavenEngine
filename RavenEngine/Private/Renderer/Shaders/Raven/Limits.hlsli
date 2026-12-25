@@ -157,14 +157,20 @@
 #define RAVEN_OBJECT_NO_SHADOW 4
 #define RAVEN_OBJECT_SHADOW_ONLY 8
 #define RAVEN_OBJECT_SKINNED 32
+// In a mesh entry's Skin (GpuScene.hlsli): the skin is one its objects share (docs/CrowdsDesign.md, CR3).
+#define RAVEN_SHARED_SKIN 0x80000000u
+// A skinned mesh's Flags (Skinning.comp.hlsl): its copy holds nothing yet, and it is a shared skin, whose earlier positions
+// nobody reads.
+#define RAVEN_SKINNING_FIRST 1
+#define RAVEN_SKINNING_SHARED 2
 
 // Byte offsets within a vertex of the mesh pool (ColorVertex), for the skinning program (Skinning.comp.hlsl).
 #define RAVEN_VERTEX_STRIDE 60
 #define RAVEN_VERTEX_POSITION 0
-#define RAVEN_VERTEX_COLOR 12
 #define RAVEN_VERTEX_NORMAL 24
-#define RAVEN_VERTEX_UV 36
 #define RAVEN_VERTEX_TANGENT 44
+// Bytes of a skinned vertex (SkinnedVertex.hlsli).
+#define RAVEN_SKINNED_STRIDE 20
 // The skinning program's groups: vertices in each, and how many the dispatch has across, the rest of them down, since
 // a device may take no more than 65,535 along one axis.
 #define RAVEN_SKINNING_GROUP 64

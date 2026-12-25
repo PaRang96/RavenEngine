@@ -22,6 +22,7 @@ namespace Raven
 		constexpr std::uint32_t InitialVertices = 1u << 16;
 		constexpr std::uint32_t InitialIndices = 1u << 18;
 		constexpr std::uint32_t InitialSkins = 1u << 14;
+		constexpr std::uint32_t InitialSkinned = 1u << 14;
 
 		void CheckIndices(std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices)
 		{
@@ -180,8 +181,8 @@ namespace Raven
 		void RecordGrowth(const VulkanDeviceCommands& vk, VkCommandBuffer commands, std::span<const VulkanMeshPool::Pool> pools,
 			std::span<const Outgrown> outgrown)
 		{
-			// Earlier uploads and frames may still write or read the pools, including freed ranges; skinning reads and
-			// writes the vertex pool.
+			// Earlier uploads and frames may still write or read the pools, including freed ranges; skinning reads the
+			// vertices and writes the skinned ones.
 			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR |
 				VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT_KHR,
 				VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
@@ -246,6 +247,9 @@ namespace Raven
 			std::numeric_limits<std::uint32_t>::max(), InitialIndices);
 		m_Skins = CreatePool(device, sizeof(SkinVertex), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 			within(sizeof(SkinVertex), std::numeric_limits<std::uint32_t>::max()), InitialSkins);
+		// A mesh entry names a skinned vertex in 31 bits.
+		m_Skinned = CreatePool(device, RAVEN_SKINNED_STRIDE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			within(RAVEN_SKINNED_STRIDE, static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())), InitialSkinned);
 	}
 
 	VulkanMeshPool::Ranges VulkanMeshPool::Upload(VulkanUploadBatch& uploads, std::span<const ColorVertex> vertices,
@@ -304,9 +308,9 @@ namespace Raven
 		return { static_cast<std::int32_t>(first[0]), counts[0], first[1], counts[1], first[2], counts[2] };
 	}
 
-	std::uint32_t VulkanMeshPool::ReserveVertices(VulkanUploadBatch& uploads, std::uint32_t count)
+	std::uint32_t VulkanMeshPool::ReserveSkinned(VulkanUploadBatch& uploads, std::uint32_t count)
 	{
-		std::array<Pool, 1> pools{ m_Vertices };
+		std::array<Pool, 1> pools{ m_Skinned };
 		std::array<Outgrown, 1> outgrown;
 		const auto first = Allocate(m_DeviceOwner, pools[0], count, outgrown[0]);
 		if (outgrown[0].Buffer)
@@ -316,13 +320,13 @@ namespace Raven
 			RecordGrowth(m_DeviceOwner.GetCommands(), commands, pools, outgrown);
 			RecordCopied(m_DeviceOwner.GetCommands(), commands);
 		}
-		m_Vertices = std::move(pools[0]);
+		m_Skinned = std::move(pools[0]);
 		return first;
 	}
 
-	void VulkanMeshPool::FreeVertices(std::uint32_t first, std::uint32_t count) noexcept
+	void VulkanMeshPool::FreeSkinned(std::uint32_t first, std::uint32_t count) noexcept
 	{
-		TryGiveBack(m_Vertices, { first, count });
+		TryGiveBack(m_Skinned, { first, count });
 	}
 
 	void VulkanMeshPool::Free(const Ranges& ranges) noexcept

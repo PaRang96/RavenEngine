@@ -26,6 +26,7 @@ namespace Raven
 	inline constexpr std::uint32_t RavenSceneMaterialValuesBinding = 7;
 	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
 	inline constexpr std::uint32_t RavenScenePreviousPositionsBinding = 9;
+	inline constexpr std::uint32_t RavenSceneSkinnedVerticesBinding = 10;
 	class VulkanSkinning;
 	class VulkanUploadRing;
 	struct VulkanMeshData;
@@ -172,24 +173,29 @@ namespace Raven
 			// 0 for a group without a mesh.
 			std::uint32_t LodCount = 0;
 			std::int32_t VertexOffset = 0;
-			// The group's first indirect command (B0 contract 3), the full mesh's; its simpler LODs' follow.
+			// The first indirect command of its mesh (B0 contract 3), the full mesh's; its simpler LODs' follow. Groups that
+			// differ only in their skin share them.
 			std::uint32_t CommandIndex = 0;
-			// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
-			std::uint32_t PreviousPositions = 0;
+			// RavenMeshData's words of the same names (GpuScene.hlsli).
+			std::uint32_t Skin = 0;
 			// The bounds in the object's space: a skinned mesh's change with its pose (SkinnedMesh::Bounds).
 			Vec4 Center;
 			Vec3 HalfExtent;
-			std::uint32_t Padding = 0;
+			std::uint32_t SkinDetail = 0;
 			// MeshLod::Error of each simpler LOD.
 			std::array<float, RAVEN_MESH_LODS - 1> LodErrors{};
 		};
 
-		// One indirect command: a LOD of a group's mesh.
+		// One indirect command: a LOD of a mesh, for every group with the same pipeline.
 		struct Command
 		{
-			std::uint32_t Group = 0;
+			// The mesh's full LOD's command, which holds the objects below.
+			std::uint32_t First = 0;
 			std::uint32_t FirstIndex = 0;
 			std::uint32_t IndexCount = 0;
+			std::int32_t VertexOffset = 0;
+			// The objects of its groups, counted anew for each template.
+			std::uint32_t Objects = 0;
 		};
 
 		// A device-local buffer that grows by replacement; the old one is retired (R3).
@@ -261,8 +267,8 @@ namespace Raven
 		void PlanLayout(const RenderWorld::State& world, const MeshResolver& resolveMesh);
 		// The mesh table entry of a group whose commands start at `command`.
 		MeshEntry EntryOf(const DrawGroup& group, std::uint32_t command, const MeshResolver& resolveMesh) const;
-		// Points the skinned groups' entries at this frame's vertices and bounds. True when a command must change.
-		bool PlanSkins(const RenderWorld::State& world, const MeshResolver& resolveMesh, const VulkanSkinning& skinning);
+		// Points the skinned groups' entries at this frame's vertices and bounds.
+		void PlanSkins(const RenderWorld::State& world, const MeshResolver& resolveMesh, const VulkanSkinning& skinning);
 		// Fills Changes for the planned world, after the mesh table follows it.
 		void PlanChanges(const RenderWorld::State& world);
 		// The world-space box of an object as its record and its group's mesh place it; empty (Min above Max) for a
@@ -281,6 +287,7 @@ namespace Raven
 		Storage m_Previous;
 		// The skinned vertices' previous positions, as VulkanSkinning last handed them over.
 		std::shared_ptr<const VulkanBuffer> m_PreviousPositions;
+		VkBuffer m_SkinnedVertices = VK_NULL_HANDLE;
 		Storage m_Materials;
 		// The material shaders' parameter values (B0 contract 1).
 		Storage m_Values;
@@ -296,7 +303,7 @@ namespace Raven
 		// between plans and are rebuilt only when their revisions change.
 		RenderWorld::State* m_World = nullptr;
 		std::vector<MeshEntry> m_MeshTable;
-		// The groups that draw, in command order, and their commands: one for each LOD of a group's mesh.
+		// The groups that draw, by pipeline, and their commands: one for each LOD of a pipeline's meshes.
 		std::vector<std::uint32_t> m_CommandGroups;
 		std::vector<Command> m_Commands;
 		// The groups of skinned objects, whose entries follow every frame's pose.

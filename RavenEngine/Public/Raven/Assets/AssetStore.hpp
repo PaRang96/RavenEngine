@@ -54,8 +54,8 @@ namespace Raven
 		RAVEN_API const MaterialShader* GetMaterialShader() const noexcept;
 		// A skeleton asset's joints and rest pose, and an animation asset's compressed clip; null for other kinds and
 		// before they load (docs/SkeletalAnimationDesign.md, T1, A2).
-		RAVEN_API std::shared_ptr<const ModelSkeleton> GetSkeleton() const noexcept;
-		RAVEN_API std::shared_ptr<const AnimationClip> GetAnimation() const noexcept;
+		RAVEN_API const std::shared_ptr<const ModelSkeleton>& GetSkeleton() const noexcept;
+		RAVEN_API const std::shared_ptr<const AnimationClip>& GetAnimation() const noexcept;
 		// The joints a skinned mesh's vertices follow (A3); null for a static mesh and other kinds.
 		RAVEN_API const std::shared_ptr<const ModelSkin>& GetSkin() const noexcept;
 		// Changes with every reload committed to the asset, and when a background load arrives; holders

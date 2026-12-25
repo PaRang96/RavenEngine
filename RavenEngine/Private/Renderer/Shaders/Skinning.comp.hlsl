@@ -1,17 +1,18 @@
-// Skins the frame's characters (docs/SkeletalAnimationDesign.md, A3): each mesh's stored vertices, moved by this
-// frame's palette, go into the character's own range of the mesh pool, where every pass draws them like any other mesh.
+// Skins the frame's characters (docs/SkeletalAnimationDesign.md, A3): each mesh's stored vertices, moved by a palette, go
+// into a range of the skinned vertices, where every pass's vertex program finds them (SkinnedVertex.hlsli).
 // Where the vertices were in the last frame is kept for the motion vectors. One dispatch covers every mesh: a group
 // skins up to RAVEN_SKINNING_GROUP vertices of one of them.
-#include "Raven/Limits.hlsli"
+#include "SkinnedVertex.hlsli"
 
-// The mesh pool's vertices: the mesh's own and the skinned copy, RAVEN_VERTEX_* apart.
-[[vk::binding(0, 0)]] RWByteAddressBuffer Vertices;
+// The mesh pool's vertices, RAVEN_VERTEX_* apart.
+[[vk::binding(0, 0)]] ByteAddressBuffer Vertices;
 // SkinVertex: four palette entries, then their weights in 255ths, one byte each.
 [[vk::binding(1, 0)]] ByteAddressBuffer Skins;
 // The frame's upload ring: the palettes' SkinMatrix rows, a RavenSkinnedMesh per mesh, and each group's mesh.
 [[vk::binding(2, 0)]] ByteAddressBuffer Upload;
 // float3 each.
 [[vk::binding(3, 0)]] RWByteAddressBuffer PreviousPositions;
+[[vk::binding(4, 0)]] RWByteAddressBuffer SkinnedVertices;
 
 // VulkanSkinning.cpp's SkinnedMeshRecord.
 struct RavenSkinnedMesh
@@ -24,8 +25,8 @@ struct RavenSkinnedMesh
 	// The palette's byte offset in the ring.
 	uint MatrixOffset;
 	uint VertexCount;
-	// 1 when the copy holds nothing yet: the constant parts are written too, and the vertices have not moved.
-	uint First;
+	// RAVEN_SKINNING_* bits. While the copy holds nothing, the vertices have not moved.
+	uint Flags;
 	uint FirstGroup;
 };
 
@@ -52,7 +53,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint thread : SV_GroupIndex)
 	if (vertex >= mesh.VertexCount)
 		return;
 	const uint source = (mesh.Source + vertex) * RAVEN_VERTEX_STRIDE;
-	const uint target = (mesh.Target + vertex) * RAVEN_VERTEX_STRIDE;
+	const uint target = mesh.Target + vertex;
 	const uint2 influences = Skins.Load2((mesh.Skin + vertex) * 8u);
 	// The weighted palette rows; the weights sum to 255.
 	float3x4 moved = (float3x4)0;
@@ -66,29 +67,23 @@ void CSMain(uint3 groupId : SV_GroupID, uint thread : SV_GroupIndex)
 			asfloat(Upload.Load4(matrixOffset + 32u)));
 		moved += joint * (weight / 255.0);
 	}
-	const float3 position = mul(moved, float4(asfloat(Vertices.Load3(source + RAVEN_VERTEX_POSITION)), 1.0));
+	RavenSkinnedVertex skinned;
+	skinned.Position = mul(moved, float4(asfloat(Vertices.Load3(source + RAVEN_VERTEX_POSITION)), 1.0));
 
 	// The skinned copy still holds the last frame's position.
-	const uint3 before = mesh.First != 0 ? asuint(position) : Vertices.Load3(target + RAVEN_VERTEX_POSITION);
-	PreviousPositions.Store3((mesh.Previous + vertex) * 12u, before);
-	Vertices.Store3(target + RAVEN_VERTEX_POSITION, asuint(position));
+	if ((mesh.Flags & RAVEN_SKINNING_SHARED) == 0)
+		PreviousPositions.Store3((mesh.Previous + vertex) * 12u, (mesh.Flags & RAVEN_SKINNING_FIRST) != 0 ?
+			asuint(skinned.Position) : SkinnedVertices.Load3(target * RAVEN_SKINNED_STRIDE));
 
 	// Directions turn with the joints. The linear part serves normals too, which is exact while joints do not stretch a
 	// mesh unevenly; one that collapses to nothing keeps its own direction.
 	const float3 storedNormal = asfloat(Vertices.Load3(source + RAVEN_VERTEX_NORMAL));
 	const float3 normal = mul((float3x3)moved, storedNormal);
 	const float normalLength2 = dot(normal, normal);
-	Vertices.Store3(target + RAVEN_VERTEX_NORMAL,
-		asuint(normalLength2 > 0.0 ? normal * rsqrt(normalLength2) : storedNormal));
+	skinned.Normal = normalLength2 > 0.0 ? normal * rsqrt(normalLength2) : storedNormal;
 	const float4 storedTangent = asfloat(Vertices.Load4(source + RAVEN_VERTEX_TANGENT));
 	const float3 tangent = mul((float3x3)moved, storedTangent.xyz);
 	const float tangentLength2 = dot(tangent, tangent);
-	Vertices.Store4(target + RAVEN_VERTEX_TANGENT,
-		asuint(float4(tangentLength2 > 0.0 ? tangent * rsqrt(tangentLength2) : storedTangent.xyz, storedTangent.w)));
-
-	if (mesh.First != 0)
-	{
-		Vertices.Store3(target + RAVEN_VERTEX_COLOR, Vertices.Load3(source + RAVEN_VERTEX_COLOR));
-		Vertices.Store2(target + RAVEN_VERTEX_UV, Vertices.Load2(source + RAVEN_VERTEX_UV));
-	}
+	skinned.Tangent = float4(tangentLength2 > 0.0 ? tangent * rsqrt(tangentLength2) : storedTangent.xyz, storedTangent.w);
+	RavenStoreSkinnedVertex(SkinnedVertices, target, skinned);
 }

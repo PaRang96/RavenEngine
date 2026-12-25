@@ -27,9 +27,12 @@ namespace Raven::ECS
 		float FadeFromTime = 0.0f;
 		float FadeElapsed = 0.0f;
 		float FadeLength = 0.0f;
+		// Always posed for itself, smoothly and with its crossfades, however small it is on screen. The engine does that
+		// anyway for the characters that are large there; the others share their poses (docs/CrowdsDesign.md, CR3).
+		bool Hero = false;
 
 		RAVEN_COMPONENT(Raven::ECS::AnimatorComponent, Skeleton, Clip, Time, Speed, Loop, FadeFrom, FadeFromTime,
-			FadeElapsed, FadeLength);
+			FadeElapsed, FadeLength, Hero);
 	};
 
 	// Starts `clip` from its beginning, fading over `fadeSeconds` from what plays now (at once for 0, or when nothing

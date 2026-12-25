@@ -314,7 +314,7 @@ Direction: cost follows what is on screen and what differs, not the number of un
 - [x] CR0: the design note and the owner's decisions; the Battle scene and its harness, with today's numbers recorded. *Built 2026-12-25 ([record](docs/CrowdsDesign.md#5-the-battle-scene-and-its-harness-cr0)); a specialist's answers are still welcome.*
 - [x] CR1: one run of the frozen 5,000 at about 400 and about 120 triangles, to confirm that cost follows triangles. *Passed 2026-12-25 ([results](docs/CrowdsDesign.md#1-first-results)).*
 - [x] CR2: LODs and merged parts at import; the LOD picked on the GPU per view; artist-made LODs. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#6-cr2-lods-built-2026-12-25)).*
-- [ ] CR3: the pose cache and the three tiers; compact skinning output.
+- [x] CR3: the pose cache and the three tiers; compact skinning output. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#7-cr3-shared-poses-built-2026-12-25)).*
 - [ ] CR4: the shadow rule for small casters; crowd units out of GI's copy. *Stage 1 exit: the Battle scene without simulation inside every GPU row below.*
 - [ ] CR5: the crowd backend, as a CPU benchmark first (beside CR2 to CR4), then behind `MoverComponent`.
 - [ ] CR6: group paths on a walkable grid; the ground-height query.

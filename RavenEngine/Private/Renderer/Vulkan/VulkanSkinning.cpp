@@ -18,13 +18,12 @@ namespace Raven
 {
 	namespace
 	{
-		// The program reads and writes the vertices by these offsets.
+		// The program reads the vertices by these offsets.
 		static_assert(RAVEN_VERTEX_STRIDE == sizeof(ColorVertex) && RAVEN_VERTEX_POSITION == offsetof(ColorVertex, Position) &&
-			RAVEN_VERTEX_COLOR == offsetof(ColorVertex, Color) && RAVEN_VERTEX_NORMAL == offsetof(ColorVertex, Normal) &&
-			RAVEN_VERTEX_UV == offsetof(ColorVertex, UV) && RAVEN_VERTEX_TANGENT == offsetof(ColorVertex, Tangent));
+			RAVEN_VERTEX_NORMAL == offsetof(ColorVertex, Normal) && RAVEN_VERTEX_TANGENT == offsetof(ColorVertex, Tangent));
 
 		// Bindings of Skinning.comp.hlsl's set.
-		enum Binding : std::uint32_t { VertexPool = 0, SkinPool = 1, Ring = 2, PreviousPositions = 3, Count = 4 };
+		enum Binding : std::uint32_t { VertexPool = 0, SkinPool = 1, Ring = 2, PreviousPositions = 3, Skinned = 4, Count = 5 };
 
 		// Skinning.comp.hlsl's push constants.
 		struct SkinningConstants
@@ -51,13 +50,13 @@ namespace Raven
 	};
 
 	VulkanSkinning::Vertices::Vertices(VulkanMeshPool& pool, VulkanUploadBatch& uploads, std::uint32_t count)
-		: Pool(pool), Count(count), First(pool.ReserveVertices(uploads, count))
+		: Pool(pool), Count(count), First(pool.ReserveSkinned(uploads, count))
 	{
 	}
 
 	VulkanSkinning::Vertices::~Vertices()
 	{
-		Pool.FreeVertices(First, Count);
+		Pool.FreeSkinned(First, Count);
 	}
 
 	VulkanSkinning::VulkanSkinning(const VulkanDevice& device, VulkanFrameTimeline& timeline, VulkanMeshPool& pool,
@@ -156,6 +155,7 @@ namespace Raven
 		{
 			m_Timeline.Retire(std::move(m_Pipeline));
 			m_Pipeline = std::move(next);
+			m_Refill = true;
 		});
 	}
 
@@ -184,9 +184,16 @@ namespace Raven
 		if (instance.Range)
 			m_Timeline.Retire(std::move(instance.Range));
 		instance = { entity, mesh.Id, nullptr, false, false };
+		instance.Range = ReserveRange(uploads, mesh.Ranges.VertexCount);
+		return instance.Range ? &instance : nullptr;
+	}
+
+	std::shared_ptr<const VulkanSkinning::Vertices> VulkanSkinning::ReserveRange(VulkanUploadBatch& uploads,
+		std::uint32_t vertices)
+	{
 		try
 		{
-			instance.Range = std::make_shared<const Vertices>(m_Pool, uploads, mesh.Ranges.VertexCount);
+			return std::make_shared<const Vertices>(m_Pool, uploads, vertices);
 		}
 		catch (const DataError& error)
 		{
@@ -194,10 +201,58 @@ namespace Raven
 				Log(LogLevel::Warning, std::string("Skinning: characters stay in their bind pose: ") + error.what());
 			return nullptr;
 		}
-		return &instance;
 	}
 
-	void VulkanSkinning::Plan(const RenderWorld::State* world, const MeshResolver& resolveMesh, VulkanUploadBatch& uploads)
+	void VulkanSkinning::AddMesh(const VulkanMeshData& mesh, std::uint32_t target, std::uint32_t previous,
+		std::uint32_t firstMatrix, std::uint32_t vertices, std::uint32_t flags)
+	{
+		m_Meshes.push_back({ static_cast<std::uint32_t>(mesh.Ranges.VertexOffset), target, mesh.Ranges.FirstSkin, previous,
+			static_cast<std::uint32_t>(firstMatrix * sizeof(SkinMatrix)), vertices, flags,
+			static_cast<std::uint32_t>(m_Groups.size()) });
+		m_Groups.insert(m_Groups.end(), (vertices + RAVEN_SKINNING_GROUP - 1) / RAVEN_SKINNING_GROUP,
+			static_cast<std::uint32_t>(m_Meshes.size() - 1));
+	}
+
+	void VulkanSkinning::PlanShared(RenderWorld::State& world, const MeshResolver& resolveMesh, VulkanUploadBatch& uploads)
+	{
+		auto& skins = world.Skins.Shared;
+		for (std::size_t place = skins.size(); place < m_Shared.size(); ++place)
+			if (m_Shared[place].Range)
+				m_Timeline.Retire(std::move(m_Shared[place].Range));
+		m_Shared.resize(skins.size());
+		for (std::size_t place = 0; place < skins.size(); ++place)
+		{
+			auto& skin = skins[place];
+			auto& shared = m_Shared[place];
+			shared.Planned = false;
+			if (shared.Id != skin.Id)
+			{
+				// Submitted frames may still draw the skin the place held (R3).
+				if (shared.Range)
+					m_Timeline.Retire(std::move(shared.Range));
+				shared = { skin.Id, nullptr, false, false };
+			}
+			// Another world drawn in between may have taken the place, so this one's note that it is held no longer counts.
+			skin.Filled = skin.Filled && shared.Filled;
+			if (skin.Id == 0 || skin.MatrixCount == 0)
+				continue;
+			const auto* mesh = resolveMesh ? resolveMesh(skin.Mesh) : nullptr;
+			if (!mesh || mesh->PaletteSize == 0 || mesh->PaletteSize > skin.MatrixCount || skin.VertexCount > mesh->Ranges.VertexCount)
+				continue;
+			if (!shared.Range && !(shared.Range = ReserveRange(uploads, skin.VertexCount)))
+				continue;
+			shared.Planned = true;
+			AddMesh(*mesh, shared.Range->First, 0, skin.FirstMatrix, skin.VertexCount,
+				RAVEN_SKINNING_FIRST | RAVEN_SKINNING_SHARED);
+		}
+		// Asked again next frame; until then the places draw what they hold.
+		if (std::exchange(m_Refill, false))
+			for (std::size_t place = 0; place < skins.size(); ++place)
+				if (!m_Shared[place].Planned)
+					skins[place].Filled = false;
+	}
+
+	void VulkanSkinning::Plan(RenderWorld::State* world, const MeshResolver& resolveMesh, VulkanUploadBatch& uploads)
 	{
 		m_Targets.clear();
 		m_Meshes.clear();
@@ -227,13 +282,10 @@ namespace Raven
 			if (!instance)
 				continue;
 			instance->Planned = true;
-			target = Target{ static_cast<std::int32_t>(instance->Range->First), previous };
+			target = Target{ instance->Range->First, previous };
 			const auto count = mesh->Ranges.VertexCount;
-			m_Meshes.push_back({ static_cast<std::uint32_t>(mesh->Ranges.VertexOffset), instance->Range->First,
-				mesh->Ranges.FirstSkin, previous, static_cast<std::uint32_t>(skinned.FirstMatrix * sizeof(SkinMatrix)), count,
-				instance->Filled ? 0u : 1u, static_cast<std::uint32_t>(m_Groups.size()) });
-			m_Groups.insert(m_Groups.end(), (count + RAVEN_SKINNING_GROUP - 1) / RAVEN_SKINNING_GROUP,
-				static_cast<std::uint32_t>(m_Meshes.size() - 1));
+			AddMesh(*mesh, instance->Range->First, previous, skinned.FirstMatrix, count,
+				instance->Filled ? 0u : RAVEN_SKINNING_FIRST);
 			previous += count;
 		}
 		std::erase_if(m_Instances, [this](auto& entry)
@@ -243,12 +295,20 @@ namespace Raven
 			m_Timeline.Retire(std::move(entry.second.Range));
 			return true;
 		});
+		PlanShared(*world, resolveMesh, uploads);
 		ReservePrevious(previous);
 	}
 
 	const VulkanSkinning::Target* VulkanSkinning::GetTarget(std::uint32_t mesh) const noexcept
 	{
 		return mesh < m_Targets.size() && m_Targets[mesh] ? &*m_Targets[mesh] : nullptr;
+	}
+
+	std::optional<std::uint32_t> VulkanSkinning::GetShared(std::uint32_t place) const noexcept
+	{
+		if (place >= m_Shared.size() || !(m_Shared[place].Filled || m_Shared[place].Planned))
+			return std::nullopt;
+		return m_Shared[place].Range->First;
 	}
 
 	VkDeviceSize VulkanSkinning::GetPlannedBytes() const noexcept
@@ -275,7 +335,8 @@ namespace Raven
 			VkDescriptorBufferInfo{ m_Pool.GetVertices(), 0, VK_WHOLE_SIZE },
 			VkDescriptorBufferInfo{ m_Pool.GetSkins(), 0, VK_WHOLE_SIZE },
 			VkDescriptorBufferInfo{ ring.Get(), 0, VK_WHOLE_SIZE },
-			VkDescriptorBufferInfo{ m_Previous->Get(), 0, VK_WHOLE_SIZE }
+			VkDescriptorBufferInfo{ m_Previous->Get(), 0, VK_WHOLE_SIZE },
+			VkDescriptorBufferInfo{ m_Pool.GetSkinned(), 0, VK_WHOLE_SIZE }
 		};
 		std::array<VkWriteDescriptorSet, Count> writes{};
 		for (std::uint32_t binding = 0; binding < Count; ++binding)
@@ -295,8 +356,7 @@ namespace Raven
 		if (m_Meshes.empty())
 			return;
 		const auto& vk = m_DeviceOwner.GetCommands();
-		constexpr VkPipelineStageFlags2KHR drawing = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT_KHR |
-			VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR;
+		constexpr VkPipelineStageFlags2KHR drawing = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR;
 		// Earlier frames on this queue may still draw the ranges, and skinned what the ranges hold.
 		RecordMemoryBarrier(vk, commands, drawing | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
@@ -310,12 +370,17 @@ namespace Raven
 		vkCmdDispatch(commands, std::min<std::uint32_t>(groups, RAVEN_SKINNING_ACROSS),
 			(groups + RAVEN_SKINNING_ACROSS - 1) / RAVEN_SKINNING_ACROSS, 1);
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR, drawing,
-			VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR);
+			VK_ACCESS_2_SHADER_READ_BIT_KHR);
 	}
 
 	void VulkanSkinning::Commit() noexcept
 	{
 		for (auto& [index, instance] : m_Instances)
 			instance.Filled = instance.Filled || instance.Planned;
+		if (!m_World)
+			return;
+		for (std::size_t place = 0; place < m_Shared.size() && place < m_World->Skins.Shared.size(); ++place)
+			if (m_Shared[place].Planned && m_World->Skins.Shared[place].Id == m_Shared[place].Id)
+				m_Shared[place].Filled = m_World->Skins.Shared[place].Filled = true;
 	}
 }

@@ -73,6 +73,6 @@ namespace Raven
 	{
 		for (const auto& posed : poses.GetPosed())
 			if (const auto* world = scene.FindComponent<ECS::WorldTransformComponent>(posed.Entity))
-				AddSkeletonLines(*posed.Skeleton, posed.Joints, world->World, lines);
+				AddSkeletonLines(**posed.Skeleton, posed.Joints, world->World, lines);
 	}
 }

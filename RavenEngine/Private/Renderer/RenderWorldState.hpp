@@ -170,9 +170,14 @@ namespace Raven
 	{
 		DrawPipelineKey Pipeline;
 		MeshHandle Mesh;
-		// A skinned object draws vertices of its own, so it is alone in its group: its entity's index + 1. 0 for the
-		// groups that share a mesh (docs/SkeletalAnimationDesign.md, A3).
+		// 0 for the groups that draw a mesh as it is stored. An object skinned for itself is alone in its group: its
+		// entity's index + 1 (docs/SkeletalAnimationDesign.md, A3). The objects showing a shared skin are one group:
+		// SharedSkinBit and its place in SkinFrame::Shared (docs/CrowdsDesign.md, CR3).
+		static constexpr std::uint32_t SharedSkinBit = 0x80000000u;
 		std::uint32_t Skin = 0;
+
+		bool IsShared() const noexcept { return (Skin & SharedSkinBit) != 0; }
+		std::uint32_t GetPlace() const noexcept { return Skin & ~SharedSkinBit; }
 
 		bool operator==(const DrawGroupKey&) const = default;
 	};
@@ -188,11 +193,12 @@ namespace Raven
 		}
 	};
 
-	// One draw group: the objects of one (pipeline, mesh), or one skinned object, drawn by one indirect command.
+	// One draw group: the objects of one (pipeline, mesh, skin), drawn by one indirect command for each LOD.
 	struct DrawGroup
 	{
 		DrawGroupKey Key;
-		// Live objects; a retired group has none and sits on the free list.
+		// Live objects; a retired group has none and sits on the free list. A shared skin's group stays without any while
+		// the skin is kept: units pass through it many times a second, and their motion vectors name the group they left.
 		std::uint32_t Count = 0;
 		// How far its material's vertex offset may move a vertex, in metres; culling grows by it.
 		float OffsetBound = 0.0f;
@@ -305,7 +311,8 @@ namespace Raven
 		// The frame's skinned meshes (docs/SkeletalAnimationDesign.md, A3), which SkinnedMeshes::Update writes before
 		// Sync; Sync moves their objects into groups of their own and back.
 		SkinFrame Skins;
-		// Per entity index, its position in Skins.Meshes as of the last Sync, or NoSlot.
+		// Per entity index, its position in SkinnedEntities as of the last Sync, or NoSlot: Skins.Meshes first, then
+		// Skins.Wearers.
 		std::vector<std::uint32_t> SkinOfIndex;
 		// The entities SkinOfIndex names, and those it named before; both kept so a steady scene allocates nothing.
 		std::vector<ECS::Entity> SkinnedEntities;

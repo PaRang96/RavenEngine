@@ -193,6 +193,8 @@ namespace Raven
 		PoseStore poses;
 		// The meshes those poses move, written into the render world (A3).
 		SkinnedMeshes skins;
+		PoseTiers tiers;
+		tiers.HeroPixels = config.HeroPixels.value_or(tiers.HeroPixels);
 		std::vector<DebugLineVertex> jointLines;
 		bool jointView = false;
 		// The engine's records in user data and settings files, registered on the host's registry like the game's.
@@ -640,7 +642,8 @@ namespace Raven
 						const bool running = session.IsPlaying() && !session.IsSimulationPaused();
 						const float lag = running ?
 							static_cast<float>((1.0 - gameplay.GetAlpha()) * gameplay.GetStepSeconds()) : 0.0f;
-						poses.Update(scene, session.GetRegistry(), &workers, lag);
+						tiers.Hold = skins.GetHold();
+						poses.Update(scene, session.GetRegistry(), &workers, lag, tiers, activeRender.GetState().Skins.View);
 						skins.Update(scene, session.GetRegistry(), poses, activeRender.GetState().Skins, &workers);
 					});
 					boundary.Run(StageBoundary::Extract, [&] { session.Extract(activeRender, &workers); });

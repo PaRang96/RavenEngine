@@ -43,13 +43,17 @@ struct RavenMeshData
 	// The mesh's LODs (docs/CrowdsDesign.md, CR2), the full mesh first; 0 for a group that draws nothing.
 	uint LodCount;
 	int VertexOffset;
-	// The full mesh's indirect command, followed by one for each simpler LOD; commands are contiguous per pipeline.
+	// The full mesh's indirect command, followed by one for each simpler LOD; commands are contiguous per pipeline. Groups
+	// that differ only in their skin share them.
 	uint CommandIndex;
-	// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
-	uint PreviousPositions;
+	// The first of the group's skinned vertices (SkinnedVertex.hlsli), plus 1, with RAVEN_SHARED_SKIN when its objects
+	// share them; 0 for a group that draws its mesh as stored.
+	uint Skin;
 	float4 Center;
 	float3 HalfExtent;
-	uint Padding;
+	// A shared skin: how many vertices it has, those of the LODs it was skinned for. A skin of one object: its first
+	// element of the previous positions.
+	uint SkinDetail;
 	// How far each simpler LOD strays from the full mesh, in the object's space.
 	float4 LodErrors;
 };
@@ -79,5 +83,7 @@ struct RavenDrawCommand
 // Skinned vertices' positions in the previous frame, float3 each in their object's space, for motion vectors
 // (docs/SkeletalAnimationDesign.md, T6).
 #define RAVEN_SCENE_PREVIOUS_POSITIONS 9
+// The skinned vertices (SkinnedVertex.hlsli).
+#define RAVEN_SCENE_SKINNED_VERTICES 10
 
 #endif

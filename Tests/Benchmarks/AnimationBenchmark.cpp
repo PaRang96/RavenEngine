@@ -125,8 +125,8 @@ int main()
 		for (std::uint32_t index = 0; index < Characters; ++index)
 		{
 			PoseRequest request;
-			request.Skeleton = skeleton;
-			request.Clip = walk;
+			request.Skeleton = &skeleton;
+			request.Clip = walk.get();
 			request.Binding = walkBinding;
 			request.Time = AdvanceClipTime(0.0f, static_cast<float>(index) * 0.137f, walk->Compressed.Duration(), true);
 			plain.push_back(request);
@@ -134,7 +134,7 @@ int main()
 		auto fading = plain;
 		for (std::size_t index = 0; index < fading.size(); index += 2)
 		{
-			fading[index].FadeFrom = run;
+			fading[index].FadeFrom = run.get();
 			fading[index].FadeBinding = runBinding;
 			fading[index].Weight = 0.5f;
 		}

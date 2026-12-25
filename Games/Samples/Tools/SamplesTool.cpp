@@ -956,7 +956,7 @@ namespace
 
 	// The Battle scene (docs/CrowdsDesign.md, CR0): two armies of Knights facing each other, 5,000 units, in daylight. It
 	// is measured from two cameras, one scene each: `high` sees the whole battle, `close` stands at the end of the front
-	// line. The units walk in place until the crowd backend moves them (CR5). Generated into benchmark reports and never
+	// line. The units play clips in place until the crowd backend moves them (CR5). Generated into benchmark reports and never
 	// tracked in Content; scripts/Benchmark3D.py repeats the IDs. The IDs are file format: never change one.
 	struct BattleView
 	{
@@ -969,6 +969,8 @@ namespace
 	{
 		{ "high", "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8", { 0, -68.0f, 50.0f }, { -.69f, 0, 0 } },
 		{ "close", "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270", { 0, -33.5f, 2.2f }, { -.06f, 0, 0 } },
+		// For looking, not measured: the front line from where crowd units are largest on screen (CR3).
+		{ "middle", "5d0f3a92-c81e-4b67-9d24-7a6be1f0c935", { 0, -39.5f, 4.6f }, { -.24f, 0, 0 } },
 	};
 
 	const BattleView& FindBattleView(std::string_view name)
@@ -976,7 +978,7 @@ namespace
 		for (const auto& view : BattleViews)
 			if (view.Name == name)
 				return view;
-		throw std::invalid_argument("The battle view must be high or close");
+		throw std::invalid_argument("The battle view must be high, close or middle");
 	}
 
 	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate).
@@ -987,13 +989,22 @@ namespace
 		constexpr float spacing = 1.2f, halfGap = 1.5f;
 		// How far a unit stands from its exact place, so the ranks do not line up like a grid.
 		constexpr float disorder = .2f;
-		// Start times spread over a second, so no two neighbours are in step.
-		constexpr float startSpread = 1.0f;
+		// Start times spread over a second, so no two neighbours are in step, and first changes of clip over four.
+		constexpr float startSpread = 1.0f, changeSpread = 4.0f;
 
 		const auto folder = contentRoot / "Meshes/KayKit";
 		const auto knight = ReadModel(folder / "Knight.fbx");
 		const auto material = ModelMaterial(folder / "Knight.glb");
-		const auto walk = SampleSceneBuilder::FindClip(folder / "Rig_Medium_MovementBasic.fbx", "Walking_A");
+		Samples::BattleClipsComponent clips;
+		const auto moving = folder / "Rig_Medium_MovementBasic.fbx", general = folder / "Rig_Medium_General.fbx";
+		const auto find = [](auto& refs, const std::filesystem::path& file, std::initializer_list<const char*> names, std::size_t first)
+		{
+			for (const auto* name : names)
+				refs.at(first++).Id = SampleSceneBuilder::FindClip(file, name);
+		};
+		find(clips.Rounds, moving, { "Walking_A", "Walking_B", "Running_A", "Running_B" }, 0);
+		find(clips.Rounds, general, { "Idle_A", "Idle_B" }, 4);
+		find(clips.Once, general, { "Hit_A", "Hit_B", "Throw", "Interact", "Use_Item", "PickUp" }, 0);
 		SampleSceneBuilder scene;
 		scene.OmitDemoExtras();
 		// Sequential IDs make the file the same on every run.
@@ -1011,10 +1022,16 @@ namespace
 			const auto name = (west ? "west-" : "east-") + std::to_string(index % (ranks * files));
 			scene.MergedModel(name, knight, Pose({ x, y, 0 }, { 1, 1, 1 }, { 0, 0, -side * HalfTurn / 2 }),
 				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen);
-			const float start = random.Next(0.0f, startSpread);
-			if (!frozen)
-				scene.Play(name, walk, start);
+			const float start = random.Next(0.0f, startSpread), change = random.Next(0.0f, changeSpread);
+			if (frozen)
+				continue;
+			const auto first = static_cast<std::size_t>(random.Next(0.0f, static_cast<float>(clips.Rounds.size())));
+			scene.Play(name, clips.Rounds[std::min(first, clips.Rounds.size() - 1)].Id, start);
+			// Neighbouring seeds would start neighbours alike.
+			scene.BattleUnit(name, (index + 1) * 2654435761u, change);
 		}
+		if (!frozen)
+			scene.BattleClips("clips", clips);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 400.0f;
 		scene.Camera("main", Pose(view.Position, { 1, 1, 1 }, view.Rotation), lens, {});
@@ -1131,7 +1148,7 @@ namespace
 		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
 			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
 			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
-			"  create-battle <output.ravenscene> <high|close> [frozen]\n"
+			"  create-battle <output.ravenscene> <high|close|middle> [frozen]\n"
 			"  create-cart-model <output.fbx>\n"
 			"  create-walker-model <output.fbx|output.gltf>";
 		return text;

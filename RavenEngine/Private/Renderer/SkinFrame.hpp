@@ -36,11 +36,54 @@ namespace Raven
 		bool Moved = true;
 	};
 
+	// A skinned mesh in one pose that many characters show at once (docs/CrowdsDesign.md, CR3). It is skinned once and
+	// kept, and the characters showing it are instances of one draw.
+	struct SharedSkin
+	{
+		// Names what the place holds, and never comes back; 0 while the place is empty.
+		std::uint64_t Id = 0;
+		MeshHandle Mesh;
+		// Its LODs from this one on are skinned: the mesh's first vertices, this many.
+		std::uint32_t FirstLod = 0;
+		std::uint32_t VertexCount = 0;
+		// Its palette's matrices in SkinFrame::Matrices, only in the frames that ask for it to be skinned.
+		std::uint32_t FirstMatrix = 0;
+		std::uint32_t MatrixCount = 0;
+		// Holds every skinned vertex, in the mesh entity's space.
+		MeshBounds Bounds{};
+		// The renderer holds it; without that the next frame brings its matrices again.
+		bool Filled = false;
+	};
+
+	// A mesh entity that shows a shared skin this frame, by its place in SkinFrame::Shared.
+	struct SkinWearer
+	{
+		ECS::Entity Entity;
+		std::uint32_t Skin = 0;
+	};
+
+	// The camera the last frame was drawn from, which decides how large a character is on screen.
+	struct DrawnView
+	{
+		Vec3 Eye{};
+		// Pixels one metre covers: at a distance of one metre in perspective, everywhere without it. 0 before any frame.
+		float PixelsPerMetre = 0.0f;
+		bool Perspective = true;
+		// How far a simpler LOD may stray, in pixels (QualityTier::LodError).
+		float LodError = 0.0f;
+	};
+
 	// The skinned meshes of one frame (docs/SkeletalAnimationDesign.md, A3): the animation runtime writes them into the
 	// render world, and the renderer skins them once before anything draws.
 	struct SkinFrame
 	{
+		// The meshes with a pose of their own.
 		std::vector<SkinnedMesh> Meshes;
 		std::vector<SkinMatrix> Matrices;
+		// The shared skins, each at a place it keeps, and who shows them.
+		std::vector<SharedSkin> Shared;
+		std::vector<SkinWearer> Wearers;
+		// Written by the renderer.
+		DrawnView View;
 	};
 }

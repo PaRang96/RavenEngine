@@ -87,6 +87,9 @@ namespace Samples
 		// The scene's fog of war (the sample's use of the screen mask, V8), and what an existing entity sees through it.
 		void FogOfWar(const std::string& name, const FogOfWarComponent& fog);
 		void Vision(const std::string& name, float radius);
+		// The Battle scene's clips, and an existing character that plays them in turn.
+		void BattleClips(const std::string& name, const BattleClipsComponent& clips);
+		void BattleUnit(const std::string& name, std::uint32_t seed, float firstChange);
 		void ControlledMesh(const std::string& name);
 		// Without authored goals, the beacon becomes a spinning goal of this radius.
 		void Beacon(const std::string& name, float radius);

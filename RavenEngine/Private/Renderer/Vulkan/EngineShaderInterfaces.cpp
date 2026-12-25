@@ -64,11 +64,12 @@ namespace Raven
 		for (auto& buffer : LocalLightBuffers(1))
 			result.Buffers.push_back(std::move(buffer));
 		// The vertex stage sees the objects, visible slots and materials of the scene set, and a material's
-		// vertex offset may read its values (B0 contract 2). A skinned object's motion reads its mesh entry and previous
-		// positions (docs/SkeletalAnimationDesign.md, T6); the LOD view, its commands (docs/CrowdsDesign.md, CR2).
+		// vertex offset may read its values (B0 contract 2). A skinned object reads its mesh entry, its skinned vertices
+		// and where they were (docs/SkeletalAnimationDesign.md, T6); the LOD view, its commands (docs/CrowdsDesign.md, CR2).
 		for (auto& buffer : VulkanGpuScene::GetBufferLayouts(2))
 			if (buffer.Binding <= RavenSceneCommandsBinding || buffer.Binding == RavenSceneMaterialValuesBinding ||
-				buffer.Binding == RavenScenePreviousObjectsBinding || buffer.Binding == RavenScenePreviousPositionsBinding)
+				buffer.Binding == RavenScenePreviousObjectsBinding || buffer.Binding == RavenScenePreviousPositionsBinding ||
+				buffer.Binding == RavenSceneSkinnedVerticesBinding)
 				result.Buffers.push_back(std::move(buffer));
 		using Kind = ShaderImageBinding::Kind;
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 } };

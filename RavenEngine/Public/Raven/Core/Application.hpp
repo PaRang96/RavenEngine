@@ -54,6 +54,9 @@ namespace Raven
 		// Optional buffered timing capture, written after the run.
 		std::filesystem::path FrameTracePath;
 		RendererConfig Renderer;
+		// `--hero-pixels <pixels>` (docs/CrowdsDesign.md, CR3): how tall on screen a character has a pose of its own, in
+		// place of the engine's line; 0 gives every character one.
+		std::optional<float> HeroPixels;
 		// The graphics settings named on the command line (`--quality`, `--anti-aliasing`, `--sharpening` and the render
 		// scale): for this run they win over the player's saved ones (docs/VisualQualityDesign.md, V10).
 		bool QualityFromCommandLine = false;

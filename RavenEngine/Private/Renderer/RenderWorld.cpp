@@ -133,18 +133,22 @@ namespace Raven
 			for (const auto entity : state.SkinnedBefore)
 				state.SkinOfIndex[IndexOf(entity)] = RenderWorld::State::NoSlot;
 			state.SkinnedEntities.clear();
-			for (std::uint32_t skin = 0; skin < state.Skins.Meshes.size(); ++skin)
+			const auto map = [&state](Entity entity)
 			{
-				const auto entity = state.Skins.Meshes[skin].Entity;
 				const auto index = IndexOf(entity);
 				if (index >= state.SkinOfIndex.size())
 					state.SkinOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
+				state.SkinOfIndex[index] = static_cast<std::uint32_t>(state.SkinnedEntities.size());
 				state.SkinnedEntities.push_back(entity);
-				state.SkinOfIndex[index] = skin;
-			}
+			};
+			for (const auto& skinned : state.Skins.Meshes)
+				map(skinned.Entity);
+			for (const auto& wearer : state.Skins.Wearers)
+				map(wearer.Entity);
 		}
 
-		// Moves the objects whose mesh began or stopped being skinned into the group that fits.
+		// Moves the objects whose skin changed into the group that fits: a mesh that began or stopped being skinned, and
+		// a crowd unit whose pose moved on.
 		void RegroupSkins()
 		{
 			auto& state = m_State;
@@ -154,14 +158,35 @@ namespace Raven
 				const auto slot = index < state.SlotOfIndex.size() ? state.SlotOfIndex[index] : RenderWorld::State::NoSlot;
 				if (slot == RenderWorld::State::NoSlot || !(state.Entities[slot] == entity))
 					return;
-				const auto& key = state.Groups[state.Objects[slot].Group].Key;
-				if (key.Skin != SkinKey(entity, key.Mesh))
-					Write(slot, false, false, false, true);
+				auto& object = state.Objects[slot];
+				const auto left = object.Group;
+				auto key = state.Groups[left].Key;
+				const auto skin = SkinKey(entity, key.Mesh);
+				if (key.Skin == skin)
+					return;
+				// Only the group follows the skin, and thousands of crowd units change it in one frame.
+				key.Skin = skin;
+				const auto group = FindGroup(key, state.Groups[left].OffsetBound);
+				++state.Groups[group].Count;
+				object.Group = group;
+				object.Flags = (object.Flags & ~GpuObjectSkinned) | (skin != 0 ? GpuObjectSkinned : 0u);
+				ReleaseGroup(left);
+				state.MarkDirty(slot);
 			};
 			for (const auto entity : state.SkinnedBefore)
 				regroup(entity);
 			for (const auto entity : state.SkinnedEntities)
 				regroup(entity);
+			// The groups of shared skins that are no longer kept, once nothing shows them.
+			for (std::uint32_t group = 0; group < state.Groups.size(); ++group)
+			{
+				const auto& entry = state.Groups[group];
+				if (!entry.Live || entry.Count != 0 || !entry.Key.IsShared())
+					continue;
+				const auto place = entry.Key.GetPlace();
+				if (place >= state.Skins.Shared.size() || !(state.Skins.Shared[place].Mesh == entry.Key.Mesh))
+					RetireGroup(group);
+			}
 		}
 
 		// Brings one entity's slots in line with its current components.
@@ -477,8 +502,12 @@ namespace Raven
 			const auto skin = index < m_State.SkinOfIndex.size() ? m_State.SkinOfIndex[index] : RenderWorld::State::NoSlot;
 			if (skin == RenderWorld::State::NoSlot || mesh.IsNull())
 				return 0;
-			const auto& skinned = m_State.Skins.Meshes[skin];
-			return skinned.Entity == entity && skinned.Mesh == mesh ? index + 1 : 0;
+			const auto& skins = m_State.Skins;
+			if (skin < skins.Meshes.size())
+				return skins.Meshes[skin].Entity == entity && skins.Meshes[skin].Mesh == mesh ? index + 1 : 0;
+			const auto& wearer = skins.Wearers[skin - skins.Meshes.size()];
+			return wearer.Entity == entity && skins.Shared[wearer.Skin].Mesh == mesh ?
+				DrawGroupKey::SharedSkinBit | wearer.Skin : 0;
 		}
 
 		// The group of a key, adding one (from the free list first) for a new key.
@@ -511,14 +540,19 @@ namespace Raven
 			return group;
 		}
 
-		// One object fewer in the group; the last one retires it.
+		// One object fewer in the group; the last one retires it, unless a shared skin keeps it.
 		void ReleaseGroup(std::uint32_t group) noexcept
+		{
+			++m_State.CountRevision;
+			auto& entry = m_State.Groups[group];
+			if (--entry.Count == 0 && !entry.Key.IsShared())
+				RetireGroup(group);
+		}
+
+		void RetireGroup(std::uint32_t group) noexcept
 		{
 			auto& state = m_State;
 			auto& entry = state.Groups[group];
-			++state.CountRevision;
-			if (--entry.Count != 0)
-				return;
 			state.GroupOfKey.erase(entry.Key);
 			try
 			{

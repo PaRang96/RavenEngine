@@ -236,6 +236,19 @@ namespace Samples
 		m_Registry.Add(Find(name), vision);
 	}
 
+	void SampleSceneBuilder::BattleClips(const std::string& name, const BattleClipsComponent& clips)
+	{
+		m_Registry.Add(Create(name), clips);
+	}
+
+	void SampleSceneBuilder::BattleUnit(const std::string& name, std::uint32_t seed, float firstChange)
+	{
+		BattleUnitComponent unit;
+		unit.Random = seed;
+		unit.Remaining = firstChange;
+		m_Registry.Add(Find(name), unit);
+	}
+
 	void SampleSceneBuilder::ControlledMesh(const std::string& name)
 	{
 		const auto entity = Find(name);

@@ -35,6 +35,7 @@ namespace
 		RendererConfig Renderer;
 		// Named on the command line, so the player's saved graphics settings do not replace them (V10).
 		bool QualityGiven = false;
+		std::optional<float> HeroPixels;
 		bool AntiAliasingGiven = false;
 		bool SharpeningGiven = false;
 		bool RenderScaleGiven = false;
@@ -145,6 +146,12 @@ namespace
 				throw std::invalid_argument("--lod-error expects pixels from 0 (every mesh in full) to 100");
 			result.Renderer.LodError = *value;
 		}
+		else if (option == "--hero-pixels")
+		{
+			result.HeroPixels = ParseFraction(next("pixels from 0 to 10000"), 0.0f, 10000.0f);
+			if (!result.HeroPixels)
+				throw std::invalid_argument("--hero-pixels expects pixels from 0 (every character has its own pose) to 10000");
+		}
 		else
 			return false;
 		return true;
@@ -205,6 +212,7 @@ namespace
 	void ApplyPresentation(const PresentationOptions& options, ApplicationConfig& config, WindowDesc& description)
 	{
 		config.Renderer = options.Renderer;
+		config.HeroPixels = options.HeroPixels;
 		config.QualityFromCommandLine = options.QualityGiven;
 		config.AntiAliasingFromCommandLine = options.AntiAliasingGiven;
 		config.SharpeningFromCommandLine = options.SharpeningGiven;
@@ -281,7 +289,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--lod-error <pixels>] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--lod-error <pixels>] [--hero-pixels <pixels>] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
 		"[--<game option>...]";
 }

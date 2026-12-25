@@ -10,10 +10,10 @@
 #include "Raven/Scene/Scene.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <format>
 #include <new>
-#include <optional>
 
 namespace Raven
 {
@@ -41,6 +41,32 @@ namespace Raven
 			}
 			return result;
 		}
+
+		std::uint64_t HashPlacement(const Mat4& matrix) noexcept
+		{
+			std::uint64_t hash = 0xcbf29ce484222325ull;
+			for (std::size_t row = 0; row < 3; ++row)
+				for (std::size_t column = 0; column < 4; ++column)
+					// Adding 0 makes -0 the same as 0.
+					hash = (hash ^ std::bit_cast<std::uint32_t>(matrix(row, column) + 0.0f)) * 0x100000001b3ull;
+			return hash;
+		}
+
+		// To the bit, so a transform only counts as the same when its matrix is.
+		bool SameTransform(const ECS::TransformComponent& left, const ECS::TransformComponent& right) noexcept
+		{
+			static_assert(sizeof(ECS::TransformComponent) == 9 * sizeof(float));
+			return std::memcmp(&left, &right, sizeof(left)) == 0;
+		}
+
+		// The simplest LOD that strays no farther than `error`.
+		std::uint32_t PickLod(const ModelSkin& skin, float error) noexcept
+		{
+			auto lod = static_cast<std::uint32_t>(skin.Lods.size() - 1);
+			while (lod > 0 && !(skin.Lods[lod].Error < error))
+				--lod;
+			return lod;
+		}
 	}
 
 	void SkinnedMeshes::Gather(const Scene& scene, const ECS::Registry& registry, std::span<const PoseStore::Posed> characters,
@@ -59,9 +85,14 @@ namespace Raven
 				run.Walk.pop_back();
 				if (const auto* mesh = registry.TryGet<ECS::StaticMeshComponent>(node.Entity); mesh && mesh->Mesh.IsValid())
 				{
-					const auto* lease = scene.FindAsset(mesh->Mesh.Id);
-					if (lease && lease->GetSkin())
-						AddMesh(scene, registry, posed, node.Entity, *lease, run);
+					auto& last = run.Last;
+					if (!last.Lease || !(last.Asset == mesh->Mesh.Id))
+					{
+						last.Asset = mesh->Mesh.Id;
+						last.Lease = scene.FindAsset(mesh->Mesh.Id);
+					}
+					if (last.Lease && last.Lease->GetSkin())
+						AddMesh(scene, registry, posed, node.Entity, *last.Lease, run);
 				}
 				for (auto child = node.FirstChild; child != Scene::NoNode; child = scene.m_Nodes[child].NextSibling)
 				{
@@ -79,32 +110,59 @@ namespace Raven
 		const AssetLease& lease, Run& run) const
 	{
 		const auto& skin = lease.GetSkin();
-		const auto found = m_Bindings.find({ posed.Skeleton.get(), skin.get() });
-		const auto* bound = found == m_Bindings.end() ? nullptr : &found->second;
+		auto& last = run.Last;
+		if (!last.Bound || last.Skeleton != posed.Skeleton->get() || last.Skin != skin.get())
+		{
+			last.Skeleton = posed.Skeleton->get();
+			last.Skin = skin.get();
+			const auto found = m_Bindings.find({ last.Skeleton, last.Skin });
+			last.Bound = found == m_Bindings.end() ? nullptr : &found->second;
+		}
+		const auto* bound = last.Bound;
 		// Written once, so the workers do not pass the line around.
 		if (bound && !bound->Used.load(std::memory_order_relaxed))
 			bound->Used.store(true, std::memory_order_relaxed);
 		if (bound && !bound->Result)
 			return;
 		// Most of a character's nodes are joints without meshes, so only a mesh composes its way up to the character.
-		Mat4 toModel = Mat4::Identity();
-		for (auto at = entity; !(at == posed.Entity); at = scene.FindNode(at)->Parent)
-			toModel = registry.TryGet<ECS::TransformComponent>(at)->GetMatrix() * toModel;
-		const auto modelToMesh = TryInverseAffine(toModel);
-		if (!modelToMesh)
+		const auto* local = entity == posed.Entity ? nullptr : registry.TryGet<ECS::TransformComponent>(entity);
+		const bool direct = local && scene.FindNode(entity)->Parent == posed.Entity;
+		if (!direct || !last.Placed || !SameTransform(*local, last.Local))
+		{
+			Mat4 toModel = Mat4::Identity();
+			for (auto at = entity; !(at == posed.Entity); at = scene.FindNode(at)->Parent)
+				toModel = registry.TryGet<ECS::TransformComponent>(at)->GetMatrix() * toModel;
+			last.ModelToMesh = TryInverseAffine(toModel);
+			last.Placement = last.ModelToMesh ? HashPlacement(*last.ModelToMesh) : 0;
+			last.Placed = direct;
+			if (direct)
+				last.Local = *local;
+		}
+		if (!last.ModelToMesh)
 			return;
-		run.Jobs.push_back({ entity, lease.GetMesh(), &posed.Skeleton, &skin, bound, posed.Joints, *modelToMesh });
+		const Job job{ entity, lease.GetMesh(), posed.Skeleton, &skin, bound, posed.Joints, *last.ModelToMesh };
+		if (posed.Shared)
+		{
+			auto& wear = run.Wears.emplace_back(job, SharedKey{ bound ? bound->Id : 0, posed.Shared->Id, last.Placement },
+				NoPlace, PickLod(*skin, posed.LodError));
+			if (const auto place = m_PlaceOfKey.find(wear.Key); bound && place != m_PlaceOfKey.end())
+				wear.Place = place->second;
+			run.Unbound = run.Unbound || !bound;
+			return;
+		}
+		run.Jobs.push_back(job);
 		run.Matrices += static_cast<std::uint32_t>(skin->Palette.size());
 		run.Unbound = run.Unbound || !bound;
 	}
 
 	const SkinnedMeshes::Binding& SkinnedMeshes::Bind(const SkeletonPointer& skeleton, const SkinPointer& skin)
 	{
-		auto [entry, added] = m_Bindings.try_emplace({ skeleton.get(), skin.get() }, skeleton, skin,
+		auto [entry, added] = m_Bindings.try_emplace({ skeleton.get(), skin.get() }, m_NextBinding, skeleton, skin,
 			std::unexpected(std::string()));
 		auto& binding = entry->second;
 		if (added)
 		{
+			++m_NextBinding;
 			binding.Result = BindSkin(*skeleton, *skin);
 			if (!binding.Result)
 				Log(LogLevel::Warning, std::format("Animation: {}; the mesh stays in its bind pose", binding.Result.error()));
@@ -125,6 +183,13 @@ namespace Raven
 			run.Matrices -= static_cast<std::uint32_t>((*job.Skin)->Palette.size());
 			return true;
 		});
+		for (auto& wear : run.Wears)
+			if (!wear.Mesh.Bound)
+			{
+				wear.Mesh.Bound = &Bind(*wear.Mesh.Skeleton, *wear.Mesh.Skin);
+				wear.Key.Binding = wear.Mesh.Bound->Id;
+			}
+		std::erase_if(run.Wears, [](const Wear& wear) { return !wear.Mesh.Bound->Result; });
 	}
 
 	void SkinnedMeshes::Pose(const Run& run, std::uint32_t firstMesh, std::uint32_t firstMatrix, SkinFrame& frame) const noexcept
@@ -138,21 +203,140 @@ namespace Raven
 			mesh.Bounds = PoseSkin(**job.Skin, *job.Bound->Result, job.Joints, job.ModelToMesh, target);
 			// Characters keep their places in the list while none comes or goes; one that moved in it counts as moved,
 			// which costs a little GI work and is never wrong.
-			if (index < m_Previous.Meshes.size())
+			if (index < m_PreviousMeshes.size())
 			{
-				const auto& before = m_Previous.Meshes[index];
+				const auto& before = m_PreviousMeshes[index];
 				mesh.Moved = before.Entity != mesh.Entity || !(before.Mesh == mesh.Mesh) || before.MatrixCount != mesh.MatrixCount ||
-					std::memcmp(&m_Previous.Matrices[before.FirstMatrix], target.data(), target.size_bytes()) != 0;
+					std::memcmp(&m_PreviousMatrices[before.FirstMatrix], target.data(), target.size_bytes()) != 0;
 			}
 			firstMatrix += mesh.MatrixCount;
 			++index;
 		}
 	}
 
+	void SkinnedMeshes::Share(std::span<Run> runs, SkinFrame& frame)
+	{
+		++m_Frame;
+		frame.Wearers.clear();
+		// Every place first learns the nearest character that shows it, then the missing skins are posed once.
+		for (auto& run : runs)
+			for (auto& wear : run.Wears)
+			{
+				if (wear.Place == NoPlace)
+				{
+					// Not found by the walk, unless an earlier character of this frame has just made it.
+					const auto [entry, added] = m_PlaceOfKey.try_emplace(wear.Key, NoPlace);
+					if (added)
+					{
+						if (m_FreePlaces.empty())
+						{
+							entry->second = static_cast<std::uint32_t>(m_Places.size());
+							m_Places.emplace_back();
+						}
+						else
+						{
+							entry->second = m_FreePlaces.back();
+							m_FreePlaces.pop_back();
+						}
+						m_Places[entry->second] = { wear.Key, m_NextSkin++, wear.Mesh.Mesh, wear.FirstLod,
+							(*wear.Mesh.Skin)->Lods[wear.FirstLod].VertexCount };
+						m_SharedVertices += m_Places[entry->second].VertexCount;
+					}
+					wear.Place = entry->second;
+				}
+				auto& place = m_Places[wear.Place];
+				place.LastUsed = m_Frame;
+				if (wear.FirstLod < place.FirstLod)
+				{
+					// A nearer character needs more of the mesh: the place holds a new skin from here on.
+					const auto vertices = (*wear.Mesh.Skin)->Lods[wear.FirstLod].VertexCount;
+					m_SharedVertices += vertices - place.VertexCount;
+					place.Id = m_NextSkin++;
+					place.FirstLod = wear.FirstLod;
+					place.VertexCount = vertices;
+				}
+				frame.Wearers.push_back({ wear.Mesh.Entity, wear.Place });
+			}
+		DropUnused();
+		ChooseHold();
+		frame.Shared.resize(m_Places.size());
+		for (std::size_t index = 0; index < m_Places.size(); ++index)
+		{
+			const auto& place = m_Places[index];
+			auto& shared = frame.Shared[index];
+			const bool filled = shared.Id == place.Id && shared.Filled;
+			shared = { place.Id, place.Mesh, place.FirstLod, place.VertexCount, 0, 0, place.Bounds, filled };
+		}
+		for (const auto& run : runs)
+			for (const auto& wear : run.Wears)
+			{
+				auto& shared = frame.Shared[wear.Place];
+				if (shared.Filled || shared.MatrixCount != 0)
+					continue;
+				const auto& skin = **wear.Mesh.Skin;
+				shared.FirstMatrix = static_cast<std::uint32_t>(frame.Matrices.size());
+				shared.MatrixCount = static_cast<std::uint32_t>(skin.Palette.size());
+				frame.Matrices.resize(frame.Matrices.size() + skin.Palette.size());
+				shared.Bounds = PoseSkin(skin, *wear.Mesh.Bound->Result, wear.Mesh.Joints, wear.Mesh.ModelToMesh,
+					std::span(frame.Matrices).subspan(shared.FirstMatrix));
+				m_Places[wear.Place].Bounds = shared.Bounds;
+			}
+	}
+
+	void SkinnedMeshes::ChooseHold()
+	{
+		// At eight, 26 clips of a second each on eight unit types are about 800 poses, which fit at 10,000 vertices each.
+		constexpr std::uint32_t MostHold = 8;
+		// How long the poses must have fitted easily before they come closer together again.
+		constexpr std::uint32_t CalmFrames = 120;
+		std::uint32_t used = 0;
+		for (const auto& place : m_Places)
+			if (place.Id != 0 && place.LastUsed == m_Frame)
+				used += place.VertexCount;
+		m_CalmFrames = used < m_MaxShared / 3 ? m_CalmFrames + 1 : 0;
+		if (used > m_MaxShared && m_Hold < MostHold)
+			m_Hold *= 2;
+		else if (used > m_MaxShared && !std::exchange(m_ReportedFull, true))
+			Log(LogLevel::Warning, std::format("Animation: the crowd's poses in use take {} vertices, more than the {} they may; "
+				"they are kept all the same", used, m_MaxShared));
+		else if (m_Hold > 1 && m_CalmFrames >= CalmFrames)
+		{
+			// Halving it can at most double the poses in use, which still fit.
+			m_Hold /= 2;
+			m_CalmFrames = 0;
+		}
+	}
+
+	void SkinnedMeshes::DropUnused()
+	{
+		if (m_SharedVertices <= m_MaxShared)
+			return;
+		// A character's last frame names the skin it showed then, so that one stays a little longer.
+		constexpr std::uint64_t KeptFrames = 4;
+		m_Unused.clear();
+		for (std::uint32_t index = 0; index < m_Places.size(); ++index)
+			if (m_Places[index].Id != 0 && m_Frame - m_Places[index].LastUsed > KeptFrames)
+				m_Unused.push_back(index);
+		std::sort(m_Unused.begin(), m_Unused.end(), [this](std::uint32_t left, std::uint32_t right)
+		{
+			return m_Places[left].LastUsed < m_Places[right].LastUsed;
+		});
+		for (const auto index : m_Unused)
+		{
+			if (m_SharedVertices <= m_MaxShared)
+				return;
+			m_SharedVertices -= m_Places[index].VertexCount;
+			m_PlaceOfKey.erase(m_Places[index].Key);
+			m_Places[index] = {};
+			m_FreePlaces.push_back(index);
+		}
+	}
+
 	void SkinnedMeshes::Update(const Scene& scene, const ECS::Registry& registry, const PoseStore& poses, SkinFrame& frame,
 		JobSystem* workers)
 	{
-		std::swap(m_Previous, frame);
+		std::swap(m_PreviousMeshes, frame.Meshes);
+		std::swap(m_PreviousMatrices, frame.Matrices);
 		for (auto& [key, binding] : m_Bindings)
 			binding.Used = false;
 		const auto characters = poses.GetPosed();
@@ -173,6 +357,9 @@ namespace Raven
 		{
 			auto& run = m_Runs[index];
 			run.Jobs.clear();
+			run.Wears.clear();
+			// The scene's assets and the bindings may have changed since the last frame.
+			run.Last = {};
 			run.Matrices = 0;
 			run.Unbound = run.Failed = false;
 			const auto first = static_cast<std::uint32_t>(std::uint64_t{ count } * index / runs);
@@ -207,5 +394,6 @@ namespace Raven
 		{
 			Pose(m_Runs[index], m_Starts[index].first, m_Starts[index].second, frame);
 		});
+		Share(std::span(m_Runs).first(runs), frame);
 	}
 }

@@ -51,7 +51,10 @@ SHOWCASE = {
 BATTLE = {
     "high": "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8",
     "close": "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270",
+    "middle": "5d0f3a92-c81e-4b67-9d24-7a6be1f0c935",
 }
+# The budget is for these two; `middle` is for looking at the crowd (--view middle measures it all the same).
+BATTLE_MEASURED = ("high", "close")
 BATTLE_UNITS = 5000
 # The units keep their places, so the meshes in view change by under 0.1% while the camera stands still; a key or a
 # mouse drag that reaches the window moves it. Widen this when the units start to move (CR5).
@@ -607,6 +610,8 @@ def parse_arguments():
     battle.add_argument("--seconds", type=float, default=20)
     battle.add_argument("--repeats", type=int, default=1)
     battle.add_argument("--frozen", action="store_true", help="The units stand still without skeletons: drawing alone")
+    battle.add_argument("--hero-pixels", type=float, help="The engine's --hero-pixels: how tall on screen a unit has a "
+                        "pose of its own (0 gives every unit one)")
     battle.add_argument("--lod-error", type=float, help="The engine's --lod-error: pixels a simpler LOD may stray, "
                         "0 for every mesh in full (docs/CrowdsDesign.md, CR2); the tier's own when not given")
     edits = modes.add_parser("gi-edits", help="How fast global illumination follows an edit "
@@ -687,13 +692,14 @@ def run_battle(args, report):
     executable = host.executable(battle_runtime(report, args.frozen), "RavenEngine")
     samples = []
     for trial in range(1, args.repeats + 1):
-        for view in args.view or list(BATTLE):
+        for view in args.view or BATTLE_MEASURED:
             for case, options, place in cases(display, ["auto-fifo"], trial):
                 directory = report / f"{view}-{case}"
                 # The budget is for every pixel, so a scale that follows the frame rate must not hide a miss.
                 row = showcase_profile(executable, directory, f"Battle-{view}", args.seconds, place,
                                        [*options, "--anti-aliasing", "taa", "--quality", "high", "--sharpening", "0.5", "--gi", "on",
                                         *([] if args.lod_error is None else ["--lod-error", str(args.lod_error)]),
+                                        *([] if args.hero_pixels is None else ["--hero-pixels", str(args.hero_pixels)]),
                                         *render_scale_options("1")], scene=BATTLE[view])
                 check(row["render_resolution"] == list(display.pixels), "The battle was not rendered at every pixel")
                 seen = row["visible_meshes"]
@@ -707,7 +713,8 @@ def run_battle(args, report):
                                            for group, label, times, budget in table]})
                 print_battle(view, row, table, memory)
     return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": list(display.pixels),
-            "units": BATTLE_UNITS, "frozen": args.frozen, "lod_error": args.lod_error, "samples": samples}
+            "units": BATTLE_UNITS, "frozen": args.frozen, "lod_error": args.lod_error,
+            "hero_pixels": args.hero_pixels, "samples": samples}
 
 
 def run_reload(args, report):

@@ -651,14 +651,16 @@ namespace Raven
 		return m_Asset ? m_Asset->Shader.get() : nullptr;
 	}
 
-	std::shared_ptr<const ModelSkeleton> AssetLease::GetSkeleton() const noexcept
+	const std::shared_ptr<const ModelSkeleton>& AssetLease::GetSkeleton() const noexcept
 	{
-		return m_Asset ? m_Asset->Skeleton : nullptr;
+		static const std::shared_ptr<const ModelSkeleton> none;
+		return m_Asset ? m_Asset->Skeleton : none;
 	}
 
-	std::shared_ptr<const AnimationClip> AssetLease::GetAnimation() const noexcept
+	const std::shared_ptr<const AnimationClip>& AssetLease::GetAnimation() const noexcept
 	{
-		return m_Asset ? m_Asset->Animation : nullptr;
+		static const std::shared_ptr<const AnimationClip> none;
+		return m_Asset ? m_Asset->Animation : none;
 	}
 
 	const std::shared_ptr<const ModelSkin>& AssetLease::GetSkin() const noexcept

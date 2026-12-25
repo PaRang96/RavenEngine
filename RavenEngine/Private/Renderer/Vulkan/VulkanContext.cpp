@@ -1307,6 +1307,14 @@ namespace Raven
 		m_DrawQueue.Uploads.swap(m_ResolvedUploads);
 		m_ResolvedUploads.clear();
 		PlanScene(world, resolveMesh, view, viewProjection, metrics);
+		// Who gets a pose of their own next frame follows from this camera (docs/CrowdsDesign.md, CR3).
+		if (world)
+		{
+			const auto& eye = m_DrawQueue.Frame.CameraPosition;
+			world->GetState().Skins.View = { { eye.X, eye.Y, eye.Z },
+				0.5f * std::abs(cameraView->Projection(1, 1)) * static_cast<float>(m_RenderExtent.height),
+				cameraView->Projection(3, 3) == 0.0f, m_Tier.LodError };
+		}
 		UpdateMaterialPipelines();
 		// The batch goes first on the queue, so this frame samples what it filled.
 		m_Uploads.Submit();

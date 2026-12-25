@@ -20,6 +20,13 @@ namespace Raven
 		// skinned vertex is a weighted mean of where its joints hold it, so it lies within these boxes moved by their
 		// joints, whatever the pose: blends of clips, and later layers and IK, stay inside (T7).
 		std::vector<MeshBounds> Reach;
+		// The mesh's LODs, the full mesh first: how far each strays from it, and how many of its first vertices it uses.
+		struct Lod
+		{
+			float Error = 0.0f;
+			std::uint32_t VertexCount = 0;
+		};
+		std::vector<Lod> Lods;
 	};
 
 	// The skin of a decoded skinned mesh.
