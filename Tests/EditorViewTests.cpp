@@ -69,7 +69,7 @@ namespace
 			EditorViewMode::Side };
 		const Vec3 offsets[]{ { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.5f, -0.25f }, { -2.0f, 1.0f, 1.5f } };
 		for (const auto mode : Modes)
-			for (const auto [width, height] : Sizes)
+			for (const auto& [width, height] : Sizes)
 			{
 				EditorCamera camera;
 				camera.PlaceAt({ 2.0f, -8.0f, 3.0f }, { -0.2f, 1.0f, -0.3f });

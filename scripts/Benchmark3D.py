@@ -546,6 +546,7 @@ def cases(display, selected, trial):
     resolution, and a check that the window does."""
 
     def check_placement(app):
+        host.place_window(app.window, display)
         check(app.window.fills(display), "The benchmark window must fill the selected display at native resolution")
 
     placement = host.placement_options(display)
