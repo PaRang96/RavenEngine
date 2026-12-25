@@ -28,7 +28,8 @@ namespace Raven
 		// the unit Width and Height use there); unset lets the system place the window.
 		std::optional<WindowPosition> Position;
 		// No frame, and kept above other windows, so Width x Height is the whole window (for
-		// measurements that must cover one display). Windows and macOS; the Linux backend ignores it.
+		// measurements that must cover one display). Linux requests topmost through EWMH, which depends
+		// on window-manager support.
 		bool Borderless = false;
 	};
 

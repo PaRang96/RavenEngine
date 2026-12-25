@@ -9,7 +9,7 @@ namespace Raven::Platform
 		.BuildProcesses = true,
 		.GameModuleReload = true,
 		.NativeDirectoryWatch = true,
-		.NativeKeyNames = false,
+		.NativeKeyNames = true,
 		.CrashDumps = false,
 	};
 }

@@ -47,6 +47,12 @@ foreach(raven_test_source IN LISTS raven_test_sources)
         TIMEOUT 120)
 endforeach()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET LinuxPlatformTests)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LINUX_TEST_XCB REQUIRED IMPORTED_TARGET xcb)
+    target_link_libraries(LinuxPlatformTests PRIVATE PkgConfig::LINUX_TEST_XCB)
+endif()
+
 foreach(raven_benchmark_source IN LISTS raven_benchmark_sources)
     get_filename_component(raven_benchmark_name "${raven_benchmark_source}" NAME_WE)
     raven_add_test_executable(${raven_benchmark_name} "${raven_benchmark_source}")

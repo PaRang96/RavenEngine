@@ -6,13 +6,17 @@
 #include <xcb/xkb.h>
 #undef explicit
 #include <vulkan/vulkan.h>
+#include "Platform/Linux/LinuxKeyCodes.hpp"
 #include "Platform/Linux/XcbWindow.hpp"
 
 #include <linux/input-event-codes.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -31,6 +35,14 @@ namespace Raven
 		template <typename T>
 		using XcbReply = std::unique_ptr<T, FreeDeleter>;
 
+		std::int16_t ClampWindowCoordinate(std::int32_t coordinate)
+		{
+			return static_cast<std::int16_t>(std::clamp(
+				coordinate,
+				static_cast<std::int32_t>(std::numeric_limits<std::int16_t>::min()),
+				static_cast<std::int32_t>(std::numeric_limits<std::int16_t>::max())));
+		}
+
 		xcb_atom_t InternAtom(xcb_connection_t* connection, const char* name)
 		{
 			const xcb_intern_atom_cookie_t cookie = xcb_intern_atom(
@@ -38,6 +50,36 @@ namespace Raven
 			XcbReply<xcb_intern_atom_reply_t> reply(
 				xcb_intern_atom_reply(connection, cookie, nullptr));
 			return reply ? reply->atom : static_cast<xcb_atom_t>(XCB_ATOM_NONE);
+		}
+
+		void SetInitialPositionHint(
+			xcb_connection_t* connection, xcb_window_t window, WindowPosition position)
+		{
+			const xcb_atom_t sizeHints = InternAtom(connection, "WM_SIZE_HINTS");
+			if (sizeHints == XCB_ATOM_NONE)
+				return;
+
+			// ICCCM USPosition tells the window manager that the coordinates were
+			// explicitly requested rather than chosen by the application.
+			std::uint32_t hints[18]{};
+			hints[0] = 1;
+			hints[1] = static_cast<std::uint32_t>(ClampWindowCoordinate(position.X));
+			hints[2] = static_cast<std::uint32_t>(ClampWindowCoordinate(position.Y));
+			xcb_change_property(
+				connection, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_NORMAL_HINTS,
+				sizeHints, 32, static_cast<std::uint32_t>(std::size(hints)), hints);
+		}
+
+		void SetBorderlessHints(xcb_connection_t* connection, xcb_window_t window)
+		{
+			const xcb_atom_t motifHints = InternAtom(connection, "_MOTIF_WM_HINTS");
+			if (motifHints == XCB_ATOM_NONE)
+				return;
+
+			const std::uint32_t hints[] = { 2, 0, 0, 0, 0 };
+			xcb_change_property(
+				connection, XCB_PROP_MODE_REPLACE, window, motifHints,
+				motifHints, 32, static_cast<std::uint32_t>(std::size(hints)), hints);
 		}
 
 		// Physical key mapping, independent of the active keyboard layout.
@@ -232,6 +274,11 @@ namespace Raven
 		}
 	}
 
+	Key TranslateXcbKeycode(xcb_keycode_t keycode)
+	{
+		return TranslateKey(keycode);
+	}
+
 	XcbWindow::XcbWindow(const WindowDesc& desc)
 		: m_Width(desc.Width), m_Height(desc.Height)
 	{
@@ -269,13 +316,20 @@ namespace Raven
 			XCB_EVENT_MASK_FOCUS_CHANGE
 		};
 
+		const std::int16_t x = desc.Position ? ClampWindowCoordinate(desc.Position->X) : 0;
+		const std::int16_t y = desc.Position ? ClampWindowCoordinate(desc.Position->Y) : 0;
 		xcb_create_window(
 			m_Connection, XCB_COPY_FROM_PARENT, m_Handle, screen->root,
-			0, 0,
+			x, y,
 			static_cast<std::uint16_t>(desc.Width),
 			static_cast<std::uint16_t>(desc.Height),
 			0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
 			valueMask, values);
+
+		if (desc.Position)
+			SetInitialPositionHint(m_Connection, m_Handle, *desc.Position);
+		if (desc.Borderless)
+			SetBorderlessHints(m_Connection, m_Handle);
 
 		xcb_change_property(
 			m_Connection, XCB_PROP_MODE_REPLACE, m_Handle,
@@ -311,6 +365,26 @@ namespace Raven
 		EnableDetectableAutoRepeat(m_Connection);
 
 		xcb_map_window(m_Connection, m_Handle);
+		if (desc.Borderless)
+		{
+			const xcb_atom_t netWmState = InternAtom(m_Connection, "_NET_WM_STATE");
+			const xcb_atom_t netWmStateAbove = InternAtom(m_Connection, "_NET_WM_STATE_ABOVE");
+			if (netWmState != XCB_ATOM_NONE && netWmStateAbove != XCB_ATOM_NONE)
+			{
+				xcb_client_message_event_t message{};
+				message.response_type = XCB_CLIENT_MESSAGE;
+				message.format = 32;
+				message.window = m_Handle;
+				message.type = netWmState;
+				message.data.data32[0] = 1; // _NET_WM_STATE_ADD
+				message.data.data32[1] = netWmStateAbove;
+				message.data.data32[3] = 1; // Application
+				xcb_send_event(
+					m_Connection, 0, screen->root,
+					XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+					reinterpret_cast<const char*>(&message));
+			}
+		}
 		xcb_flush(m_Connection);
 	}
 
@@ -515,14 +589,22 @@ namespace Raven
 		{
 			const auto* press =
 				reinterpret_cast<const xcb_key_press_event_t*>(event);
-			m_Input.SetKeyDown(TranslateKey(press->detail), true);
+			const Key key = TranslateXcbKeycode(press->detail);
+			if (m_Input.IsKeyDown(key))
+				m_Input.RepeatKey(key);
+			else
+				m_Input.SetKeyDown(key, true);
 			break;
 		}
 		case XCB_KEY_RELEASE:
 			HandleKeyRelease(
 				reinterpret_cast<const xcb_key_release_event_t*>(event));
 			break;
+		case XCB_FOCUS_IN:
+			m_Input.Focused = true;
+			break;
 		case XCB_FOCUS_OUT:
+			m_Input.Focused = false;
 			m_Input.HandleFocusLost();
 			break;
 		default:
