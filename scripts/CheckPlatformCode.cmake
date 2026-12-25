@@ -1,7 +1,8 @@
 # Checks that platform code stays encapsulated (planning decision 21; docs/PlatformLayerDesign.md):
 # no OS or compiler macro and no OS header outside the platform folders under
-# RavenEngine/Private/Platform/. The one allowed exception is RavenEngine/Public/Raven/Core/Api.hpp,
-# whose export macros must name the OS. A check, not a test: CI runs it as one step.
+# RavenEngine/Private/Platform/ and the per-system test folders under Tests/Platform/. The one
+# allowed engine exception is RavenEngine/Public/Raven/Core/Api.hpp, whose export macros must
+# name the OS. A check, not a test: CI runs it as one step.
 #
 #   cmake -P scripts/CheckPlatformCode.cmake
 
@@ -34,9 +35,9 @@ string(REPLACE "\n" ";" candidates "${candidates}")
 set(problems "")
 set(checked 0)
 foreach(file IN LISTS candidates)
-    # The platform folders own their OS: Private/Platform/<folder>/... The shared area headers at
-    # the top of Private/Platform are checked like any other shared code.
-    if(file MATCHES "^RavenEngine/Private/Platform/[^/]+/" OR file IN_LIST allowed)
+    # The platform folders own their OS: Private/Platform/<folder>/... and Tests/Platform/<folder>/... .
+    # The shared area headers at the top of Private/Platform are checked like any other shared code.
+    if(file MATCHES "^RavenEngine/Private/Platform/[^/]+/" OR file MATCHES "^Tests/Platform/[^/]+/" OR file IN_LIST allowed)
         continue()
     endif()
     math(EXPR checked "${checked} + 1")

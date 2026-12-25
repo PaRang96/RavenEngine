@@ -1,5 +1,7 @@
 # Tests enroll automatically by folder, like engine sources:
 #   Tests/**/<Name>Tests.cpp            -> one test executable and one CTest entry, "<Name>Tests"
+#   Tests/Platform/<Folder>/**          -> builds only on that system (Windows, Mac, Linux), like
+#                                          RavenEngine/Private/Platform/<Folder>/; the folder may name its OS
 #   Tests/Gpu/**                        -> labeled "gpu" (needs a window and Vulkan device); others "cpu"
 #   Tests/Benchmarks/<Name>Benchmark.cpp -> a benchmark executable, not registered with CTest
 #   Tests/Support/**                    -> shared helpers compiled into every test and benchmark
@@ -32,6 +34,21 @@ endfunction()
 foreach(raven_test_source IN LISTS raven_test_sources)
     get_filename_component(raven_test_name "${raven_test_source}" NAME_WE)
     file(RELATIVE_PATH raven_test_relative "${CMAKE_CURRENT_SOURCE_DIR}" "${raven_test_source}")
+    # Per-system test drivers sit in Tests/Platform/<folder>/, mirroring the engine's platform folders
+    # (scripts/CheckPlatformCode.cmake lets that folder name its OS); other systems skip them.
+    if(raven_test_relative MATCHES "^Platform/([^/]+)/")
+        set(raven_test_system FALSE)
+        if(CMAKE_MATCH_1 STREQUAL "Windows" AND WIN32)
+            set(raven_test_system TRUE)
+        elseif(CMAKE_MATCH_1 STREQUAL "Mac" AND APPLE)
+            set(raven_test_system TRUE)
+        elseif(CMAKE_MATCH_1 STREQUAL "Linux" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set(raven_test_system TRUE)
+        endif()
+        if(NOT raven_test_system)
+            continue()
+        endif()
+    endif()
     raven_add_test_executable(${raven_test_name} "${raven_test_source}")
 
     if(raven_test_relative MATCHES "^Gpu/")
@@ -46,6 +63,19 @@ foreach(raven_test_source IN LISTS raven_test_sources)
         LABELS "${raven_test_label}"
         TIMEOUT 120)
 endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET LinuxPlatformTests)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LINUX_TEST_XCB REQUIRED IMPORTED_TARGET xcb)
+    target_link_libraries(LinuxPlatformTests PRIVATE PkgConfig::LINUX_TEST_XCB)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET LinuxCrashReportsTests)
+    target_compile_options(LinuxCrashReportsTests PRIVATE -fno-omit-frame-pointer)
+    target_sources(LinuxCrashReportsTests PRIVATE
+        "${PROJECT_SOURCE_DIR}/RavenEngine/Private/Platform/Linux/LinuxDiagnostics.cpp"
+        "${PROJECT_SOURCE_DIR}/RavenEngine/Private/Platform/CrashReports.cpp")
+endif()
 
 foreach(raven_benchmark_source IN LISTS raven_benchmark_sources)
     get_filename_component(raven_benchmark_name "${raven_benchmark_source}" NAME_WE)

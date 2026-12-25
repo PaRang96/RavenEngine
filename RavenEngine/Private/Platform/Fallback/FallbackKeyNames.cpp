@@ -2,8 +2,7 @@
 
 namespace Raven::Platform
 {
-	// macOS and Linux name keys through their M4 backends (UCKeyTranslate, xkbcommon). Until then
-	// every key uses the shared English name.
+	// Platforms without native key names use the shared English names.
 	std::string GetNativeKeyName(Key)
 	{
 		return {};

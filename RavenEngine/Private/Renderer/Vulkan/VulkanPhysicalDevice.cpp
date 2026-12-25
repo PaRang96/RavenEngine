@@ -17,9 +17,10 @@ namespace Raven
 {
 	namespace
 	{
+#if defined(VK_KHR_portability_subset)
 		constexpr const char* PortabilitySubset =
 			"VK_KHR_portability_subset";
-
+#endif
 
 		// One row per VulkanFeature, in its order: where its bit sits in the chain, and, for a required feature,
 		// its name in the rejection message (rows with one name are one requirement).
@@ -86,6 +87,7 @@ namespace Raven
 			return 1u << static_cast<std::uint32_t>(feature);
 		}
 
+#if defined(VK_KHR_portability_subset)
 		// The portability subset's features the device lacks, by name.
 		std::vector<std::string> QueryPortabilityGaps(VkPhysicalDevice device)
 		{
@@ -119,6 +121,7 @@ namespace Raven
 					gaps.emplace_back(name);
 			return gaps;
 		}
+#endif
 	}
 
 	VulkanFeatureChain::VulkanFeatureChain(bool dynamicRenderingExtension, bool synchronization2Extension)
@@ -198,7 +201,9 @@ namespace Raven
 				"Could not enumerate Vulkan device extensions");
 
 			bool hasSwapchain = false;
+#if defined(VK_KHR_portability_subset)
 			bool hasPortabilitySubset = false;
+#endif
 			bool hasDynamicRendering = false;
 			bool hasSynchronization2 = false;
 
@@ -208,9 +213,11 @@ namespace Raven
 					VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0)
 					hasSwapchain = true;
 
+#if defined(VK_KHR_portability_subset)
 				if (std::strcmp(extension.extensionName,
 					PortabilitySubset) == 0)
 					hasPortabilitySubset = true;
+#endif
 
 				if (std::strcmp(extension.extensionName,
 					VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) == 0)
@@ -305,12 +312,14 @@ namespace Raven
 			selected.Extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 			selected.Extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 			selected.Extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+#if defined(VK_KHR_portability_subset)
 			if (hasPortabilitySubset)
 			{
 				selected.Extensions.push_back(PortabilitySubset);
 				selected.PortabilitySubset = true;
 				selected.PortabilityGaps = QueryPortabilityGaps(device);
 			}
+#endif
 			selected.MaxAnisotropy = selected.Has(VulkanFeature::SamplerAnisotropy) ?
 				std::min(16.0f, selected.Properties.limits.maxSamplerAnisotropy) : 0.0f;
 

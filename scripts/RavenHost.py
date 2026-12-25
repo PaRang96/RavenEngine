@@ -3,13 +3,18 @@ displays and its process CPU time (ARCH-PLAT-04). Every OS difference the smoke,
 need is here, so the scripts themselves name no OS. Import it from a script in this folder.
 
 Windows drives the window with posted messages. macOS loads MacTestDriver.m into the engine (built here on first
-use) and sends it the same requests over a socket; it needs no accessibility permission. Linux has no driver yet.
+use) and sends it the same requests over a socket; it needs no accessibility permission. Linux uses X11/XWayland
+and the XTest extension to drive the engine window.
 """
 
 import ctypes
+import ctypes.util
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,11 +27,14 @@ if sys.platform == "win32":
     SYSTEM = "windows"
 elif sys.platform == "darwin":
     SYSTEM = "macos"
+elif sys.platform.startswith("linux"):
+    SYSTEM = "linux"
 else:
     SYSTEM = sys.platform
 
 # Debug and Release configure presets (CMakePresets.json).
-PRESETS = {"windows": ("x64-debug", "x64-release"), "macos": ("macos-debug", "macos-release")}.get(SYSTEM, ())
+PRESETS = {"windows": ("x64-debug", "x64-release"), "macos": ("macos-debug", "macos-release"),
+           "linux": ("linux-debug", "linux-release")}.get(SYSTEM, ())
 DEBUG, RELEASE = PRESETS or (None, None)
 
 
@@ -47,7 +55,7 @@ def check(condition, message):
 
 
 def require_driver():
-    check(SYSTEM in ("windows", "macos"), f"The test scripts have no window driver for {sys.platform} yet")
+    check(SYSTEM in ("windows", "macos", "linux"), f"The test scripts have no window driver for {sys.platform} yet")
 
 
 def executable(directory, name):
@@ -57,12 +65,13 @@ def executable(directory, name):
 
 def game_module(name):
     """The file name of a game's reloadable module."""
-    return f"{name}.dll" if SYSTEM == "windows" else f"{name}.dylib"
+    suffix = {"windows": ".dll", "macos": ".dylib", "linux": ".so"}[SYSTEM]
+    return f"{name}{suffix}"
 
 
 def core_library():
     """The file name of the engine library the host and modules load."""
-    return "RavenCore.dll" if SYSTEM == "windows" else "libRavenCore.dylib"
+    return {"windows": "RavenCore.dll", "macos": "libRavenCore.dylib", "linux": "libRavenCore.so"}[SYSTEM]
 
 
 @dataclass(frozen=True)
@@ -467,6 +476,342 @@ elif SYSTEM == "macos":
             found.append(Display(f"display {display}", hz, placement, pixels, display))
         return found
 
+elif SYSTEM == "linux":
+    def _library(name):
+        path = ctypes.util.find_library(name)
+        check(path is not None, f"Could not find the {name} library")
+        return ctypes.CDLL(path)
+
+    X11 = _library("X11")
+    XTST = _library("Xtst")
+
+    class _ClassHint(ctypes.Structure):
+        _fields_ = [("res_name", ctypes.c_void_p), ("res_class", ctypes.c_void_p)]
+
+    class _ClientData(ctypes.Union):
+        _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+    class _ClientMessageEvent(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                    ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+                    ("format", ctypes.c_int), ("data", _ClientData)]
+
+    class _XEvent(ctypes.Union):
+        _fields_ = [("type", ctypes.c_int), ("xclient", _ClientMessageEvent), ("pad", ctypes.c_long * 24)]
+
+    X11.XOpenDisplay.argtypes = (ctypes.c_char_p,)
+    X11.XOpenDisplay.restype = ctypes.c_void_p
+    X11.XCloseDisplay.argtypes = (ctypes.c_void_p,)
+    X11.XDefaultRootWindow.argtypes = (ctypes.c_void_p,)
+    X11.XDefaultRootWindow.restype = ctypes.c_ulong
+    X11.XDefaultScreen.argtypes = (ctypes.c_void_p,)
+    X11.XDefaultScreen.restype = ctypes.c_int
+    X11.XInternAtom.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int)
+    X11.XInternAtom.restype = ctypes.c_ulong
+    X11.XFree.argtypes = (ctypes.c_void_p,)
+    X11.XFlush.argtypes = (ctypes.c_void_p,)
+    X11.XSync.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    X11.XQueryTree.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                               ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+                               ctypes.POINTER(ctypes.c_uint))
+    X11.XGetClassHint.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_ClassHint))
+    X11.XGetWindowProperty.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+                                       ctypes.c_long, ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                       ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+                                       ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)))
+    X11.XGetGeometry.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                 ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                 ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+                                 ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint))
+    X11.XTranslateCoordinates.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
+                                          ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                          ctypes.POINTER(ctypes.c_ulong))
+    X11.XResizeWindow.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint)
+    X11.XRaiseWindow.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    X11.XSetInputFocus.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    X11.XKeysymToKeycode.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    X11.XKeysymToKeycode.restype = ctypes.c_ubyte
+    X11.XSendEvent.argtypes = (ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long,
+                               ctypes.POINTER(_XEvent))
+    XTST.XTestQueryExtension.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_int))
+    XTST.XTestFakeKeyEvent.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong)
+    XTST.XTestFakeButtonEvent.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong)
+    XTST.XTestFakeMotionEvent.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                          ctypes.c_ulong)
+
+    KEY_SYMS = {"F4": 0xFFC1, "F7": 0xFFC4, "F8": 0xFFC5, "Space": 0x20, "Escape": 0xFF1B,
+                **{letter: ord(letter.lower()) for letter in "DFHJKLRSWZ"}}
+    MODIFIER_SYMS = {"c": 0xFFEB, "s": 0xFFE1, "t": 0xFFE3, "a": 0xFFE9}
+    BUTTONS = {"left": 1, "right": 3}
+
+    class Window:
+        """The engine window, driven with XTest events."""
+
+        def __init__(self, display, handle, pid):
+            self.display = display
+            self.handle = handle
+            self.pid = pid
+            self.held = ""
+
+        def _focus(self):
+            X11.XRaiseWindow(self.display, self.handle)
+            X11.XSetInputFocus(self.display, self.handle, 2, 0)
+            X11.XFlush(self.display)
+
+        def _key(self, symbol, down):
+            keycode = X11.XKeysymToKeycode(self.display, symbol)
+            check(keycode != 0, f"Could not map X11 key symbol {symbol:#x}")
+            check(XTST.XTestFakeKeyEvent(self.display, keycode, int(down), 0),
+                  f"Could not send X11 key event {symbol:#x}")
+            X11.XFlush(self.display)
+
+        def key(self, name, down):
+            self._focus()
+            self._key(KEY_SYMS[name], down)
+
+        def client_size(self):
+            root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+            width, height, border, depth = (ctypes.c_uint() for _ in range(4))
+            check(X11.XGetGeometry(self.display, self.handle, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                                   ctypes.byref(width), ctypes.byref(height), ctypes.byref(border),
+                                   ctypes.byref(depth)), "Could not read X11 window dimensions")
+            return width.value, height.value
+
+        def resize(self, width, height):
+            X11.XResizeWindow(self.display, self.handle, width, height)
+            X11.XSync(self.display, 0)
+            if self.client_size() != (width, height):
+                self._resize_hyprland(width, height)
+
+        def _hyprland_client(self):
+            if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+                return None
+            check(shutil.which("hyprctl") is not None, "hyprctl is required to resize windows under Hyprland")
+            clients = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                                text=True, check=True).stdout)
+            matches = [client for client in clients if client.get("pid") == self.pid]
+            check(len(matches) == 1, f"Could not identify the Hyprland window for process {self.pid}")
+            return matches[0]
+
+        @staticmethod
+        def _hyprland_dispatch(code):
+            result = subprocess.run(["hyprctl", "dispatch", code], capture_output=True, text=True, check=True)
+            check(result.stdout.strip() == "ok", f"Hyprland refused window operation: {result.stdout.strip()}")
+
+        def _resize_hyprland(self, width, height):
+            client = self._hyprland_client()
+            if client is None:
+                return
+            address = client["address"]
+            selector = f"address:{address}"
+            self._hyprland_dispatch(
+                f'hl.dsp.window.float({{ action = "enable", window = "{selector}" }})')
+            client = self._hyprland_client()
+            logical_width, logical_height = client["size"]
+            physical_width, physical_height = self.client_size()
+            check(logical_width > 0 and logical_height > 0,
+                  "Hyprland reported an empty window size")
+            logical_width = round(width * logical_width / physical_width)
+            logical_height = round(height * logical_height / physical_height)
+            self._hyprland_dispatch(
+                f'hl.dsp.window.resize({{ x = {logical_width}, y = {logical_height}, relative = false, '
+                f'window = "{selector}" }})')
+            X11.XSync(self.display, 0)
+            check(self.client_size() == (width, height),
+                  f"Hyprland could not resize the benchmark window to {width} x {height}")
+
+        def click(self, x, y, down):
+            self.mouse("down" if down else "up", x, y)
+
+        def mods(self, letters):
+            desired = set(letters) - {"-"}
+            check(desired <= set(MODIFIER_SYMS), f"Unsupported Linux modifier among {letters!r}")
+            self._focus()
+            for letter, symbol in MODIFIER_SYMS.items():
+                if (letter in desired) != (letter in self.held):
+                    self._key(symbol, letter in desired)
+            self.held = "".join(letter for letter in MODIFIER_SYMS if letter in desired)
+
+        def mouse(self, kind, x, y, button="left"):
+            check(kind in ("down", "up", "drag", "move"), f"Unsupported mouse action {kind!r}")
+            check(button in BUTTONS, f"Unsupported mouse button {button!r}")
+            root_x, root_y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+            root = X11.XDefaultRootWindow(self.display)
+            check(X11.XTranslateCoordinates(self.display, self.handle, root, x, y, ctypes.byref(root_x),
+                                            ctypes.byref(root_y), ctypes.byref(child)),
+                  "Could not translate X11 client coordinates")
+            self._focus()
+            check(XTST.XTestFakeMotionEvent(self.display, X11.XDefaultScreen(self.display), root_x.value,
+                                            root_y.value, 0), "Could not move the X11 pointer")
+            if kind in ("down", "up"):
+                check(XTST.XTestFakeButtonEvent(self.display, BUTTONS[button], int(kind == "down"), 0),
+                      f"Could not send X11 {button} button event")
+            X11.XFlush(self.display)
+
+        def scale(self):
+            return 100
+
+        def close(self):
+            protocols = X11.XInternAtom(self.display, b"WM_PROTOCOLS", 0)
+            delete = X11.XInternAtom(self.display, b"WM_DELETE_WINDOW", 0)
+            event = _XEvent()
+            event.xclient.type = 33
+            event.xclient.send_event = 1
+            event.xclient.display = self.display
+            event.xclient.window = self.handle
+            event.xclient.message_type = protocols
+            event.xclient.format = 32
+            event.xclient.data.l[0] = delete
+            check(X11.XSendEvent(self.display, self.handle, 0, 0, ctypes.byref(event)),
+                  "Could not close the X11 window")
+            X11.XFlush(self.display)
+
+        def place(self, display):
+            client = self._hyprland_client()
+            if client is None:
+                return
+            monitors = json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
+                                                 text=True, check=True).stdout)
+            matches = [monitor for monitor in monitors if monitor.get("name") == display.handle]
+            check(len(matches) == 1, f"Could not identify Linux display {display.name!r} in Hyprland")
+            monitor = matches[0]
+            address = client["address"]
+            selector = f"address:{address}"
+            self._hyprland_dispatch(
+                f'hl.dsp.window.move({{ monitor = "{monitor["name"]}", window = "{selector}" }})')
+            self._hyprland_dispatch(
+                f'hl.dsp.window.float({{ action = "enable", window = "{selector}" }})')
+            self.resize(*display.pixels)
+            self._hyprland_dispatch(
+                f'hl.dsp.window.move({{ x = {monitor["x"]}, y = {monitor["y"]}, relative = false, '
+                f'window = "{selector}" }})')
+            X11.XSync(self.display, 0)
+
+        def fills(self, display):
+            root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+            width, height, border, depth = (ctypes.c_uint() for _ in range(4))
+            if not X11.XGetGeometry(self.display, self.handle, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                                    ctypes.byref(width), ctypes.byref(height), ctypes.byref(border),
+                                    ctypes.byref(depth)):
+                return False
+            root_x, root_y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+            if not X11.XTranslateCoordinates(self.display, self.handle, X11.XDefaultRootWindow(self.display), 0, 0,
+                                             ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(child)):
+                return False
+            return (root_x.value, root_y.value, width.value, height.value) == display.bounds
+
+    class Driver:
+        """Finds and drives one launched engine window through X11."""
+
+        def __init__(self):
+            self.display = X11.XOpenDisplay(None)
+            check(self.display, "Could not connect to the X11 display")
+            event_base, error_base, major, minor = (ctypes.c_int() for _ in range(4))
+            if not XTST.XTestQueryExtension(self.display, ctypes.byref(event_base), ctypes.byref(error_base),
+                                            ctypes.byref(major), ctypes.byref(minor)):
+                X11.XCloseDisplay(self.display)
+                self.display = None
+                check(False, "The X11 server does not provide the XTest extension")
+
+        def environment(self, env):
+            return env
+
+        def _class_name(self, window):
+            hint = _ClassHint()
+            if not X11.XGetClassHint(self.display, window, ctypes.byref(hint)):
+                return None
+            try:
+                return ctypes.string_at(hint.res_class).decode(errors="replace") if hint.res_class else None
+            finally:
+                if hint.res_name:
+                    X11.XFree(hint.res_name)
+                if hint.res_class:
+                    X11.XFree(hint.res_class)
+
+        def _pid(self, window):
+            atom = X11.XInternAtom(self.display, b"_NET_WM_PID", 1)
+            if not atom:
+                return None
+            actual_type, actual_format = ctypes.c_ulong(), ctypes.c_int()
+            count, remaining = ctypes.c_ulong(), ctypes.c_ulong()
+            data = ctypes.POINTER(ctypes.c_ubyte)()
+            result = X11.XGetWindowProperty(self.display, window, atom, 0, 1, 0, 0,
+                                            ctypes.byref(actual_type), ctypes.byref(actual_format),
+                                            ctypes.byref(count), ctypes.byref(remaining), ctypes.byref(data))
+            try:
+                if result == 0 and data and actual_format.value == 32 and count.value == 1:
+                    return ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0]
+                return None
+            finally:
+                if data:
+                    X11.XFree(data)
+
+        def find_window(self, process):
+            root = X11.XDefaultRootWindow(self.display)
+            pending = [root]
+            matches = []
+            while pending:
+                parent = pending.pop()
+                root_return, parent_return = ctypes.c_ulong(), ctypes.c_ulong()
+                children = ctypes.POINTER(ctypes.c_ulong)()
+                count = ctypes.c_uint()
+                if not X11.XQueryTree(self.display, parent, ctypes.byref(root_return), ctypes.byref(parent_return),
+                                      ctypes.byref(children), ctypes.byref(count)):
+                    continue
+                try:
+                    for child in children[:count.value] if children else ():
+                        if self._class_name(child) == "RavenEngine":
+                            matches.append((child, self._pid(child)))
+                        else:
+                            pending.append(child)
+                finally:
+                    if children:
+                        X11.XFree(children)
+            owned = [window for window, pid in matches if pid == process.pid]
+            if len(owned) == 1:
+                return Window(self.display, owned[0], process.pid)
+            if not owned and len(matches) == 1 and matches[0][1] is None:
+                return Window(self.display, matches[0][0], process.pid)
+            return None
+
+        def close(self):
+            if self.display:
+                X11.XCloseDisplay(self.display)
+                self.display = None
+
+    def process_cpu_ns(pid):
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+        fields = stat[stat.rfind(")") + 1:].split()
+        ticks = int(fields[11]) + int(fields[12])
+        return ticks * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+
+    def displays():
+        check(shutil.which("xrandr") is not None, "xrandr is required to list Linux displays")
+        result = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, check=True)
+        found = []
+        for index, line in enumerate(result.stdout.splitlines()):
+            match = re.match(r"^(\S+) connected(?: primary)? (\d+)x(\d+)\+(-?\d+)\+(-?\d+)", line)
+            if not match:
+                continue
+            name, width, height, x, y = match.groups()
+            hz = 0.0
+            for mode in result.stdout.splitlines()[index + 1:]:
+                if not mode.startswith((" ", "\t")):
+                    break
+                current = re.match(r"^\s+\d+x\d+\s+([\d.]+)\*", mode)
+                if current:
+                    hz = float(current.group(1))
+                    break
+            pixels = (int(width), int(height))
+            bounds = (int(x), int(y), *pixels)
+            found.append(Display(name, hz, bounds, pixels, name))
+        return found
+
+    def place_window(window, display):
+        window.place(display)
+
 
 def fastest_display():
     """The display with the highest refresh rate, for native-resolution measurements."""
@@ -491,6 +836,11 @@ def main_display():
 def placement_options(display):
     """Launch options that make the engine window fill display at its native resolution."""
     return ["--borderless", *(str(value) for value in display.bounds)]
+
+
+if SYSTEM != "linux":
+    def place_window(window, display):
+        pass
 
 
 def wait_for_window(driver, process, timeout, log):
