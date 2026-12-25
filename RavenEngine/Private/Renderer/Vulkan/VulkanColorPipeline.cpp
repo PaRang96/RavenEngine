@@ -99,13 +99,18 @@ namespace Raven
 		// Fragment specialization constant 0 turns on the cut-out discard, in sprites (Sprite.frag.hlsl) and lit
 		// materials (Raven/Material.hlsli) alike; constant 1 turns on the overdraw count, in the engine's sprite and
 		// shaded programs (Sprite.frag.hlsl, Color.frag.hlsl); constant 2 tells lit materials their alpha blends, so it
-		// stays their opacity rather than their roughness (Raven/Material.hlsli, GI G5).
-		const std::array<VkBool32, 3> constants{ desc.Cutout ? VK_TRUE : VK_FALSE, desc.Overdraw ? VK_TRUE : VK_FALSE,
-			state.Blends ? VK_TRUE : VK_FALSE };
-		const std::array<VkSpecializationMapEntry, 3> entries{ { { 0, 0, sizeof(VkBool32) },
-			{ 1, sizeof(VkBool32), sizeof(VkBool32) }, { 2, 2 * sizeof(VkBool32), sizeof(VkBool32) } } };
+		// stays their opacity rather than their roughness (Raven/Material.hlsli, GI G5); constants 3 and 4, set unless
+		// the description clears them, let lit materials read GI's images and the debug view (G8).
+		const std::array<VkBool32, 5> constants{ desc.Cutout ? VK_TRUE : VK_FALSE, desc.Overdraw ? VK_TRUE : VK_FALSE,
+			state.Blends ? VK_TRUE : VK_FALSE, desc.GlobalIllumination ? VK_TRUE : VK_FALSE,
+			desc.DebugViews ? VK_TRUE : VK_FALSE };
+		std::array<VkSpecializationMapEntry, constants.size()> entries{};
+		for (std::uint32_t index = 0; index < entries.size(); ++index)
+			entries[index] = { index, index * static_cast<std::uint32_t>(sizeof(VkBool32)), sizeof(VkBool32) };
 		const VkSpecializationInfo specialization{ static_cast<std::uint32_t>(entries.size()), entries.data(),
 			sizeof(constants), constants.data() };
+		const bool specialized = desc.Cutout || desc.Overdraw || state.Blends || !desc.GlobalIllumination ||
+			!desc.DebugViews;
 		const VkVertexInputBindingDescription binding{ 0, sizeof(ColorVertex), VK_VERTEX_INPUT_RATE_VERTEX };
 		// Only the attributes the vertex program reads are declared, so none goes unconsumed.
 		std::vector<VkVertexInputAttributeDescription> attributes;
@@ -128,7 +133,7 @@ namespace Raven
 		pipeline.Layout = m_Handles.Layout;
 		pipeline.VertexWords = desc.VertexWords;
 		pipeline.FragmentWords = desc.FragmentWords;
-		pipeline.FragmentSpecialization = desc.Cutout || desc.Overdraw || state.Blends ? &specialization : nullptr;
+		pipeline.FragmentSpecialization = specialized ? &specialization : nullptr;
 		pipeline.Bindings = std::span(&binding, 1);
 		pipeline.Attributes = attributes;
 		pipeline.Polygon = state.Polygon;

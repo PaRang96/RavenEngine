@@ -135,6 +135,20 @@ namespace Raven
 		return desc;
 	}
 
+	VulkanFrameRenderer::ShadedPipelines VulkanFrameRenderer::LitPipelineFactory::CreateShaded(
+		VulkanColorPipeline::Desc desc) const
+	{
+		ShadedPipelines pipelines;
+		for (std::size_t index = 0; index < pipelines.size(); ++index)
+		{
+			const auto variant = static_cast<ShadedVariant>(index);
+			desc.DebugViews = variant == ShadedVariant::DebugViews;
+			desc.GlobalIllumination = variant != ShadedVariant::Sky;
+			pipelines[index] = std::make_shared<const VulkanColorPipeline>(m_Device, desc);
+		}
+		return pipelines;
+	}
+
 	std::shared_ptr<const VulkanFrameRenderer::LitPipelines> VulkanFrameRenderer::LitPipelineFactory::Create(
 		const LitShaders& shaders) const
 	{
@@ -152,8 +166,10 @@ namespace Raven
 				Describe(Mode::Shadow, shaders.ShadowVertex, fragment, ShadowVertexInputs()));
 		};
 		auto pipelines = std::make_shared<LitPipelines>();
-		pipelines->Shaded = lit(shaders.Shaded, Mode::Prepassed);
-		pipelines->ShadedCutout = lit(shaders.Shaded, Mode::Fill, true);
+		pipelines->Shaded = CreateShaded(Describe(Mode::Prepassed, shaders.Vertex, shaders.Shaded, LitVertexInputs()));
+		auto cutout = Describe(Mode::Fill, shaders.Vertex, shaders.Shaded, LitVertexInputs());
+		cutout.Cutout = true;
+		pipelines->ShadedCutout = CreateShaded(cutout);
 		pipelines->Unlit = lit(shaders.Unlit, Mode::Fill);
 		pipelines->Normals = lit(shaders.Normals, Mode::Fill);
 		if (m_Lines)
@@ -189,11 +205,10 @@ namespace Raven
 			Describe(VulkanColorPipeline::Mode::Shadow, vertex, {}, LitVertexInputs()));
 	}
 
-	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateMaterial(
+	VulkanFrameRenderer::ShadedPipelines VulkanFrameRenderer::LitPipelineFactory::CreateMaterial(
 		std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment) const
 	{
-		return std::make_shared<const VulkanColorPipeline>(m_Device,
-			Describe(VulkanColorPipeline::Mode::Prepassed, vertex, fragment, LitVertexInputs()));
+		return CreateShaded(Describe(VulkanColorPipeline::Mode::Prepassed, vertex, fragment, LitVertexInputs()));
 	}
 
 	std::shared_ptr<const VulkanColorPipeline> VulkanFrameRenderer::LitPipelineFactory::CreateSprite(
@@ -881,7 +896,8 @@ namespace Raven
 			frame.ImageAvailable = VK_NULL_HANDLE;
 		}
 		m_Graph.reset();
-		m_MaterialPipelines.clear();
+		for (auto& table : m_MaterialPipelines)
+			table.clear();
 		m_MaterialShadows.clear();
 		m_MaterialDepths.clear();
 		m_MaterialOutlines.clear();
@@ -1116,11 +1132,12 @@ namespace Raven
 
 	bool VulkanFrameRenderer::UsesMaterialShader(const DrawPipelineKey& key) const noexcept
 	{
-		return key.Shader != 0 && key.Shader <= m_MaterialPipelines.size() && m_MaterialPipelines[key.Shader - 1];
+		// Every variant of a material's pipelines is built, or none.
+		const auto& table = m_MaterialPipelines.front();
+		return key.Shader != 0 && key.Shader <= table.size() && table[key.Shader - 1];
 	}
 
-	const VulkanColorPipeline* VulkanFrameRenderer::MaterialEntry(
-		const std::vector<std::shared_ptr<const VulkanColorPipeline>>& table, const DrawPipelineKey& key,
+	const VulkanColorPipeline* VulkanFrameRenderer::MaterialEntry(const MaterialTable& table, const DrawPipelineKey& key,
 		const VulkanColorPipeline* fallback) noexcept
 	{
 		return key.Shader != 0 && key.Shader <= table.size() && table[key.Shader - 1] ? table[key.Shader - 1].get() : fallback;
@@ -1287,8 +1304,10 @@ namespace Raven
 			// Every lit mesh lives in the two pools (R6) and is drawn by the culled indirect commands.
 			const auto& lit = *m_Pipelines.Lit;
 			const bool overdraw = view == RenderView::Overdraw;
+			// The shaded pipelines that read what this frame's uniform gives them (G8).
+			const auto variant = static_cast<std::size_t>(GetShadedVariant(recording.View));
 			const auto& filled = view == RenderView::Unlit ? *lit.Unlit : view == RenderView::Normals ? *lit.Normals :
-				overdraw ? *lit.Overdraw : *lit.Shaded;
+				overdraw ? *lit.Overdraw : *lit.Shaded[variant];
 			// Shaded ranges draw with their material's pipeline (B0 contract 7); debug views draw every range
 			// with their own engine pipeline.
 			const bool materials = view == RenderView::Shaded || view == RenderView::Wireframe;
@@ -1297,11 +1316,11 @@ namespace Raven
 				if (key.Kind != DrawKindMesh)
 					return nullptr;
 				if (materials && UsesMaterialShader(key))
-					return MaterialEntry(m_MaterialPipelines, key, nullptr);
+					return MaterialEntry(m_MaterialPipelines[variant], key, nullptr);
 				// Material shaders draw cut-out materials opaque; the engine's shaded program discards. The overdraw view
 				// counts each range as the shaded view draws it: prepassed, or cut-out against the prepass's depth (T14).
 				if (key.Blend == DrawBlendCutout && materials)
-					return lit.ShadedCutout.get();
+					return lit.ShadedCutout[variant].get();
 				if (key.Blend == DrawBlendCutout && overdraw && !UsesMaterialShader(key))
 					return lit.OverdrawCutout.get();
 				return &filled;

@@ -174,12 +174,30 @@ namespace Raven
 			std::span<const std::uint32_t> Outline;
 		};
 
+		// The shaded program's pipelines, one for each set of what a frame's surfaces read (GetShadedVariant): each
+		// compiles out the rest, which Apple's GPUs pay for even where a frame skips it
+		// (docs/GlobalIlluminationDesign.md, G8).
+		enum class ShadedVariant : std::uint8_t
+		{
+			// The debug views and GI, chosen at run time from the frame uniform: the debug views' frames.
+			DebugViews,
+			// GI without the debug views: the frames whose surfaces the probes light.
+			GlobalIllumination,
+			// Neither: the frames whose surfaces the sky lights alone.
+			Sky,
+			Count
+		};
+		static constexpr std::size_t ShadedVariantCount = static_cast<std::size_t>(ShadedVariant::Count);
+		using ShadedPipelines = std::array<std::shared_ptr<const VulkanColorPipeline>, ShadedVariantCount>;
+		// Material shaders' pipelines by key minus one (B0 contract 7); null for a material without one.
+		using MaterialTable = std::vector<std::shared_ptr<const VulkanColorPipeline>>;
+
 		// Every view's pipeline, published and retired together (docs/HotReloadDesign.md, H3).
 		struct LitPipelines
 		{
-			std::shared_ptr<const VulkanColorPipeline> Shaded;
-			// The shaded pipeline with cut-out discard, for cut-out materials (docs/VisualQualityDesign.md, V2).
-			std::shared_ptr<const VulkanColorPipeline> ShadedCutout;
+			ShadedPipelines Shaded;
+			// The shaded pipelines with cut-out discard, for cut-out materials (docs/VisualQualityDesign.md, V2).
+			ShadedPipelines ShadedCutout;
 			std::shared_ptr<const VulkanColorPipeline> Unlit;
 			std::shared_ptr<const VulkanColorPipeline> Normals;
 			// Null when the device lacks fillModeNonSolid.
@@ -202,8 +220,8 @@ namespace Raven
 		{
 		public:
 			std::shared_ptr<const LitPipelines> Create(const LitShaders& shaders) const;
-			// A material shader's shaded pipeline (B0 contract 7).
-			std::shared_ptr<const VulkanColorPipeline> CreateMaterial(std::span<const std::uint32_t> vertex,
+			// A material shader's shaded pipelines (B0 contract 7).
+			ShadedPipelines CreateMaterial(std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> fragment) const;
 			// The shadow caster of a material shader with a vertex offset, which moves its shadow too, and its depth
 			// prepass pipeline.
@@ -228,6 +246,8 @@ namespace Raven
 			// The description every pipeline of this factory shares, for mode.
 			VulkanColorPipeline::Desc Describe(VulkanColorPipeline::Mode mode, std::span<const std::uint32_t> vertex,
 				std::span<const std::uint32_t> fragment, std::span<const ShaderStageVariable> inputs) const;
+			// Every variant of the shaded pipeline desc describes.
+			ShadedPipelines CreateShaded(VulkanColorPipeline::Desc desc) const;
 			const VulkanDevice& m_Device;
 			VkFormat m_ColorFormat;
 			VkFormat m_DepthFormat;
@@ -331,12 +351,11 @@ namespace Raven
 			VulkanPipelineSwaps& swaps);
 		void PrepareSmaaPipelines(std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> edges,
 			std::span<const std::uint32_t> weights, std::span<const std::uint32_t> blend, VulkanPipelineSwaps& swaps);
-		// Material pipelines by key minus one; null entries draw with the shaded lit pipeline. Shadow casters, depth
-		// prepass and outline pipelines likewise, null for materials without a vertex offset, which use the lit ones.
-		void SetMaterialPipelines(std::vector<std::shared_ptr<const VulkanColorPipeline>> pipelines,
-			std::vector<std::shared_ptr<const VulkanColorPipeline>> shadows,
-			std::vector<std::shared_ptr<const VulkanColorPipeline>> depths,
-			std::vector<std::shared_ptr<const VulkanColorPipeline>> outlines) noexcept
+		// Material pipelines by key minus one, one table per shaded variant; null entries draw with the shaded lit
+		// pipelines. Shadow casters, depth prepass and outline pipelines likewise, null for materials without a vertex
+		// offset, which use the lit ones.
+		void SetMaterialPipelines(std::array<MaterialTable, ShadedVariantCount> pipelines, MaterialTable shadows,
+			MaterialTable depths, MaterialTable outlines) noexcept
 		{
 			m_MaterialPipelines = std::move(pipelines);
 			m_MaterialShadows = std::move(shadows);
@@ -517,10 +536,16 @@ namespace Raven
 			return (m_Quality.Reflections || view == RenderView::Reflections || view == RenderView::Indirect) &&
 				LightsFromProbes(view);
 		}
+		// The shaded variant whose reads the view's frames use.
+		ShadedVariant GetShadedVariant(RenderView view) const noexcept
+		{
+			return GetDebugView(view) != VulkanFrameDebugView::None ? ShadedVariant::DebugViews :
+				LightsFromProbes(view) ? ShadedVariant::GlobalIllumination : ShadedVariant::Sky;
+		}
 		// Whether a mesh range draws with its material's own shader: it names one, and its scene pipeline was built.
 		bool UsesMaterialShader(const DrawPipelineKey& key) const noexcept;
 		// The key's material-shader entry of table, or fallback where that material has none.
-		static const VulkanColorPipeline* MaterialEntry(const std::vector<std::shared_ptr<const VulkanColorPipeline>>& table,
+		static const VulkanColorPipeline* MaterialEntry(const MaterialTable& table,
 			const DrawPipelineKey& key, const VulkanColorPipeline* fallback) noexcept;
 		const VulkanColorPipeline* CasterFor(const DrawPipelineKey& key) const;
 		void RecordSky(const VulkanRenderGraph::PassContext& context) const;
@@ -547,10 +572,10 @@ namespace Raven
 		VkFormat m_OutputFormat = VK_FORMAT_UNDEFINED;
 		VkFormat m_DepthFormat = VK_FORMAT_UNDEFINED;
 		PipelineSet m_Pipelines;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialPipelines;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialShadows;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialDepths;
-		std::vector<std::shared_ptr<const VulkanColorPipeline>> m_MaterialOutlines;
+		std::array<MaterialTable, ShadedVariantCount> m_MaterialPipelines;
+		MaterialTable m_MaterialShadows;
+		MaterialTable m_MaterialDepths;
+		MaterialTable m_MaterialOutlines;
 		VkDescriptorSetLayout m_FrameLayout = VK_NULL_HANDLE;
 		// Owned by the context; outlive the renderer.
 		VulkanGpuScene& m_Scene;
