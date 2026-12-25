@@ -53,6 +53,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET LinuxPlatformTests)
     target_link_libraries(LinuxPlatformTests PRIVATE PkgConfig::LINUX_TEST_XCB)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET LinuxCrashReportsTests)
+    target_compile_options(LinuxCrashReportsTests PRIVATE -fno-omit-frame-pointer)
+    target_sources(LinuxCrashReportsTests PRIVATE
+        "${PROJECT_SOURCE_DIR}/RavenEngine/Private/Platform/Linux/LinuxDiagnostics.cpp"
+        "${PROJECT_SOURCE_DIR}/RavenEngine/Private/Platform/CrashReports.cpp")
+endif()
+
 foreach(raven_benchmark_source IN LISTS raven_benchmark_sources)
     get_filename_component(raven_benchmark_name "${raven_benchmark_source}" NAME_WE)
     raven_add_test_executable(${raven_benchmark_name} "${raven_benchmark_source}")

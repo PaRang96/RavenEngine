@@ -46,6 +46,7 @@ function(raven_add_game name)
         # The host loads <Name><ModuleSuffix> beside RavenCore. Resolve the engine library from the
         # module's own directory in both the build tree and a player package.
         set_target_properties(${name} PROPERTIES PREFIX "" BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+        target_compile_options(${name} PRIVATE -fno-omit-frame-pointer)
         # libstdc++ gives some inline definitions default visibility; if RavenCore binds to those
         # copies in this image, the dynamic loader keeps the module mapped after dlclose.
         set(exports "${CMAKE_CURRENT_BINARY_DIR}/RavenGameLinux.map")
