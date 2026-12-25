@@ -84,10 +84,11 @@ RavenProbeState RavenDecodeProbeState(uint word)
 }
 
 // The share of what a probe held that its next update keeps: the mean of its updates since a reset, then the settled
-// share.
+// share. The first update holds no bounced light (ProbeTrace.comp.hlsl), so the second replaces it.
 float RavenProbeKeep(RavenProbeState state)
 {
-	return min(RAVEN_PROBE_HYSTERESIS, float(state.History) / float(state.History + 1u));
+	return state.History <= 1u ? 0.0 :
+		min(RAVEN_PROBE_HYSTERESIS, float(state.History) / float(state.History + 1u));
 }
 
 // The distance moments of a probe switched off because it lies inside geometry (G8): a mean square below zero, which no
@@ -241,7 +242,9 @@ RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 norma
 		float weight = facing * facing + 0.2;
 		if (distance > moments.x)
 		{
-			const float variance = abs(moments.y - moments.x * moments.x);
+			// At least a tenth of the spacing squared: where a probe's rays all go about as far, the bound falls off within
+			// centimetres, and a floor shows each probe's edge as a patch.
+			const float variance = max(abs(moments.y - moments.x * moments.x), 0.01 * spacing * spacing);
 			const float gap = distance - moments.x;
 			const float visible = variance / (variance + gap * gap);
 			weight *= visible * visible * visible;

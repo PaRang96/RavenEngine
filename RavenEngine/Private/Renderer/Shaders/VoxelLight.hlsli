@@ -77,8 +77,9 @@ bool RavenVoxelSunReaches(float3 surface, float3 n, float size)
 		RavenFrameData.VoxelLevels).Hit;
 }
 
-// The light leaving a hit voxel back along the ray that found it, from origin along direction.
-float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenVoxelHit hit)
+// The light leaving a hit voxel back along the ray that found it, from origin along direction; with the light other
+// surfaces bounce onto it, from the probes, where bounce is set.
+float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenVoxelHit hit, bool bounce)
 {
 	const float3 surface = origin + direction * hit.Distance;
 	const float3 n = hit.Normal;
@@ -88,7 +89,8 @@ float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenVoxelHit hit)
 	if (facing > 0.0 && RavenVoxelSunReaches(surface, n, size))
 		light = RavenFrameData.SunIlluminance.rgb * facing / RavenPi;
 	light += RavenVoxelLocalLight(surface, n, size);
-	light += RavenProbeIrradiance(surface, n, -direction).Irradiance;
+	if (bounce)
+		light += RavenProbeIrradiance(surface, n, -direction).Irradiance;
 	return RavenLoadVoxel(hit.Level, hit.Cell).rgb * light + RavenLoadVoxelEmission(hit.Level, hit.Cell);
 }
 

@@ -29,7 +29,11 @@ void CSMain(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
 		RavenProbeRays[group.x * RAVEN_PROBE_RAYS + ray] = float4(0.0, 0.0, 0.0, -1.0);
 		return;
 	}
+	// A probe's first update takes no bounced light: until every probe around a surface was updated once, the ones that
+	// were may all be behind a wall, and the light they give, however little they count, would be the only light there. A
+	// closed room then filled with the daylight outside and took hundreds of frames to lose it.
+	const bool bounce = RavenDecodeProbeState(RavenProbeStates[RavenProbeIndex(cascade, slot)]).History != 0u;
 	// The sky blurred about as much as one ray of an update stands for.
-	const float3 radiance = hit.Hit ? RavenVoxelHitLight(origin, direction, hit) : RavenVoxelSky(direction, 0.6);
+	const float3 radiance = hit.Hit ? RavenVoxelHitLight(origin, direction, hit, bounce) : RavenVoxelSky(direction, 0.6);
 	RavenProbeRays[group.x * RAVEN_PROBE_RAYS + ray] = float4(radiance, hit.Distance);
 }

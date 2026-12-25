@@ -29,6 +29,9 @@
 static const float Spread = 0.08;
 // Metres a ray walks the voxel copy.
 static const float Reach = 16.0;
+// The brightest light a ray brings back, in times the exposed white: one ray a texel cannot average a lamp thousands
+// of times brighter than its surroundings, and its rare hits showed as flickering specks.
+static const float Brightest = 4.0;
 
 // A point in the unit disc from a texel and a frame count, by an integer hash (Wang's).
 float2 DiscPoint(uint2 texel, uint frame)
@@ -45,8 +48,9 @@ float2 DiscPoint(uint2 texel, uint frame)
 }
 
 // The light the previous frame's image shows at a hit, where the depth shows the hit's surface at its place this frame
-// (within a voxel and a half) and the place was in the previous view; false elsewhere.
-bool SeenLight(float3 position, float voxel, out float3 light)
+// (within a voxel and a half), that surface faces the ray, and the place was in the previous view; false elsewhere. A
+// surface seen from its other side, such as a box's lit top above the side the ray meets, is not the hit's.
+bool SeenLight(float3 position, float voxel, float3 direction, out float3 light)
 {
 	light = 0.0;
 	if (Constants.Previous == 0u)
@@ -58,7 +62,14 @@ bool SeenLight(float3 position, float voxel, out float3 light)
 	const int2 pixel = int2((clip.xy / clip.w * 0.5 + 0.5) * float2(Constants.Width, Constants.Height));
 	const float depth = DepthAt(pixel);
 	const float3 camera = RavenFrameData.CameraPosition.xyz;
-	if (depth == 0.0 || abs(distance(WorldAt(pixel, depth), camera) - distance(position, camera)) > 1.5 * voxel)
+	if (depth == 0.0)
+		return false;
+	const float3 seen = WorldAt(pixel, depth);
+	if (abs(distance(seen, camera) - distance(position, camera)) > 1.5 * voxel)
+		return false;
+	const float3 normal = cross(SurfaceStep(pixel, int2(1, 0), depth, seen), SurfaceStep(pixel, int2(0, 1), depth, seen));
+	const float side = dot(normal, camera - seen) < 0.0 ? -1.0 : 1.0;
+	if (side * dot(normal, direction) >= 0.0)
 		return false;
 	const float4 previous = RavenFrameData.PreviousViewProjection[0] * position.x +
 		RavenFrameData.PreviousViewProjection[1] * position.y + RavenFrameData.PreviousViewProjection[2] * position.z +
@@ -237,7 +248,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	if (contact.Blocked)
 	{
 		float3 seenLight;
-		if (contact.Facing && SeenLight(contact.Seen, voxel, seenLight))
+		if (contact.Facing && SeenLight(contact.Seen, voxel, direction, seenLight))
 			Output[id.xy] = float4(seenLight, 0.0);
 		else
 			Output[id.xy] = FarLight(surface.Position + direction * contact.Distance, direction);
@@ -246,7 +257,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	// The cone grows no faster than the ray rises from its surface, or a coarser voxel around a grazing ray would hold
 	// the surface it left (G5b).
 	const RavenVoxelHit hit = RavenTraceVoxelCone(origin, direction, Reach, RavenFrameData.VoxelLevels,
-		min(Spread, 0.5 * rise));
+		min(Spread, 0.5 * rise), float4(surface.Normal, dot(surface.Normal, surface.Position)), voxel);
 	if (!hit.Hit)
 	{
 		// Out of the copy, the sky; still inside it, the probes' light ahead.
@@ -256,7 +267,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 		return;
 	}
 	float3 light;
-	if (!SeenLight(origin + direction * hit.Distance, RavenFrameData.VoxelLevels[hit.Level].w, light))
+	if (!SeenLight(origin + direction * hit.Distance, RavenFrameData.VoxelLevels[hit.Level].w, direction, light))
 		light = UnseenLight(origin, direction, hit);
+	const float brightest = max(light.r, max(light.g, light.b));
+	light *= min(1.0, Brightest / max(RavenFrameData.Exposure.x * brightest, 1.0e-6));
 	Output[id.xy] = float4(light, 0.0);
 }

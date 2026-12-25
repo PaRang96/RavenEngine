@@ -644,7 +644,7 @@ Hall at high with GI off is inside `master`'s own spread this time.
 
 - **Checked:** CPU and GPU tests 17 of 17 and `Test-Live3D.py` in Debug and Release, with the validated TAA and SMAA runs, and `Test-Editor.py` in Release. Material shader reloads no longer hold a frame for 45–55 ms.
 - **A cost the first record missed: code the driver has never compiled.** The times above were read with the driver's cache warm, but an edit is usually new code. With a constant never used before, three edits each, an edit of `Raven/Material.hlsli` reaches the screen in 3.2–3.3 s against `master`'s 1.4–1.8 s: its lit pipelines take 2.7–2.8 s to build against 1.0 s, one after the other on the worker. A material shader's take 1.4 s against 0.4–0.5 s, which `master` spent on the main thread and the merge does not. Frames keep drawing with the last good pipelines meanwhile. A material's first pipelines are still built on the main thread, so a level with a material shader new to the machine waits about 1.1 s for each, once. Building the variants at the same time would shorten all of these; not done.
-- **Open on Windows:** the variants' frame rate, and whether the longer builds keep a shader edit inside its 300 ms target there ([HotReloadDesign.md](HotReloadDesign.md)).
+- **On Windows (2026-12-25).** At low, the variants take 0.05-0.1 ms off the scene pass in Hall and Overlook; at high there is no difference. A lit fragment shader edit shows in 434-450 ms once warm, over its 300 ms target ([HotReloadDesign.md](HotReloadDesign.md)); DXC compiles the shader as fast with the variants as without (198 against 199 ms), so they are not the cause. Vertex and compute edits stay inside it (250-273 and 202-235 ms).
 
 ### The reflections' start (2026-12-21, macOS)
 
@@ -693,3 +693,21 @@ CPU tests pass 15 of 15 in Debug and Release, and `Test-Live3D.py` passes in bot
 At section 9's factor of four this is about 0.25–0.7 ms on the laptop, against GI-F's 1.0 ms for the reflections; G7's numbers on Windows decide. Cheaper forms were measured and not kept: two depth points instead of three, all reads issued at once, the check only on rays that missed or hit where they started, and a blocked ray walked for no distance, each 0.8–2.6 ms; dropping the facing test and taking the probes' light at the walk's start darkened the patch below GI off. The check compiled in but never run costs 0.1 ms, so the time is the reads and what follows them, not the code's size. A one-line alternative, a hit where the walk starts taking the voxel's light instead of the image's, removed the same patch for 0.1–0.5 ms but leaves surfaces thinner than the start unseen; the owner kept (a).
 
 CPU tests pass 16 of 16 in Release, and `Test-Live3D.py` passes with its validated TAA and SMAA runs. Not yet checked: the Windows build and its time, Debug, and the owner's look on screen.
+
+### Loading light, the level line and the probes' patches (2026-12-25, Windows)
+
+**The report.** The owner saw vivid artifacts with GI on in many places on the Mac. Five reproduced on the laptop, so they are not the Mac driver's.
+
+| Artifact | Cause | Fix |
+| --- | --- | --- |
+| Closed interiors start flooded with daylight and fade over hundreds of frames | On the probes' first pass, an indoor wall finds only probes behind it; the lookup divides by their tiny weights, so they give their full light, and each later update keeps 90% of it | A probe's first update takes no bounced light, and its second replaces it (`ProbeTrace.comp.hlsl`, `RavenProbeKeep`) |
+| A dark line across floors | A reflection ray that leaves the 0.25 m level near its start meets a 0.5 m voxel holding the floor it left | Near its start, the walk skips larger voxels that the surface's own plane passes through (`RavenTraceVoxelCone`) |
+| Pale smudges on floors | A ray meeting an object's side took the light the previous image shows on its lit top | `SeenLight` needs the surface it reads to face the ray |
+| Flickering specks near lamps | One ray a texel rarely hits a lamp thousands of times brighter than its surroundings | A ray's light is held to 4 times the exposed white |
+| Blocky patches on a 1 m grid | Where a probe's rays all go about as far, Chebyshev's bound falls off within centimetres | The distances' variance is at least a tenth of the spacing, squared |
+
+**Measured** (Release, high, TAA). The test room with every light off reaches 0 of 255 within 50 frames instead of about 1,100, and stays at 0.0 settled; moved 0.5 m on every axis, its known seam (G8) falls from 2.50 to 1.47. The Physics scene's line was up to 45 of 255 darker than its surroundings and is at most 8. In Hall, pixels changing by more than 20 of 255 over 32 frames fall from 0.41% to 0.08% (0.05% with GI off). The first two groups of fixes cost 0.0-0.1 ms of GPU time in Hall and Overlook; the last was not timed.
+
+**Limits.** The level line's fix can miss a wall's foot within a few voxels of a level's edge; no new light showed in the test room or Hall. The brightness limit dims mirror-like reflections of lamps. Reflections stay grainy on some surfaces, which one ray a texel and TAA cannot settle: that needs a denoiser. A few single bright pixels remain in the test room's corner. Not checked: the Mac, and a moving camera.
+
+**The reflections' contacts on Windows.** With the depth check, the Reflections pass takes 0.86-0.92 ms in Hall and 0.68-0.72 ms in Overlook, inside GI-F's 1.0 ms.

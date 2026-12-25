@@ -208,9 +208,15 @@ struct RavenVoxelHit
 // With spread above 0 the ray is a cone of that many metres across per metre along it (G5b): from where a level's
 // voxels are smaller than the cone, the ray walks the next coarser level instead, which also walks what the finer one
 // holds there. A glossy reflection needs no finer detail, and a long ray takes a few coarse steps instead of many fine.
+//
+// own is the plane of the surface the ray left (its normal, and the plane's distance along it) and ownSize the voxel
+// size its start cleared. Where the ray enters a level with larger voxels near its start, the ones that plane passes
+// through count as empty: they hold the surface itself, which would show as a dark line along the level's edge.
 RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS],
-	float spread)
+	float spread, float4 own, float ownSize)
 {
+	// Half a voxel's reach along the normal, in voxels, and a little for a surface on a voxel's face.
+	const float ownReach = 0.5 * dot(abs(own.xyz), float3(1.0, 1.0, 1.0)) + 0.05;
 	RavenVoxelHit result;
 	result.Hit = false;
 	result.Distance = limit;
@@ -304,7 +310,8 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 			}
 			const float3 centre = corner + (float3(cell) + 0.5) * size;
 			const bool repeated = skipFiner && all(centre > finerLow) && all(centre < finerHigh);
-			if (!repeated && RavenLoadVoxelWord(level, base + cell) != 0)
+			const bool leaving = size > ownSize && t < 4.0 * size && abs(dot(own.xyz, centre) - own.w) < ownReach * size;
+			if (!repeated && !leaving && RavenLoadVoxelWord(level, base + cell) != 0)
 			{
 				result.Hit = true;
 				result.Distance = t;
@@ -335,7 +342,8 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 // A ray of no width (RavenTraceVoxelCone).
 RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS])
 {
-	return RavenTraceVoxelCone(origin, direction, limit, levels, 0.0);
+	// No surface to leave: no voxel is larger than its start cleared.
+	return RavenTraceVoxelCone(origin, direction, limit, levels, 0.0, 0.0, 1.0e9);
 }
 
 // The voxel size of the finest filled level holding a point, 0 outside every level.
