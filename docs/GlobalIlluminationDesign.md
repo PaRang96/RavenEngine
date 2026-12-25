@@ -546,6 +546,106 @@ GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their upload
 
 **Where G8 stands (2026-12-20, Windows).** Measurements 1–3 (G7), 4 and 5 are recorded; checklist items 2 (measurement 4), 5 (captures and validation; the owner's look at the sheets pending) and 6 (the Lighting guide) are done, and item 3's test room passes for GI and local lights. Still open: the owner's look review of the sheets with checklist item 1, the hand check of an RTS-height pan for crawl (item 3), and the Mac's guard (measurement 6), which needs the Mac.
 
+**On the Mac (2026-12-20, `master` at `744ef55`).** M1 Pro, KosmicKrisp, Release unless marked, 2560 × 1440 in a window without vsync (the display is 4K again), TAA with sharpening 0.5. Frame rates only: the driver's timestamps around compute passes are not usable (section 9). Every comparison below was run in one session, builds alternating.
+
+- **Built and checked:** Debug and Release, CPU and GPU tests 14/14 in both, the platform check, and `Test-Live3D.py macos-debug` with both validated runs. Both of the Mac's drivers report `shaderClipDistance`, so the shadow fix's new required feature keeps the M1 Pro.
+- **The test room** (settled captures at 1280 × 720, high, each taken once two captures 3 s apart agreed), mean of 255:
+
+| View | Lamp and panel on | Lamp off, panel on | Both off | Lamp on, panel off |
+| --- | --- | --- | --- | --- |
+| Indirect light | 9.0 (green, the panel's bounce) | 8.8 | 0.0 | 0.0 |
+| Shaded | 14.2 | — | 0.0 | 0.0 |
+
+  No light comes through the walls, from the sky or from the west lamp, as on Windows.
+- **Measurement 6, the Mac's guard: missed, as at every step since G5.** Section 9's floors no longer apply as written: the build before GI (`63fbdb4`) runs faster today than in section 9 (Overlook 67.4–67.7 FPS against 62.8, Hall 53.0 against 49.3), so the guard is read against that build in the same session:
+
+| Scene | Before GI | `master`, GI off | `master`, GI on | GI on against before GI | GI's share of the frame |
+| --- | --- | --- | --- | --- | --- |
+| Overlook | 67.4–67.7 FPS, 14.8 ms | 61.8–62.1 FPS, 16.2 ms | 40.8–40.9 FPS, 24.5 ms | 60% (guard 85%) | 40%, 9.7 ms (guard 20%) |
+| Hall | 53.0 FPS, 18.9 ms | 45.6–46.0 FPS, 21.8 ms | 33.8–34.1 FPS, 29.5 ms | 64% | 36%, 10.6 ms |
+
+  Following the owner's rule (G4), no tier is lowered for the M1 Pro: these are the Mac's limit. Of GI's 9.7 and 10.6 ms, 8.3 and 7.7 ms go when `--gi off` turns GI's passes off; the other 1.4 and 2.9 ms stay, which the next item traces.
+- **GI's code costs the Mac with GI off.** At low, where no build has GI, `master` runs Overlook at 72.9–73.2 FPS against 79.6 before GI (1.1 ms) and Hall at 62.0 against 73.1 (2.4 ms). The same commits built in turn, low, two trials each:
+
+| Build | Overlook FPS | Hall FPS |
+| --- | --- | --- |
+| Before GI, G1, G2 | 79.2–79.8 | 72.5–73.1 |
+| G3 and G4 (`40522af`) | 73.3–74.1 | 69.9–70.1 |
+| G5 (`0386369`), G6, the leak fix (`74f47e5`) | 69.0–69.3 | 61.8–62.5 |
+| `master` (the near-plane clip, `b91bd66`) | 72.9–73.2 | 62.0 |
+| G5 with G4's `Material.hlsli` | 73.8–74.1 | 69.9 |
+
+  The cost is in the scene shader, not in the passes: G5 with G4's `Material.hlsli` runs as G4 did. With GI off, the probe-light and reflection passes record nothing and the shader skips its GI reads by branches on the frame data, but the code is still compiled into every lit material, which Apple's GPUs pay for in a shader this heavy. Variants of `master`'s shader, low, two trials each:
+
+| `master`'s scene shader with… | Overlook FPS | Hall FPS |
+| --- | --- | --- |
+| No change | 72.9–73.2 | 62.0 |
+| The reflections pass's read of the last frame removed | 73.1–73.2 | 62.0 |
+| The local lights shaded after the sky, as before G5 | 73.2–73.6 | 62.9 |
+| `NonUniformResourceIndex` back on the reduced images' reads | 73.1–73.4 | 62.0 |
+| The GI reads compiled out | 80.4–80.8 | 65.4 |
+| …and the roughness written to alpha removed | 80.7–81.0 | 65.7 |
+| …and the local lights shaded after the sky | 79.7–80.0 | 64.9–65.1 |
+| The GI reads and the debug views (`RavenFrameData.Debug`) compiled out | 82.2–82.8 | 67.9–68.0 |
+
+  Compiling out what a frame cannot use gives Overlook all of its 1.1 ms back and more (the debug views were in the shader before GI too), and Hall 1.5 of its 2.4 ms. Hall's last 0.9 ms (68.0 against 73.1 FPS) is still in G5's `Material.hlsli` and was not pinned to one line; none of the single changes above moves it, which points at the compiler's register use in Hall's heavier shading rather than at any one read. The fix, built next: specialization constants, so the driver drops the branches a pipeline cannot take.
+- **The fix: three shaded variants (2026-12-20, `gi-mac-g8`).** Lit materials' fragment programs have two more specialization constants (`Raven/Material.hlsli`): 3, whether they read GI's images (the probes' light and the reflections), and 4, whether they read the debug view. Both are set by default, so a pipeline that does not clear them works as before. The engine's shaded and cut-out pipelines and every material shader's are built in three variants (`VulkanFrameRenderer::ShadedVariant`):
+  - **Debug views:** both constants set, for the debug views' frames.
+  - **GI:** without the debug views, for the frames the probes light.
+  - **Sky:** neither, for the frames the sky lights alone: low and medium without a GI view, `--gi off`, and the view without GI.
+
+  The scene pass picks the variant each frame from the view and the tier, so a view or tier change needs no new pipeline. The unlit, normals and overdraw pipelines are unchanged. Measured in one session, builds alternating, two or three trials each, frames per second:
+
+| Tier and GI | Scene | Before GI | `master` | The fix |
+| --- | --- | --- | --- | --- |
+| Low | Overlook | 79.2–79.9 | 73.1–73.4 | 82.7–82.8 |
+| Low | Hall | 73.1–73.3 | 62.0 | 68.6 |
+| High, GI off | Overlook | 67.2–67.5 | 62.0–62.1 | 68.9–69.1 |
+| High, GI off | Hall | 53.0 | 45.7–46.0 | 49.4–49.5 |
+| High, GI on | Overlook | — | 40.8–41.0 | 41.3 |
+| High, GI on | Hall | — | 34.0 | 34.3–34.4 |
+
+  - **Overlook:** with GI off, the fix runs faster than the build before GI, by 0.5 ms at low and 0.4 ms at high. The debug views' branches are older than GI, and they go too.
+  - **Hall:** gets back 1.5 of its 2.4 ms at low and 1.6 of its 2.9 ms at high with GI off. The remaining 0.9 and 1.4 ms are the part not pinned to one line above.
+  - **With GI on:** the debug views' branches going is worth 0.2–0.3 ms. The guard stays missed: 61% and 65% of the build before GI, with GI's share 39% (9.4 ms) and 35% (10.2 ms).
+  - **The images:** every view was captured settled, without anti-aliasing, in `master`, in the fix and in `master` again, then compared pixel by pixel. The shaded, without-GI, shadow-cascade, ambient-occlusion, roughness, metallic, unlit and normals views match `master` exactly, or within `master`'s own difference between two runs (largest mean difference 0.03 of 255). The reflection and indirect views differ by up to 0.64 of 255, which is within their own noise: in every build, two captures 3 s apart differ by 0.64–0.71, and the image means agree within 0.06.
+  - **The cost: every shaded pipeline is built three times.**
+    - **Startup:** Hall's first frame comes 1.4 s after launch, against 1.2 s before (Release, three runs each, the same with the driver's shader cache on or off).
+    - **Material shader reloads:** built on the main thread, the three pipelines stalled the frame that built them: 143–147 ms with the driver's cache warm, against 54–55 ms in the last run before the fix, and 1.36 s the first time new code met a cold cache. So a reload now builds them on a worker, as the lit pipelines already were, and the last good pipelines draw until the new ones are ready (`VulkanContext.cpp`, `UpdateMaterialPipelines`). A material's first pipelines, and pipelines for new attachment formats, are still built at once, so no frame draws a material with the engine's shader or for other attachments. With that, a material shader reload's longest frame is 24.7–25.1 ms, a reload reaches the screen in 692 ms (683 ms before the fix), and the live test passes.
+  - **Not measured:** the fix on Windows, which has not checked whether its GPU pays for the unused branches as Apple's does.
+- **The pan (item 3), by script:** Overlook, high, Shift+D at 32 m/s for 2.5 s, every second frame captured, each frame after the pan against the settled frame of the same TAA phase, mean of 255:
+
+| Frames after the pan | 2 | 10 | 20 | 40 | 80 | 158 |
+| --- | --- | --- | --- | --- | --- | --- |
+| GI on | 0.43 | 0.21 | 0.11 | 0.07 | 0.06 | 0.05 |
+| GI off | 0.34 | 0.14 | 0.06 | 0.01 | 0.01 | 0.01 |
+
+  Most of the difference is TAA's history after the move, which GI off shows too; GI adds 0.1 of 255 at first and 0.05 that fades over a few seconds, the newly entered probes converging, as at G5b (0.2 to 0.5). The difference images show only TAA's edges. Whether it crawls to the eye stays the owner's hand check.
+
+**Where G8 stands (2026-12-20, with the Mac).** Measurement 6 is recorded and missed (the Mac's limit), and the pan is measured. The shaded variants give back GI's cost with GI off in Overlook, and most of it in Hall. Open:
+- the owner's look review of the sheets with checklist item 1;
+- the owner's hand check of the pan;
+- Windows' measurement of the shaded variants, which the owner wanted before they reached `master` (2026-12-20; changed 2026-12-25, below).
+
+The owner's decisions (2026-12-20): commit the shaded variants now, and accept Hall's remaining 0.9 ms at low as the Mac's limit. The longer reload stall the variants brought was then removed by building material shaders' rebuilds on a worker (above).
+
+**Merged into `master` (2026-12-25).** The owner's decision, "Merge gi-mac-g8 into master and delete the branch", replaces the one of 2026-12-20: the Mac is the platform in use, so the variants no longer wait for Windows' measurement, which stays open. Measured again after the merge on the M1 Pro (Release, 2560 × 1440 without vsync, TAA), `master` at `3878405` and the merge alternating, two trials each, frames per second:
+
+| Tier and GI | Scene | `master` | Merged |
+| --- | --- | --- | --- |
+| Low | Overlook | 73.4–74.1 | 81.9–83.1 |
+| Low | Hall | 63.2–64.5 | 68.8–70.3 |
+| High, GI off | Overlook | 63.0 | 70.2–70.3 |
+| High, GI off | Hall | 47.5–51.2 | 50.5–51.0 |
+| High, GI on | Overlook | 39.1 | 39.6 |
+| High, GI on | Hall | 33.6 | 34.0–34.1 |
+
+Hall at high with GI off is inside `master`'s own spread this time.
+
+- **Checked:** CPU and GPU tests 17 of 17 and `Test-Live3D.py` in Debug and Release, with the validated TAA and SMAA runs, and `Test-Editor.py` in Release. Material shader reloads no longer hold a frame for 45–55 ms.
+- **A cost the first record missed: code the driver has never compiled.** The times above were read with the driver's cache warm, but an edit is usually new code. With a constant never used before, three edits each, an edit of `Raven/Material.hlsli` reaches the screen in 3.2–3.3 s against `master`'s 1.4–1.8 s: its lit pipelines take 2.7–2.8 s to build against 1.0 s, one after the other on the worker. A material shader's take 1.4 s against 0.4–0.5 s, which `master` spent on the main thread and the merge does not. Frames keep drawing with the last good pipelines meanwhile. A material's first pipelines are still built on the main thread, so a level with a material shader new to the machine waits about 1.1 s for each, once. Building the variants at the same time would shorten all of these; not done.
+- **Open on Windows:** the variants' frame rate, and whether the longer builds keep a shader edit inside its 300 ms target there ([HotReloadDesign.md](HotReloadDesign.md)).
+
 ### The reflections' start (2026-12-21, macOS)
 
 **The flicker.** The Physics scene's floor flickered in its shadows, fast and region-wide, in bands a few pixels to many wide; noticed by the owner with the Knight added, but the scene without it flickered the same. Measured paused in a close view of the ramp's shadow, its darkest part read 18.3 of 255 for three frames and 14.5 for the next five, repeating every eight frames: TAA's jitter cycle (V-C). It stopped with GI off, with SMAA instead of TAA (no jitter), and with the reflections pass writing a constant; it stayed with the probe light pass writing a constant, with the normal forced upright in either pass, and with the moving objects paused.

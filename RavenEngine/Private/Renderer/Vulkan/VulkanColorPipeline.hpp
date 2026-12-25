@@ -49,6 +49,11 @@ namespace Raven
 			// The overdraw view (docs/VisualQualityDesign.md, V10, T14): the mode's depth test and depth writes, but the
 			// fragment program counts (specialization constant 1) and the color adds up, without motion.
 			bool Overdraw = false;
+			// Lit materials only (docs/GlobalIlluminationDesign.md, G8): whether the fragment program reads GI's
+			// images (specialization constant 3) and the debug view (constant 4). Clearing one compiles its reads out,
+			// for the frames that do not use them.
+			bool GlobalIllumination = true;
+			bool DebugViews = true;
 			// Shadow mode only, where the device has depth clamping.
 			bool DepthClamp = false;
 			// Voxelize mode only: set 3, the voxel copy's images, and the size of the vertex stage's push constants, which

@@ -263,6 +263,12 @@ float2 RavenMotion(RavenFragmentInput input)
 
 // Set by the engine's blended lit pipelines, whose alpha is the surface's opacity, which blending needs.
 [[vk::constant_id(2)]] const bool RavenMaterialBlended = false;
+// Cleared by the engine's shaded pipelines for frames that do not use them (docs/GlobalIlluminationDesign.md, G8):
+// the probes' light and the reflections (RavenReducedLighting), and the debug views (RavenShade). The driver then
+// drops their reads and branches, which Apple's GPUs pay for even where a frame skips them. Set, each is chosen at run
+// time from the frame uniform as before.
+[[vk::constant_id(3)]] const bool RavenMaterialGlobalIllumination = true;
+[[vk::constant_id(4)]] const bool RavenMaterialDebugViews = true;
 // The roughness RavenShade last lit with, which an opaque surface writes in the scene image's alpha (RavenOutput): the
 // next frame's reflections are traced only where it is smooth enough to show them (G5). 1 where RavenShade lit nothing.
 static float RavenShadedRoughness = 1.0;
@@ -383,9 +389,9 @@ RavenReducedLight RavenReducedLighting(RavenFragmentInput input)
 	result.Reflects = false;
 	if (asuint(RavenFrameData.AmbientOcclusion.x) == 0u)
 		return result;
-	const uint light = asuint(RavenFrameData.Probes.w);
+	const uint light = RavenMaterialGlobalIllumination ? asuint(RavenFrameData.Probes.w) : 0u;
 	result.Lit = light != 0u;
-	result.Reflects = asuint(RavenFrameData.Reflections.x) != 0u;
+	result.Reflects = RavenMaterialGlobalIllumination && asuint(RavenFrameData.Reflections.x) != 0u;
 	const float4 upsampled = RavenUpsampleReduced(input, light, 1u, result.Occlusion);
 	if (result.Lit)
 		result.Light = upsampled;
@@ -473,12 +479,12 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 	float3 color = (sun + sky + local + surface.Emissive) * RavenFrameData.Exposure.x;
 	// live-check: the shaded result (scripts/Test-Live3D.py inserts a tint after this line)
 	color = RavenMaskSurface(input, RavenFogSurface(input, color));
-	if (asuint(RavenFrameData.Debug.x) == 1u)
+	const uint debugView = RavenMaterialDebugViews ? asuint(RavenFrameData.Debug.x) : 0u;
+	if (debugView == 1u)
 		color *= RavenShadowCascadeTint(input.WorldPosition);
 	// The ambient occlusion, roughness and metallic views show the value itself, unexposed; the output pass shows it as
 	// it is (T14). Roughness is the material's, before the shading's lower limit. The reflection view shows the light the
 	// surface reflects, exposed (G5), and the indirect view the sky's and GI's light alone, exposed and fogged (G6).
-	const uint debugView = asuint(RavenFrameData.Debug.x);
 	if (debugView == 2u)
 		color = ambient;
 	else if (debugView == 3u)
