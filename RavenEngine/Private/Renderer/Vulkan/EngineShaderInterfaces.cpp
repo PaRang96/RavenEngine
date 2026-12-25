@@ -186,7 +186,7 @@ namespace Raven
 				offsetof(Constants, Table), offsetof(Constants, Balance), offsetof(Constants, Saturation),
 				offsetof(Constants, Bloom), offsetof(Constants, BloomStrength), offsetof(Constants, BloomLevels),
 				offsetof(Constants, Outline), offsetof(Constants, OutlineTiles), offsetof(Constants, Show),
-				offsetof(Constants, Sharpening), offsetof(Constants, Origin) };
+				offsetof(Constants, Sharpening), offsetof(Constants, Origin), offsetof(Constants, SceneScale) };
 			return result;
 		}
 

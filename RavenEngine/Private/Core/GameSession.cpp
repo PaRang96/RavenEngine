@@ -99,6 +99,7 @@ namespace Raven
 		  m_QualityFromCommandLine(config.QualityFromCommandLine),
 		  m_AntiAliasingFromCommandLine(config.AntiAliasingFromCommandLine),
 		  m_SharpeningFromCommandLine(config.SharpeningFromCommandLine),
+		  m_RenderScaleFromCommandLine(config.RenderScaleFromCommandLine),
 		  m_Project(renderer, ResolveContentRoot(config.ContentRoot), config.WatchContent, config.WatchContent,
 			  config.WatchContent),
 		  m_Session(std::make_unique<SceneSession>(m_Project,
@@ -503,7 +504,7 @@ namespace Raven
 		if (!store->Has<GraphicsSettingsRecord>(GraphicsSettingsFile))
 			return;
 		const auto saved = store->Get<GraphicsSettingsRecord>(GraphicsSettingsFile);
-		const auto settings = KeepCommandLine({ saved.Quality, saved.Smoothing, saved.Sharpening });
+		const auto settings = KeepCommandLine({ saved.Quality, saved.Smoothing, saved.Sharpening, saved.RenderScale });
 		// A value from a newer engine or a hand edit keeps the current setting.
 		if (!settings.IsValid())
 		{
@@ -515,14 +516,8 @@ namespace Raven
 
 	GraphicsSettings GameSession::KeepCommandLine(const GraphicsSettings& replacement) const noexcept
 	{
-		auto settings = m_Renderer.GetGraphicsSettings();
-		if (!m_QualityFromCommandLine)
-			settings.Quality = replacement.Quality;
-		if (!m_AntiAliasingFromCommandLine)
-			settings.Smoothing = replacement.Smoothing;
-		if (!m_SharpeningFromCommandLine)
-			settings.Sharpening = replacement.Sharpening;
-		return settings;
+		return KeepCommandLineSettings(m_Renderer.GetGraphicsSettings(), replacement, m_QualityFromCommandLine,
+			m_AntiAliasingFromCommandLine, m_SharpeningFromCommandLine, m_RenderScaleFromCommandLine);
 	}
 
 	GraphicsSettings GameSession::GetGraphicsSettings() const noexcept
@@ -533,7 +528,8 @@ namespace Raven
 	void GameSession::SetGraphicsSettings(const GraphicsSettings& settings)
 	{
 		if (!settings.IsValid())
-			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, or a sharpening outside 0 to 1");
+			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, a sharpening outside 0 to 1, or a "
+				"render scale that is neither 0 (automatic) nor from 0.5 to 1");
 		m_Renderer.SetGraphicsSettings(settings);
 		if (m_UserData)
 			m_UnsavedGraphics = settings;
@@ -551,6 +547,7 @@ namespace Raven
 		record.Quality = settings.Quality;
 		record.Smoothing = settings.Smoothing;
 		record.Sharpening = settings.Sharpening;
+		record.RenderScale = settings.RenderScale;
 		try
 		{
 			m_UserData->Set(GraphicsSettingsFile, record);

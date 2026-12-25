@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Renderer/GpuTicks.hpp"
 #include "Renderer/Vulkan/VulkanDevice.hpp"
 
 #include <array>
@@ -62,8 +63,7 @@ namespace Raven
 		std::vector<std::shared_ptr<const void>> m_Kept;
 		// Two timestamps per slot, when the graphics queue supports them.
 		VkQueryPool m_Queries = VK_NULL_HANDLE;
-		std::uint64_t m_TimestampMask = 0;
-		double m_TimestampPeriod = 0.0;
+		GpuTickClock m_TickClock;
 		std::int64_t m_GpuNanoseconds = 0;
 	};
 }

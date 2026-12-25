@@ -137,7 +137,7 @@ namespace Raven
 
 	void Application::Run(const WindowDesc& description, const ApplicationConfig& config)
 	{
-		if (!(config.MaxFrameRate >= 0.0) || !std::isfinite(config.MaxFrameRate))
+		if (!(config.Renderer.MaxFrameRate >= 0.0) || !std::isfinite(config.Renderer.MaxFrameRate))
 			throw std::invalid_argument("MaxFrameRate must be zero or a positive finite rate");
 
 		// The engine's shared compute workers (docs/JobSystemDesign.md); every user dies before them.
@@ -727,7 +727,7 @@ namespace Raven
 			// FIFO presentation paces drawable frames, so only an explicit cap sleeps for them.
 			// A minimized window has nothing to present and is throttled to 30 frames per second.
 			using Seconds = std::chrono::duration<double>;
-			const double rate = drawable ? config.MaxFrameRate : 30.0;
+			const double rate = drawable ? config.Renderer.MaxFrameRate : 30.0;
 			if (rate > 0.0)
 				std::this_thread::sleep_until(frameStart + std::chrono::duration_cast<TraceClock::duration>(Seconds(1.0 / rate)));
 		}

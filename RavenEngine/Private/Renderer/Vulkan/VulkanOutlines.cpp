@@ -103,7 +103,7 @@ namespace Raven
 		result.Images = { { 0, 0, Kind::TextureArray }, { 1, 0, Kind::StorageImage, 1, rgba8 },
 			{ 1, 1, Kind::StorageImage, 1, rgba8 } };
 		result.PushConstantOffsets = { offsetof(Constants, Input), offsetof(Constants, Width), offsetof(Constants, Height),
-			offsetof(Constants, Padding) };
+			offsetof(Constants, Padding), offsetof(Constants, InputWidth), offsetof(Constants, InputHeight) };
 		result.LocalSize = { TileTexels, TileTexels, 1 };
 		return result;
 	}

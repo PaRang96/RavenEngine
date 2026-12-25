@@ -30,6 +30,9 @@ namespace Raven::Platform
 		// The system's convention, not a backend: editing shortcuts (copy, undo) use the Command key (Super) and word
 		// moves in text use Option (Alt), where other systems use Control for both (Input/Shortcuts.hpp).
 		bool CommandKeyShortcuts = false;
+		// The automatic render scale is enabled (Renderer/RenderScale.hpp). A platform turns it on once it has been
+		// measured there; until then automatic renders every pixel.
+		bool AutomaticRenderScale = false;
 	};
 }
 

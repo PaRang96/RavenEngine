@@ -25,11 +25,21 @@ DIAGNOSTIC = rb"\[ERROR\]|VUID-|SYNC-HAZARD|Validation (?:Error|Warning)|VulkanD
 # a passing SMAA run, V10), except the fixed-step drop, which says only that a Debug frame under validation was
 # slow. The main run's reload checks warn on purpose, so it scans only the lines above.
 EXPECTED_WARNING = rb"Fixed step dropped"
+# MoltenVK creates the bindless set beyond its guaranteed size (docs/MacOSBuild.md, Vulkan drivers). The layer's
+# one report about it is expected only when the engine logged that this driver is below the limit. A report starts
+# with "[ERROR]" from the engine's messenger, or with "Validation Error" where the layer prints for itself (Release).
+BELOW_LIMIT = rb"descriptors exceed this driver's guaranteed"
+KNOWN_ERROR = rb"VUID-vkCreateDescriptorSetLayout-support-09582"
+REPORT_START = rb"\[ERROR\]|Validation Error"
 
 
 def diagnostics(text, warnings):
-    return [line for line in text.splitlines() if re.search(DIAGNOSTIC, line)
-            or (warnings and b"[WARNING]" in line and not re.search(EXPECTED_WARNING, line))]
+    lines = text.splitlines()
+    reports = sum(1 for line in lines if KNOWN_ERROR in line and re.search(REPORT_START, line))
+    expected = BELOW_LIMIT in text and reports <= 1
+    return [line for line in lines if not (expected and KNOWN_ERROR in line)
+            and (re.search(DIAGNOSTIC, line)
+                 or (warnings and b"[WARNING]" in line and not re.search(EXPECTED_WARNING, line)))]
 
 
 def save(path, data):
@@ -543,8 +553,9 @@ def live(executable, source, directory, capture=True):
     originals = {path: path.read_bytes() for path in files.all()}
     try:
         # Unchanged screenshots must match exactly, which temporal anti-aliasing's jitter and GI's turning probe rays
-        # never allow.
-        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off"], capture=capture) as app:
+        # never allow. The render scale is pinned so a saved profile or the automatic scale cannot change them.
+        with run_sample(executable, directory, ["--anti-aliasing", "none", "--gi", "off", "--render-scale", "1"],
+                        capture=capture) as app:
             run = LiveRun(app, files, originals, capture)
             app.marker(b"the module rebuilds on save")
             app.marker(b"Watching shaders in")

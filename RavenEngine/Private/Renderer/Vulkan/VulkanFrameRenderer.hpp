@@ -127,8 +127,10 @@ namespace Raven
 			std::uint32_t Show = RAVEN_SHOW_LOOK;
 			// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
 			float Sharpening = 0.0f;
-			// Where the scene area starts in the target: pixel positions minus this address the scene's images.
+			// Where the scene area starts in the target: pixel positions minus this are positions in the area.
 			std::int32_t Origin[2]{};
+			// The scene's render size over the area's size: positions in the area times this address the scene's images.
+			float SceneScale[2]{ 1.0f, 1.0f };
 		};
 
 		struct SkyConstants
@@ -320,14 +322,19 @@ namespace Raven
 			std::span<const std::uint32_t> SkyFragment;
 		};
 
-		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer.
+		// quality is the tier's sizes and counts (V10): a change rebuilds the frame renderer. The scene is rendered at
+		// renderExtent, at most sceneArea's size, and scaled to sceneArea once, in the tone map.
 		VulkanFrameRenderer(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-			const VulkanSwapchain& swapchain, VkRect2D sceneArea, std::uint32_t graphicsFamily, VulkanTextureDescriptors& bindless,
-			VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
+			const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent, std::uint32_t graphicsFamily,
+			VulkanTextureDescriptors& bindless, VkDescriptorSetLayout frameLayout, VulkanGpuScene& scene, VulkanSkinning& skinning, VulkanDepthRange& depthRange,
 			VulkanEnvironment& environment, VulkanExposure& exposure, VulkanLights& lights, VulkanAmbientOcclusion& ambient,
 			VulkanBloom& bloom, VulkanOutlines& outlines, VulkanVoxels& voxels, VulkanProbes& probes, const Shaders& shaders,
 			VulkanFrameTimeline& timeline, const QualityTier& quality, const AntiAliasingSetup& antiAliasing,
 			const Pipelines* reuse = nullptr);
+		// Waits for the frames in flight and builds the render graph again for another scene area or render size.
+		// Temporal history starts again; pipelines, the drawn depth range, the measured exposure and GI's placement stay.
+		// After an exception the renderer has no usable graph: the caller destroys it.
+		void Resize(const VulkanSwapchain& swapchain, VkRect2D sceneArea, VkExtent2D renderExtent);
 		LitPipelineFactory GetLitPipelineFactory() const;
 		Pipelines GetPipelines() const;
 		bool IsCurrent(const LitPipelineFactory& factory) const noexcept;
@@ -362,6 +369,9 @@ namespace Raven
 		std::optional<VulkanDepthRange::Range> GetDrawnDepthRange() const noexcept { return m_DrawnDepth; }
 		// The EV100 the most recent completed frame with automatic exposure measured (docs/VisualQualityDesign.md, V5).
 		std::optional<float> TakeMeasuredEv100() noexcept { return std::exchange(m_MeasuredEv100, std::nullopt); }
+		// How long the latest Draw spent in the driver calls that can wait for the GPU or the display: the timeline wait,
+		// image acquisition, the submit and the present.
+		double GetBlockedSeconds() const noexcept { return static_cast<double>(m_BlockedNanoseconds) * 1e-9; }
 		~VulkanFrameRenderer();
 
 		// False requests swapchain recreation. The caller waits for idle before destruction.
@@ -387,8 +397,6 @@ namespace Raven
 			VulkanUploadRing Ring;
 			// Names the ring's frame uniform; rewritten when the ring is replaced.
 			VkDescriptorSet FrameSet = VK_NULL_HANDLE;
-			// The frame whose pass timings the slot's next read reports.
-			std::int64_t TimestampFrame = 0;
 		};
 
 		struct RingOffsets
@@ -551,7 +559,8 @@ namespace Raven
 			return m_AntiAliasing.Mode == AntiAliasing::Smaa ? SmaaDisplayFormat : m_OutputFormat;
 		}
 		void RecordOutput(const VulkanRenderGraph::PassContext& context) const;
-		void Record(Frame& frame, std::uint32_t imageIndex, bool timed);
+		// timedFrame names the frame its GPU times are reported for; 0 leaves it untimed.
+		void Record(Frame& frame, std::uint32_t imageIndex, std::int64_t timedFrame);
 		void Destroy() noexcept;
 
 		// These owners outlive the renderer and its per-frame buffers.
@@ -603,9 +612,10 @@ namespace Raven
 		AntiAliasingSetup m_AntiAliasing;
 		VkCommandPool m_CommandPool = VK_NULL_HANDLE;
 		VkDescriptorPool m_FramePool = VK_NULL_HANDLE;
-		// The view rectangle in the swapchain image (docs/EditorDesign.md, section 3.5); the scene is rendered at its size.
+		// The view rectangle in the swapchain image (docs/EditorDesign.md, section 3.5), and the size the scene is rendered
+		// at, which the tone map scales to that rectangle.
 		VkRect2D m_SceneArea{};
-		VkExtent2D m_Extent{};
+		VkExtent2D m_RenderExtent{};
 		std::size_t m_ImageCount = 0;
 		std::unique_ptr<VulkanRenderGraph> m_Graph;
 		VulkanRenderGraph::ImageId m_SceneColor = 0;
@@ -616,8 +626,8 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_Display = 0;
 		VulkanRenderGraph::ImageId m_SmaaEdges = 0;
 		VulkanRenderGraph::ImageId m_SmaaWeights = 0;
-		// Frames this renderer has recorded; before the first, there is no history.
-		std::uint64_t m_ResolvedFrames = 0;
+		// Frames recorded with the current graph; before the first, its images hold no previous frame.
+		std::uint64_t m_GraphFrames = 0;
 		// Four shadow cascades in the quarters of one depth image (docs/VisualQualityDesign.md, T8).
 		VulkanRenderGraph::ImageId m_ShadowAtlas = 0;
 		// The local lights' shadow tiles (V6b).
@@ -628,7 +638,7 @@ namespace Raven
 		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
 		VulkanRenderGraph::ImageId m_ProbeLight = 0;
 		VulkanRenderGraph::ImageId m_Reflections = 0;
-		// Bloom's levels, from half the output's size down (V8), as many as the tier has.
+		// Bloom's levels, from half the scene's render size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
 		// tiles have any line.
@@ -643,12 +653,12 @@ namespace Raven
 		std::uint32_t m_LocalShadowRows = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
-		std::vector<double> m_PassTimes;
-		// The upload and culling pass among them, which the frame trace also reports alone.
+		// The graph's upload and culling pass, which the frame trace also reports alone.
 		std::size_t m_PreparePass = 0;
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;
+		std::int64_t m_BlockedNanoseconds = 0;
 		// Frames rendered, which turns the reflections' rays (G5).
 		std::uint32_t m_FrameCount = 0;
 	};

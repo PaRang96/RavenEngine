@@ -34,8 +34,11 @@ namespace Raven
 			std::uint32_t Width = 0;
 			std::uint32_t Height = 0;
 			std::uint32_t Padding = 0;
+			// The outline image's size; Width and Height are the lines image's.
+			std::uint32_t InputWidth = 0;
+			std::uint32_t InputHeight = 0;
 		};
-		static_assert(sizeof(Constants) == 16);
+		static_assert(sizeof(Constants) == 24);
 
 		VulkanOutlines(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout,
 			std::span<const std::uint32_t> edgesWords);

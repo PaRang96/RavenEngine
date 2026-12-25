@@ -285,6 +285,7 @@ namespace
 @property(nonatomic) std::uint32_t drawableWidth;
 @property(nonatomic) std::uint32_t drawableHeight;
 @property(nonatomic) std::uint64_t framebufferRevision;
+@property(nonatomic) double refreshRate;
 - (void)releaseInput;
 - (void)updateDrawableSize;
 @end
@@ -373,6 +374,9 @@ namespace
 	}
 	layer.contentsScale = self.backingScaleFactor;
 	layer.drawableSize = size;
+	// The screen's maximum is the rate of an adaptive (ProMotion) panel, which CoreGraphics' mode rate reports as 0.
+	// A window with no screen sends this to nil and gets 0.
+	self.refreshRate = static_cast<double>(self.screen.maximumFramesPerSecond);
 }
 
 - (void)windowDidResize:(NSNotification*)notification
@@ -381,6 +385,12 @@ namespace
 }
 
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification
+{
+	[self updateDrawableSize];
+}
+
+// A move to a display of the same scale changes no backing property, only the screen.
+- (void)windowDidChangeScreen:(NSNotification*)notification
 {
 	[self updateDrawableSize];
 }
@@ -525,6 +535,11 @@ namespace Raven
 		// Backing pixels per point: 2 on a Retina display, 1 otherwise, the counterpart of DPI / 96.
 		const CGFloat scale = ((__bridge RavenNativeWindow*)m_WindowHandle).backingScaleFactor;
 		return scale > 0 ? static_cast<float>(scale) : 1.0f;
+	}
+
+	double CocoaWindow::GetRefreshRate() const
+	{
+		return ((__bridge RavenNativeWindow*)m_WindowHandle).refreshRate;
 	}
 
 	std::vector<const char*> CocoaWindow::GetRequiredVulkanInstanceExtensions() const

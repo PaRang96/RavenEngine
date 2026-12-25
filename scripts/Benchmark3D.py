@@ -50,6 +50,10 @@ EXTENT = 1280, 720
 RATE = .65
 RELEASE = host.RELEASE
 COMPARISON_COUNTS = (100, 500, 2000)
+# A benchmark frame never takes a second, so a larger GPU time is a broken timestamp.
+LONGEST_GPU_FRAME_NS = 1e9
+# With fewer of the window's frames timed, the missing ones could hide the slow frames p95 reports.
+GPU_SAMPLE_RATIO = .9
 
 
 def runtime(root=ROOT, preset=RELEASE):
@@ -80,10 +84,87 @@ def distribution(values):
             for pct in (50, 95, 99)}
 
 
+def written_distribution(values):
+    """The distribution of the times the GPU wrote, or None when it wrote none: the trace holds NaN for a time whose
+    timestamps the driver never delivered."""
+    written = [value for value in values if not math.isnan(value)]
+    return distribution(written) if written else None
+
+
+def gpu_times(frames, window):
+    """The GPU time of each frame of window that has one. A later row of frames carries it, once the frame's slot is
+    reused."""
+    timestamps = {row["gpu_frame_ns"]: row["gpu_ns"] for row in frames if row["gpu_frame_ns"]}
+    gpu = [timestamps[row["start_ns"]] for row in window if row["start_ns"] in timestamps]
+    # NaN fails this comparison too.
+    check(all(0 < value <= LONGEST_GPU_FRAME_NS for value in gpu), "A GPU timestamp is implausible")
+    check(len(gpu) >= GPU_SAMPLE_RATIO * len(window),
+          f"Only {len(gpu)} of {len(window)} measured frames have a GPU timestamp")
+    return gpu
+
+
+def launch_facts(directory):
+    """What the renderer logged that it ran on: the adapter, its driver, the present mode and the drawable size. The
+    last swapchain counts, since placing the window recreates it."""
+    log = (directory / "run.log").read_text(encoding="utf-8", errors="replace")
+    adapters = re.findall(r"Selected GPU: (.*)", log)
+    check(adapters, "The renderer logged no selected GPU")
+    swapchains = re.findall(r"Swapchain created: (\d+) x (\d+), .*present=(\w+)", log)
+    check(swapchains, "The renderer logged no swapchain")
+    adapter = adapters[0]
+    width, height, present = swapchains[-1]
+    return {"adapter": adapter, "driver": adapter.partition(" (")[2].removesuffix(")"), "present": present,
+            "drawable": (int(width), int(height))}
+
+
+def native_launch_facts(directory, display, present):
+    """launch_facts of a run that had to fill display in the requested present mode."""
+    facts = launch_facts(directory)
+    check(facts["present"] == present, "Wrong presentation mode selected")
+    check(facts["drawable"] == display.pixels, "The renderer did not use the selected display resolution")
+    return facts
+
+
+def sample(label, facts, row):
+    """One run's entry in results.json: its label, what it ran on and its measurements."""
+    return {"run": label, **{key: facts[key] for key in ("adapter", "driver", "present")}, **row}
+
+
 def rate(previous, current):
     delta = min(current["delta_seconds"], .1)
     check(delta > 0, "The benchmark clock was reset")
     return math.remainder(current["benchmark_phase"] - previous["benchmark_phase"], 2 * math.pi) / delta
+
+
+def render_sizes(frames, window):
+    """The size the scene was rendered at when the run ended, and every size of window when it changed inside it."""
+    def size(row):
+        return [row["render_width"], row["render_height"]]
+
+    result = {"render_resolution": size(frames[-1])}
+    sizes = []
+    for row in window:
+        if size(row) not in sizes:
+            sizes.append(size(row))
+    if len(sizes) > 1:
+        result["render_resolutions"] = sizes
+    return result
+
+
+def render_scale(text):
+    """A --render-scale value the engine accepts, kept as written."""
+    try:
+        valid = text == "auto" or .5 <= float(text) <= 1
+    except ValueError:
+        valid = False
+    if not valid:
+        raise argparse.ArgumentTypeError(f"'{text}' is neither auto nor a number from 0.5 to 1")
+    return text
+
+
+def render_scale_options(scale):
+    # Passed only when given: the default measures what a player gets, and builds without the option still run.
+    return ["--render-scale", scale] if scale else []
 
 
 def configure_app(app, count, watching, animated):
@@ -144,11 +225,9 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
     rates = [rate(a, b) for a, b in zip(window, window[1:])]
     check(all(math.isclose(value, RATE if animated else 0, abs_tol=.004) for value in rates),
           "The selected animation mode did not produce the expected motion")
-    timestamps = {row["gpu_frame_ns"]: row["gpu_ns"] for row in frames if row["gpu_frame_ns"]}
-    gpu = [timestamps[row["start_ns"]] for row in window if row["start_ns"] in timestamps]
+    gpu = gpu_times(frames, window)
     culls = {row["gpu_frame_ns"]: row.get("gpu_cull_ns", 0) for row in frames if row["gpu_frame_ns"]}
     cull = [culls[row["start_ns"]] for row in window if row["start_ns"] in culls]
-    check(len(gpu) >= len(window) - 2 and min(gpu) > 0, "Completed GPU timestamps are missing")
     intervals = [b["start_ns"] - a["start_ns"] for a, b in zip(window, window[1:])]
     stages = {
         "ecs": lambda row: row["gameplay_ns"],
@@ -170,17 +249,18 @@ def profile(executable, directory, count, animated, watching, seconds, capture=F
                    "animation": "animated" if animated else "static",
                    "watching": watching, "frames": len(window), "frame": distribution(intervals),
                    "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "display_waits": distribution(waits),
-                   "gpu_cull": distribution(cull),
+                   "gpu_cull": written_distribution(cull),
                    "cpu_preparation": distribution(preparation),
                    "cpu_under_5_ms_percent": round(100 * sum(x < 5_000_000 for x in preparation) / len(window), 2),
                    "intervals_at_most_6_06_ms_percent": round(100 * sum(x <= 6_060_606 for x in intervals)
                                                            / len(intervals), 2),
-                   "gpu": distribution(gpu), "start_ns": start, "end_ns": end})
+                   "gpu": distribution(gpu), "gpu_samples": len(gpu), "start_ns": start, "end_ns": end})
+    result.update(render_sizes(frames, window))
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
 
-def measure(report, seconds, repeats):
+def measure(report, seconds, repeats, options=()):
     content = ROOT / CONTENT
     staged = runtime() / CONTENT
     inputs = ["Project.ravenproject", "Meshes/Cube.fbx", "Meshes/Sphere.fbx",
@@ -194,8 +274,9 @@ def measure(report, seconds, repeats):
     for repeat in range(repeats):
         for count, animated, watching in (cases if repeat % 2 == 0 else cases[::-1]):
             label = f"{repeat + 1}-{count}-{'animated' if animated else 'static'}-{'watch' if watching else 'no-watch'}"
-            result = profile(host.executable(runtime(), "RavenEngine"), report / label, count, animated, watching, seconds)
-            results.append({"run": label, **result})
+            result = profile(host.executable(runtime(), "RavenEngine"), report / label, count, animated, watching, seconds,
+                             options=options)
+            results.append(sample(label, launch_facts(report / label), result))
             print(f"{label}: {result['draw_calls']} draws, frame p95 {result['frame']['p95']:.3f} ms, "
                   f"world p95 {result['world_transforms']['p95']:.3f} ms", flush=True)
     return results
@@ -257,9 +338,7 @@ def sprite_profile(executable, directory, count, seconds):
     window = [row for row in frames if start <= row["start_ns"] < end and row["presented_ns"]]
     check(len(window) >= 20, "Too few presented frames for a timing distribution")
     check({row["sprites"] for row in window} == {count + DEMO_SPRITES}, f"Unexpected sprite count for {count}")
-    timestamps = {row["gpu_frame_ns"]: row["gpu_ns"] for row in frames if row["gpu_frame_ns"]}
-    gpu = [timestamps[row["start_ns"]] for row in window if row["start_ns"] in timestamps]
-    check(len(gpu) >= len(window) - 2 and min(gpu) > 0, "Completed GPU timestamps are missing")
+    gpu = gpu_times(frames, window)
     waits = [row["fence_wait_ns"] + row["acquire_wait_ns"] + row["present_wait_ns"] for row in window]
     intervals = [b["start_ns"] - a["start_ns"] for a, b in zip(window, window[1:])]
     calls = sorted({row["draw_calls"] for row in window})
@@ -269,7 +348,7 @@ def sprite_profile(executable, directory, count, seconds):
               "scene_gather": distribution(row["scene_gather_ns"] for row in window),
               "renderer_prepare": distribution(row["render_prepare_ns"] for row in window),
               "record_submit": distribution(row["record_submit_ns"] for row in window),
-              "gpu": distribution(gpu)}
+              "gpu": distribution(gpu), "gpu_samples": len(gpu)}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
@@ -287,28 +366,26 @@ def showcase_profile(executable, directory, name, seconds, place, options):
     frames = read_frames(directory / "frames.csv")
     window = [row for row in frames if start <= row["start_ns"] < end and row["presented_ns"]]
     check(len(window) >= 20, "Too few presented frames for a timing distribution")
-    timestamps = {row["gpu_frame_ns"]: row["gpu_ns"] for row in frames if row["gpu_frame_ns"]}
-    gpu = [timestamps[row["start_ns"]] for row in window if row["start_ns"] in timestamps]
-    check(len(gpu) >= len(window) - 2 and min(gpu) > 0, "Completed GPU timestamps are missing")
+    gpu = gpu_times(frames, window)
     waits = [row["fence_wait_ns"] + row["acquire_wait_ns"] + row["present_wait_ns"] for row in window]
     intervals = [b["start_ns"] - a["start_ns"] for a, b in zip(window, window[1:])]
     result = {"scene": name, "frames": len(window), "draw_calls": sorted({row["draw_calls"] for row in window}),
               "visible_meshes": sorted({row["visible_meshes"] for row in window}),
               "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "frame": distribution(intervals),
               "cpu_preparation": distribution(row["work_ns"] - wait for row, wait in zip(window, waits)),
-              "gpu": distribution(gpu), "passes": pass_times(directory, frames, window)}
+              "gpu": distribution(gpu), "gpu_samples": len(gpu), "passes": pass_times(directory, frames, window), **render_sizes(frames, window)}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
 
 def pass_times(directory, frames, window):
     """Each render-graph pass's GPU time over window, by the names the renderer logged, so a new pass (global
-    illumination next) is compared with the frame it joins."""
+    illumination next) is compared with the frame it joins. A pass with no written time is None."""
     names = re.findall(r"Render graph passes: (.*)", (directory / "run.log").read_text(encoding="utf-8", errors="replace"))
     check(names, "The renderer logged no pass names")
     timed = {row["gpu_frame_ns"]: row for row in frames if row["gpu_frame_ns"]}
     rows = [timed[row["start_ns"]] for row in window if row["start_ns"] in timed]
-    return {name.strip(): distribution(row[f"gpu_pass_{index}_ns"] for row in rows)
+    return {name.strip(): written_distribution(row[f"gpu_pass_{index}_ns"] for row in rows)
             for index, name in enumerate(names[-1].split(","))}
 
 
@@ -439,6 +516,10 @@ def parse_arguments():
     sprites.add_argument("label")
     sprites.add_argument("--seconds", type=float, default=4)
     sprites.add_argument("--repeats", type=int, default=3)
+    for mode in (runs, scale, showcase):
+        mode.add_argument("--render-scale", type=render_scale,
+                          help="The engine's --render-scale, auto or 0.5 to 1 (docs/VisualQualityDesign.md); "
+                               "passed only when given, so the default measures the engine's own")
     return parser.parse_args()
 
 
@@ -448,8 +529,11 @@ def check_duration(args):
 
 def run_measure(args, report):
     check_duration(args)
-    return {"label": args.label, "resolution": EXTENT, "seconds": args.seconds, "repeats": args.repeats,
-            "samples": measure(report, args.seconds, args.repeats)}
+    # These runs give no placement options, so their window opens on the main display.
+    display = host.main_display()
+    return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": EXTENT,
+            "seconds": args.seconds, "repeats": args.repeats,
+            "samples": measure(report, args.seconds, args.repeats, render_scale_options(args.render_scale))}
 
 
 def run_sprites(args, report):
@@ -483,11 +567,10 @@ def run_showcase(args, report):
                 row = showcase_profile(host.executable(runtime(source), "RavenEngine"), report / f"{name}-{case}", name,
                                        args.seconds, place, options + ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality,
                                                   "--sharpening", args.sharpening, *(["--gi", args.gi] if args.gi else []),
-                                                  *(["--edit"] if args.edit else [])])
-                log = (report / f"{name}-{case}" / "run.log").read_text(encoding="utf-8", errors="replace")
-                check("Swapchain created: {} x {},".format(*display.pixels) in log,
-                      "The renderer did not use the selected display resolution")
-                samples.append({"run": f"{name}-{case}", **row})
+                                                  *(["--edit"] if args.edit else []),
+                                                  *render_scale_options(args.render_scale)])
+                facts = native_launch_facts(report / f"{name}-{case}", display, case.rpartition("-")[2])
+                samples.append(sample(f"{name}-{case}", facts, row))
                 print(f"{name} {case}: {row['fps']:.1f} FPS, GPU p50 {row['gpu']['p50']:.3f} ms, "
                       f"p95 {row['gpu']['p95']:.3f} ms, CPU preparation p95 {row['cpu_preparation']['p95']:.3f} ms",
                       flush=True)
@@ -513,23 +596,18 @@ def run_scale(args, report):
             if args.max_fps:
                 options += ["--max-fps", str(args.max_fps)]
             options += ["--anti-aliasing", args.anti_aliasing, "--quality", args.quality, "--sharpening", args.sharpening,
-                        *(["--gi", args.gi] if args.gi else [])]
+                        *(["--gi", args.gi] if args.gi else []), *render_scale_options(args.render_scale)]
             row = profile(host.executable(runtime(source), "RavenEngine"), report / name, args.meshes, not args.static, True,
                           args.seconds, place=place, view=args.view, options=options,
                           all_visible=args.layout == "wall")
-            log = (report / name / "run.log").read_text(encoding="utf-8", errors="replace")
             _, adapter, mode = name.split("-", 2)
-            selected_adapter = next(line.split("Selected GPU: ", 1)[1] for line in log.splitlines()
-                                    if "Selected GPU: " in line)
-            check(adapter == "auto" or selected_adapter.lower().startswith(adapter), "Wrong GPU selected")
-            check(f"present={mode}" in log, "Wrong presentation mode selected")
-            check("Swapchain created: {} x {},".format(*display.pixels) in log,
-                  "The renderer did not use the selected display resolution")
+            facts = native_launch_facts(report / name, display, mode)
+            check(adapter == "auto" or facts["adapter"].lower().startswith(adapter), "Wrong GPU selected")
             # One indirect command per lit mesh (cube, sphere), one for the opaque demo sprites and one
             # draw for the blended ones (G5, B0 contract 4); the wireframe view draws the lit commands a
             # second time as lines (H3).
             check(row["draw_calls"] == (6 if args.view == "wireframe" else 4), "Unexpected benchmark draw count")
-            samples.append({"run": name, "adapter": selected_adapter, "present": mode, **row})
+            samples.append(sample(name, facts, row))
             print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
     return {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
             "max_fps": args.max_fps, "display": display.name, "hz": display.hz,

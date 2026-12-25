@@ -1,10 +1,12 @@
 // The output pass (docs/VisualQualityDesign.md, T4, V5): turns the scene's exposed linear HDR image into
-// display colors. In order: sharpening after temporal anti-aliasing (V10), bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
+// display colors, and is the one place where a scene rendered smaller than its area is scaled up to it. In order: the
+// upscale, sharpening after temporal anti-aliasing (V10), bloom (V8), white balance, contrast and saturation around middle grey, the camera's tone
 // curve (AgX, Khronos PBR Neutral or ACES), an optional grading table on the encoded colors, outlines (V8), and sRGB
 // encoding. The debug views of values and overdraw (T14) replace the look with their own scale.
 #include "Raven/Bindless.hlsli"
 #include "Raven/Common.hlsli"
 #include "Raven/Limits.hlsli"
+#include "Resample.hlsli"
 
 struct ToneMapConstants
 {
@@ -31,9 +33,11 @@ struct ToneMapConstants
 	uint Show;
 	// Sharpening after temporal anti-aliasing (V10), 0 for none and 1 the most.
 	float Sharpening;
-	// Where the scene area starts in the target (docs/EditorDesign.md, section 3.5): pixel positions minus this address
-	// the scene's images.
+	// Where the scene area starts in the target (docs/EditorDesign.md, section 3.5): pixel positions minus this are
+	// positions in the area, which also address the outline's images.
 	int2 Origin;
+	// The scene's render size over the area's size, at most 1: positions in the area times this address the scene's images.
+	float2 SceneScale;
 };
 [[vk::push_constant]] ToneMapConstants Constants;
 
@@ -143,20 +147,34 @@ float3 Expand(float3 color)
 	return color / max(1.0 - dot(color, RavenLuminanceWeights), 0.01);
 }
 
+// Whether the scene has fewer pixels than its area, so it is read between its texels.
+bool IsUpscaled()
+{
+	return any(Constants.SceneScale != 1.0);
+}
+
+// The compressed scene color offset area pixels from position, for sharpening. size is the scene image's.
+float3 Neighbour(float2 position, int2 offset, float2 size)
+{
+	float3 color;
+	if (IsUpscaled())
+		color = RavenTextures[Constants.Input].SampleLevel(RavenSamplers[0],
+			(position + float2(offset)) * Constants.SceneScale / size, 0).rgb;
+	else
+		color = RavenTextures[Constants.Input].Load(int3(clamp(int2(position) + offset, 0, int2(size) - 1), 0)).rgb;
+	return Compress(max(color, 0.0));
+}
+
 // Contrast-adaptive sharpening (V10), after AMD's CAS (Lottes): the four nearest pixels are subtracted with a weight
 // that falls where the neighbourhood already spans much of the range, so strong edges do not get halos while soft
-// detail, which temporal anti-aliasing blurs a little, gains contrast.
-float3 Sharpen(int2 pixel, float3 center)
+// detail, which temporal anti-aliasing and the upscale blur a little, gains contrast.
+float3 Sharpen(float2 position, float3 center, float2 size)
 {
-	uint width;
-	uint height;
-	RavenTextures[Constants.Input].GetDimensions(width, height);
-	const int2 last = int2(width, height) - 1;
 	const float3 e = Compress(center);
-	const float3 b = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(0, -1), 0, last), 0)).rgb, 0.0));
-	const float3 d = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(-1, 0), 0, last), 0)).rgb, 0.0));
-	const float3 f = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(1, 0), 0, last), 0)).rgb, 0.0));
-	const float3 h = Compress(max(RavenTextures[Constants.Input].Load(int3(clamp(pixel + int2(0, 1), 0, last), 0)).rgb, 0.0));
+	const float3 b = Neighbour(position, int2(0, -1), size);
+	const float3 d = Neighbour(position, int2(-1, 0), size);
+	const float3 f = Neighbour(position, int2(1, 0), size);
+	const float3 h = Neighbour(position, int2(0, 1), size);
 	// The neighbourhood's luminance range decides the weight: none at black, white or a full-range edge.
 	const float lb = dot(b, RavenLuminanceWeights);
 	const float ld = dot(d, RavenLuminanceWeights);
@@ -171,17 +189,14 @@ float3 Sharpen(int2 pixel, float3 center)
 	return Expand(max((e + weight * (b + d + f + h)) / (1.0 + 4.0 * weight), 0.0));
 }
 
-// The camera's look (V5) over an exposed linear color, with bloom's glow (V8): linear display colors from 0 to 1.
-float3 Look(float3 color, float2 position)
+// The camera's look (V5) over an exposed linear color, with bloom's glow at uv (V8): linear display colors from 0 to 1.
+float3 Look(float3 color, float2 uv)
 {
 	// The lens spreads a share of the light into a glow, the mean of bloom's levels, so the image keeps its light.
 	if (Constants.Bloom != 0u)
 	{
-		uint width;
-		uint height;
-		RavenTextures[Constants.Input].GetDimensions(width, height);
-		const float3 glow = RavenTextures[Constants.Bloom].SampleLevel(RavenSamplers[0], position.xy / float2(width, height),
-			0).rgb / float(Constants.BloomLevels);
+		const float3 glow = RavenTextures[Constants.Bloom].SampleLevel(RavenSamplers[0], uv, 0).rgb /
+			float(Constants.BloomLevels);
 		color = lerp(color, max(glow, 0.0), Constants.BloomStrength);
 	}
 	color *= Constants.Balance.rgb;
@@ -208,7 +223,18 @@ float3 Look(float3 color, float2 position)
 float4 PSMain(float4 screen : SV_Position) : SV_Target0
 {
 	const float2 position = screen.xy - float2(Constants.Origin);
-	const float3 input = RavenTextures[Constants.Input].Load(int3(int2(position), 0)).rgb;
+	uint width;
+	uint height;
+	RavenTextures[Constants.Input].GetDimensions(width, height);
+	const float2 size = float2(width, height);
+	const float2 texel = position * Constants.SceneScale;
+	const float2 uv = texel / size;
+	// The debug views show values and counts, which a filter would mix, so they take the nearest texel.
+	float3 input;
+	if (IsUpscaled() && Constants.Show == RAVEN_SHOW_LOOK)
+		input = SampleCatmullRom(RavenTextures[Constants.Input], RavenSamplers[0], uv, size);
+	else
+		input = RavenTextures[Constants.Input].Load(int3(int2(texel), 0)).rgb;
 	float3 color;
 	if (Constants.Show == RAVEN_SHOW_OVERDRAW)
 		color = OverdrawColor(input.r);
@@ -216,13 +242,13 @@ float4 PSMain(float4 screen : SV_Position) : SV_Target0
 	else if (Constants.Show == RAVEN_SHOW_VALUES)
 		color = RavenDecodeSrgb(saturate(input));
 	else if (Constants.Sharpening > 0.0)
-		color = Look(Sharpen(int2(position.xy), max(input, 0.0)), position.xy);
+		color = Look(Sharpen(position, max(input, 0.0), size), uv);
 	else
-		color = Look(max(input, 0.0), position.xy);
+		color = Look(max(input, 0.0), uv);
 	// Outlines are display colors: drawn over the finished image, untouched by the look.
 	if (Constants.Outline != 0u)
 	{
-		const float4 outline = OutlineAt(int2(position.xy));
+		const float4 outline = OutlineAt(int2(position));
 		color = lerp(color, RavenDecodeSrgb(outline.rgb), outline.a);
 	}
 	if (Constants.EncodeSrgb != 0)

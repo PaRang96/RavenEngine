@@ -36,7 +36,7 @@ namespace Raven
 	};
 
 	// What a game's settings menu reads and sets (GameServices::SetGraphicsSettings): the quality tier and, apart
-	// from it, the anti-aliasing and its sharpening.
+	// from it, the anti-aliasing, its sharpening and the render scale.
 	struct GraphicsSettings
 	{
 		GraphicsQuality Quality = GraphicsQuality::High;
@@ -44,14 +44,23 @@ namespace Raven
 		// How much the image is sharpened after temporal anti-aliasing, which softens it a little (V10): 0 for none,
 		// 1 the most. Applies only with AntiAliasing::Temporal.
 		float Sharpening = DefaultSharpening;
+		// How much of the scene area the scene renders at along each axis before it is scaled to the output: 1 is every
+		// pixel, MinRenderScale the least (below it the image is visibly soft). AutomaticRenderScale lets the renderer
+		// choose from the drawable's size and what the display can show, on the platforms that enable it; elsewhere
+		// automatic renders at 1.
+		float RenderScale = AutomaticRenderScale;
 
 		static constexpr float DefaultSharpening = 0.5f;
+		static constexpr float AutomaticRenderScale = 0.0f;
+		static constexpr float MinRenderScale = 0.5f;
 
-		// True for values a renderer accepts: known enums and a sharpening from 0 to 1.
+		// True for values a renderer accepts: known enums, a sharpening from 0 to 1, and a render scale that is automatic
+		// or from MinRenderScale to 1.
 		bool IsValid() const noexcept
 		{
 			return Quality <= GraphicsQuality::High && Smoothing <= AntiAliasing::None && Sharpening >= 0.0f &&
-				Sharpening <= 1.0f;
+				Sharpening <= 1.0f &&
+				(RenderScale == AutomaticRenderScale || (RenderScale >= MinRenderScale && RenderScale <= 1.0f));
 		}
 
 		friend bool operator==(const GraphicsSettings&, const GraphicsSettings&) = default;
@@ -62,6 +71,9 @@ namespace Raven
 		PresentMode Present = PresentMode::Fifo;
 		GpuPreference Gpu = GpuPreference::Discrete;
 		GraphicsSettings Graphics;
+		// Frame-rate cap for drawable frames; 0 means none, because FIFO presentation already
+		// paces to the display. Mailbox and Immediate run uncapped unless this is set.
+		double MaxFrameRate = 0.0;
 		// Whether GI's probes trace and light the scene at the tiers that keep them (docs/GlobalIlluminationDesign.md, G2
 		// to G4). Off leaves the voxel copy and the probe view; the probes' rays turn every frame, so only with it off
 		// does a still view give identical frames (screenshot checks, as AntiAliasing::None).

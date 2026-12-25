@@ -2,7 +2,6 @@
 
 #include "Renderer/Vulkan/VulkanTextureDescriptors.hpp"
 
-#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -21,18 +20,22 @@ namespace Raven
 	}
 
 	VulkanRenderGraph::VulkanRenderGraph(const VulkanDevice& device, const VulkanPhysicalDevice& physicalDevice,
-		VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkFormat outputFormat,
-		std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
+		VulkanTextureDescriptors& bindless, VkExtent2D outputExtent, VkRect2D sceneArea, VkExtent2D renderExtent,
+		VkFormat outputFormat, std::span<const VkImage> outputImages, std::span<const VkImageView> outputViews)
 		: m_DeviceOwner(device), m_PhysicalDevice(physicalDevice), m_Bindless(bindless), m_Device(device.Get()),
-		  m_Extent(sceneArea.extent), m_OutputExtent(outputExtent), m_Origin(sceneArea.offset),
+		  m_AreaExtent(sceneArea.extent), m_RenderExtent(renderExtent), m_OutputExtent(outputExtent), m_Origin(sceneArea.offset),
 		  m_OutputImages(outputImages.begin(), outputImages.end()), m_OutputViews(outputViews.begin(), outputViews.end())
 	{
-		if (m_Device == VK_NULL_HANDLE || m_Extent.width == 0 || m_Extent.height == 0 || outputImages.empty() ||
+		if (m_Device == VK_NULL_HANDLE || m_AreaExtent.width == 0 || m_AreaExtent.height == 0 || outputImages.empty() ||
 			outputImages.size() != outputViews.size())
 			throw std::invalid_argument("A render graph needs a device, an extent and matching output images and views");
-		if (m_Origin.x < 0 || m_Origin.y < 0 || static_cast<std::uint64_t>(m_Origin.x) + m_Extent.width > outputExtent.width ||
-			static_cast<std::uint64_t>(m_Origin.y) + m_Extent.height > outputExtent.height)
+		if (m_Origin.x < 0 || m_Origin.y < 0 ||
+			static_cast<std::uint64_t>(m_Origin.x) + m_AreaExtent.width > outputExtent.width ||
+			static_cast<std::uint64_t>(m_Origin.y) + m_AreaExtent.height > outputExtent.height)
 			throw std::invalid_argument("A render graph's scene area lies outside its output");
+		if (renderExtent.width == 0 || renderExtent.height == 0 || renderExtent.width > m_AreaExtent.width ||
+			renderExtent.height > m_AreaExtent.height)
+			throw std::invalid_argument("A render graph's render size is empty or larger than its scene area");
 		// Image 0 is the output; it is imported per frame, never created.
 		m_Images.emplace_back();
 		m_Images.back().Desc = { "Output", outputFormat };
@@ -73,7 +76,8 @@ namespace Raven
 		if (desc.Divisor == 0)
 			throw std::invalid_argument("Render graph image '" + desc.Name + "' needs a divisor of at least 1");
 		if (desc.Extent.width == 0)
-			desc.Extent = { (m_Extent.width + desc.Divisor - 1) / desc.Divisor, (m_Extent.height + desc.Divisor - 1) / desc.Divisor };
+			desc.Extent = { (m_RenderExtent.width + desc.Divisor - 1) / desc.Divisor,
+				(m_RenderExtent.height + desc.Divisor - 1) / desc.Divisor };
 		Image image;
 		image.Depth = IsDepthFormat(desc.Format);
 		image.Desc = std::move(desc);
@@ -139,7 +143,7 @@ namespace Raven
 			throw std::invalid_argument("Render graph pass '" + pass.Name + "' records nothing");
 		m_PassNames.push_back(pass.Name);
 		// A pass that writes the output draws the scene into the scene area.
-		m_PassExtents.push_back(writesOutput || !extent ? m_Extent : *extent);
+		m_PassExtents.push_back(writesOutput ? m_AreaExtent : extent.value_or(m_RenderExtent));
 		m_PassWritesOutput.push_back(writesOutput);
 		m_Passes.push_back(std::move(pass));
 	}
@@ -211,13 +215,15 @@ namespace Raven
 			vkGetPhysicalDeviceQueueFamilyProperties(m_PhysicalDevice.Handle, &familyCount, nullptr);
 			std::vector<VkQueueFamilyProperties> families(familyCount);
 			vkGetPhysicalDeviceQueueFamilyProperties(m_PhysicalDevice.Handle, &familyCount, families.data());
-			m_TimestampBits = families.at(m_PhysicalDevice.QueueFamilies.Graphics.value()).timestampValidBits;
-			if (m_TimestampBits != 0)
+			const auto validBits = families.at(m_PhysicalDevice.QueueFamilies.Graphics.value()).timestampValidBits;
+			if (validBits != 0)
 			{
+				m_TickClock = MakeGpuTickClock(validBits, static_cast<double>(m_PhysicalDevice.Properties.limits.timestampPeriod));
+				m_TickScratch.resize(m_Passes.size() + 1);
 				VkQueryPoolCreateInfo info{};
 				info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
 				info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-				info.queryCount = static_cast<std::uint32_t>(FrameSlots * (m_Passes.size() + 1));
+				info.queryCount = static_cast<std::uint32_t>(TimingSets * (m_Passes.size() + 1));
 				CheckVulkanResult(vkCreateQueryPool(m_Device, &info, nullptr, &m_Timestamps), "vkCreateQueryPool (render graph)");
 			}
 		}
@@ -298,21 +304,16 @@ namespace Raven
 			state = next;
 	}
 
-	void VulkanRenderGraph::Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage, bool timed)
+	void VulkanRenderGraph::Execute(VkCommandBuffer commands, std::size_t slot, std::uint32_t outputImage,
+		std::int64_t timedFrame)
 	{
 		if (!m_Compiled)
 			throw std::logic_error("The render graph runs only after Compile");
 		if (slot >= FrameSlots || outputImage >= m_OutputImages.size())
 			throw std::out_of_range("Render graph slot or output image out of range");
-		timed = timed && m_Timestamps != VK_NULL_HANDLE;
-		const auto queries = static_cast<std::uint32_t>(m_Passes.size() + 1);
-		const auto firstQuery = static_cast<std::uint32_t>(slot) * queries;
+		const bool timed = timedFrame != 0 && m_Timestamps != VK_NULL_HANDLE;
 		if (timed)
-		{
-			vkCmdResetQueryPool(commands, m_Timestamps, firstQuery, queries);
-			vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_Timestamps, firstQuery);
-		}
-		m_Timed[slot] = timed;
+			WriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0);
 
 		// The swapchain image arrives undefined; the acquire semaphore is waited at color output.
 		ImageState output{ VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT_KHR,
@@ -415,9 +416,11 @@ namespace Raven
 			if (rendering)
 				vk.EndRendering(commands);
 			if (timed)
-				vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_Timestamps,
-					firstQuery + static_cast<std::uint32_t>(index) + 1);
+				WriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, static_cast<std::uint32_t>(index) + 1);
 		}
+		// An untimed frame takes its turn too, so a result never outlives the sets' cycle.
+		m_TimedFrames[m_TimingSet] = timed ? timedFrame : 0;
+		m_TimingSet = (m_TimingSet + 1) % TimingSets;
 
 		// Presentation waits on the render-finished semaphore, which the submission signals after all
 		// commands, so the transition needs no later stage.
@@ -428,25 +431,33 @@ namespace Raven
 			throw std::logic_error("No render graph pass writes the output image");
 	}
 
-	bool VulkanRenderGraph::ReadTimings(std::size_t slot, std::vector<double>& nanoseconds)
+	void VulkanRenderGraph::WriteTimestamp(VkCommandBuffer commands, VkPipelineStageFlagBits stage, std::uint32_t query) const
 	{
-		if (slot >= FrameSlots || !m_Timed[slot])
-			return false;
-		m_Timed[slot] = false;
 		const auto queries = static_cast<std::uint32_t>(m_Passes.size() + 1);
+		const auto first = static_cast<std::uint32_t>(m_TimingSet) * queries;
+		if (query == 0)
+			vkCmdResetQueryPool(commands, m_Timestamps, first, 1);
+		vkCmdWriteTimestamp(commands, stage, m_Timestamps, first + query);
+		if (query + 1 < queries)
+			vkCmdResetQueryPool(commands, m_Timestamps, first + query + 1, 1);
+	}
+
+	std::optional<VulkanRenderGraph::FrameTime> VulkanRenderGraph::ReadTimings(std::span<double> passes)
+	{
+		const auto frame = std::exchange(m_TimedFrames[m_TimingSet], 0);
+		if (frame == 0)
+			return std::nullopt;
 		auto& ticks = m_TickScratch;
-		ticks.assign(queries, 0);
-		// The slot's previous submission has completed. Never wait on the query itself.
-		const auto result = vkGetQueryPoolResults(m_Device, m_Timestamps, static_cast<std::uint32_t>(slot) * queries, queries,
-			ticks.size() * sizeof(std::uint64_t), ticks.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
-		if (result == VK_NOT_READY)
-			return false;
-		CheckVulkanResult(result, "vkGetQueryPoolResults (render graph)");
-		const auto mask = std::numeric_limits<std::uint64_t>::max() >> (64 - m_TimestampBits);
-		const double period = m_PhysicalDevice.Properties.limits.timestampPeriod;
-		nanoseconds.resize(m_Passes.size());
-		for (std::size_t pass = 0; pass < m_Passes.size(); ++pass)
-			nanoseconds[pass] = static_cast<double>((ticks[pass + 1] - ticks[pass]) & mask) * period;
-		return true;
+		const auto queries = static_cast<std::uint32_t>(ticks.size());
+		// VK_NOT_READY still writes every availability word, and an unavailable tick counts as not written.
+		const auto result = vkGetQueryPoolResults(m_Device, m_Timestamps, static_cast<std::uint32_t>(m_TimingSet) * queries,
+			queries, ticks.size() * sizeof(GpuTick), ticks.data(), sizeof(GpuTick),
+			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		if (result != VK_NOT_READY)
+			CheckVulkanResult(result, "vkGetQueryPoolResults (render graph)");
+		const auto elapsed = ReadPassTimes(m_TickClock, ticks, passes.first(m_Passes.size()));
+		if (!elapsed)
+			return std::nullopt;
+		return FrameTime{ frame, *elapsed };
 	}
 }

@@ -12,7 +12,7 @@ The current milestone is M9, the editor's foundations ([EditorDesign.md](docs/Ed
 
 Tested with Visual Studio 2026 (MSVC 14.51) on the test laptop and Visual Studio 2022 on CI, CMake 3.28 to 4.3.1, Ninja, Vulkan SDK 1.4.309 and 1.4.357, and Python 3.10. The test laptop (i7-12700H, RTX 3070 Ti Laptop GPU) is the minimum spec: every performance target is met there.
 
-macOS is tested on an Apple M1 Pro (macOS 26.5.1) with Apple clang 21, CMake and Ninja from Homebrew, Vulkan SDK 1.4.363 (MoltenVK and KosmicKrisp) and Python 3.15. Its frame times are recorded, not held to the laptop's budgets ([MacOSBuild.md](docs/MacOSBuild.md#frame-times-2026-12-07)).
+macOS is tested on an Apple M1 Pro (macOS 26.5.1) and an Apple M4 Pro (macOS 27.0) with Apple clang 21, CMake and Ninja from Homebrew, Vulkan SDK 1.4.363 (MoltenVK and KosmicKrisp) and Python 3.15 (3.14 on the M4 Pro). Its frame times are recorded, not held to the laptop's budgets ([M1 Pro](docs/MacOSBuild.md#frame-times-2026-12-07), [M4 Pro](docs/MacOSBuild.md#apple-m4-pro-2026-12-25)).
 
 ## Build and run
 

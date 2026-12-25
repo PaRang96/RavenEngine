@@ -93,6 +93,8 @@ namespace Raven
 		virtual const InputState& GetInputState() const = 0;
 		// The display's scale for UI: 1 at 96 DPI on Windows. Backends that cannot tell return 1.
 		virtual float GetContentScale() const { return 1.0f; }
+		// The display's refresh rate in Hz, the maximum for an adaptive display; 0 when the backend cannot tell.
+		virtual double GetRefreshRate() const { return 0.0; }
 		// Turns the IME on at `area` while a text field has focus, and off with null, which also ends a composition,
 		// so game keys never open one. Typed text arrives in InputState::Typed either way. Backends without an IME
 		// ignore it. On the window thread.

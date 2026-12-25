@@ -29,6 +29,7 @@
 #include "Renderer/Vulkan/VulkanExposure.hpp"
 #include "Renderer/Vulkan/VulkanLights.hpp"
 #include "Renderer/QualityTiers.hpp"
+#include "Renderer/RenderScale.hpp"
 #include "Renderer/RenderWorldState.hpp"
 
 #include "Raven/Core/Log.hpp"
@@ -36,6 +37,7 @@
 #include "Raven/Platform/Window.hpp"
 #include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Renderer/LightUnits.hpp"
+#include "Platform/PlatformCapabilities.hpp"
 
 #include <algorithm>
 #include <array>
@@ -111,6 +113,33 @@ namespace Raven
 			}
 			return result;
 		}
+
+		bool SameSize(VkExtent2D left, VkExtent2D right) noexcept
+		{
+			return left.width == right.width && left.height == right.height;
+		}
+
+		// The render scale setting, for log lines.
+		std::string DescribeRenderScale(float setting)
+		{
+			return setting == GraphicsSettings::AutomaticRenderScale ? std::string("automatic") : std::format("{}", setting);
+		}
+
+		// Why the automatic scale is where it is, for log lines.
+		std::string DescribeRenderScaleReason(const RenderScaleController& controller)
+		{
+			const auto change = controller.GetLastChange();
+			if (!change)
+				return controller.GetTargetInterval() > 0.0 ?
+					std::format("start, target {:.2f} ms", controller.GetTargetInterval() * 1000.0) : std::string("start, no target");
+			switch (change->Cause)
+			{
+			case RenderScaleCause::Missed: return std::format("missed {:.1f}% of refreshes", change->MissedShare * 100.0);
+			case RenderScaleCause::Probe: return "probe";
+			case RenderScaleCause::ProbeFailed: return std::format("probe failed, held {:.0f} s", change->HoldSeconds);
+			}
+			throw std::logic_error("Unknown render scale cause");
+		}
 	}
 
 	struct VulkanContext::Impl
@@ -121,10 +150,19 @@ namespace Raven
 		bool PrepareSwapchain();
 		// The view rectangle cut to the swapchain's extent; the whole extent without one.
 		VkRect2D GetSceneArea() const noexcept;
+		// The size the scene is rendered at in an area of that size, from the render scale setting and the automatic step.
+		VkExtent2D GetRenderExtent(VkExtent2D area) const noexcept;
 		void ResetSwapchain();
 		// Drops the frame renderer, keeping the swapchain; the next PrepareSwapchain builds it again (V10).
 		void ResetRenderer();
 		void BuildRenderer(const VkRect2D& area);
+		// Changes the frame renderer's sizes in place. False when that failed: the renderer is gone, to be built again.
+		bool ResizeRenderer(const VkRect2D& area);
+		// Starts the automatic scale again when something it was measured under changed; true when it did.
+		bool UpdateRenderScale(VkExtent2D area);
+		// Puts the automatic scale at its start for the area. A targetInterval of 0 keeps it there.
+		void StartRenderScale(VkExtent2D area, double targetInterval) noexcept;
+		void LogRenderScale() const;
 		void UseGraphics(const GraphicsSettings& settings);
 		// After a failed build of changed settings: back to m_FallbackGraphics, once. False when there is nothing to go
 		// back to: the settings built before, or the failed ones are the fallback itself.
@@ -146,8 +184,12 @@ namespace Raven
 			const DebugLineSet& debugLines = {}, const OverlayFrame& overlay = {});
 		// The steps of DrawFrameWithView (docs/CodingRules.md, rule 7).
 		float AdaptExposure(const SceneLook& look, float exposure, float delta);
-		VulkanTemporalView NextTemporalView(VkExtent2D extent, bool cut);
+		VulkanTemporalView NextTemporalView(VkExtent2D renderExtent, bool cut);
+		void PlanScene(RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh, const Mat4& view,
+			const Mat4& viewProjection, FrameMetrics* metrics);
 		void ReportShaderReloads(std::chrono::steady_clock::time_point frameStart);
+		// Shows the automatic scale the time since the previous frame; the next PrepareSwapchain resizes to a new step.
+		void StepRenderScale(double frameSeconds);
 
 		const std::uint64_t m_MeshContextId = AllocateMeshContextId();
 		const Window& m_Window;
@@ -256,6 +298,22 @@ namespace Raven
 		// The view rectangle asked for, and the one the frame renderer was built with.
 		std::optional<VulkanContext::ViewRect> m_ViewRect;
 		VkRect2D m_SceneArea{};
+		// The size the frame renderer renders the scene at, before the tone map scales it to m_SceneArea.
+		VkExtent2D m_RenderExtent{};
+		// The automatic render scale, and what it was started for: a change of any of these makes its measurements void.
+		struct RenderScaleInputs
+		{
+			RenderSize Area;
+			GraphicsQuality Quality = GraphicsQuality::High;
+			AntiAliasing Smoothing = AntiAliasing::Temporal;
+			float Setting = GraphicsSettings::AutomaticRenderScale;
+			PresentMode Present = PresentMode::Fifo;
+			double RefreshRate = 0.0;
+
+			friend bool operator==(const RenderScaleInputs&, const RenderScaleInputs&) = default;
+		};
+		RenderScaleController m_RenderScale;
+		std::optional<RenderScaleInputs> m_RenderScaleInputs;
 		bool m_HasPresentedFrame = false;
 
 		// Lit pipelines (every view) build on a worker; a resize may retire the pass meanwhile.
@@ -394,13 +452,16 @@ namespace Raven
 			m_PhysicalDevice.MaxPerSetDescriptors < bindless)
 			Log(LogLevel::Info, "The bindless set's " + std::to_string(bindless) + " descriptors exceed this driver's " +
 				"guaranteed " + std::to_string(m_PhysicalDevice.MaxPerSetDescriptors) + " per set; it creates the set " +
-				"anyway, and the validation layer reports VUID-vkCreateDescriptorSetLayout-support-09582");
+				"anyway, and the validation layer reports it as one known error (docs/MacOSBuild.md, Vulkan drivers)");
 
 		Log(LogLevel::Info,
 			"Queue families: graphics=" +
 			std::to_string(m_PhysicalDevice.QueueFamilies.Graphics.value()) +
 			", present=" +
 			std::to_string(m_PhysicalDevice.QueueFamilies.Present.value()));
+
+		if (m_Config.Graphics.RenderScale == GraphicsSettings::AutomaticRenderScale && !Platform::Capabilities.AutomaticRenderScale)
+			Log(LogLevel::Info, "Render scale: automatic is not enabled on this platform; rendering every pixel");
 
 		const std::array<std::byte, 4> white{ std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255} };
 		m_WhiteTexture = &CreateTexture({ 1, 1, white, TextureColorSpace::Linear });
@@ -428,30 +489,49 @@ namespace Raven
 				return false;
 			}
 		}
-		// A changed quality tier or anti-aliasing drops only the frame renderer (V10), and so does a changed view rectangle.
+		// A changed quality tier or anti-aliasing drops only the frame renderer (V10); a changed view rectangle or render
+		// scale keeps it and resizes its images.
 		const auto area = GetSceneArea();
-		if (!created && m_Renderer.has_value())
+		const bool areaChanged = !SameSize(area.extent, m_SceneArea.extent) || area.offset.x != m_SceneArea.offset.x ||
+			area.offset.y != m_SceneArea.offset.y;
+		const bool scaleStarted = UpdateRenderScale(area.extent);
+		const bool keep = !created && m_Renderer.has_value();
+		if (keep && !areaChanged && SameSize(GetRenderExtent(area.extent), m_RenderExtent))
 		{
-			if (area.offset.x == m_SceneArea.offset.x && area.offset.y == m_SceneArea.offset.y &&
-				area.extent.width == m_SceneArea.extent.width && area.extent.height == m_SceneArea.extent.height)
-				return true;
-			ResetRenderer();
+			// A new render scale that gives the same size needs nothing built.
+			m_FallbackGraphics.reset();
+			if (scaleStarted)
+				LogRenderScale();
+			return true;
 		}
-		try
+		const bool resized = keep && ResizeRenderer(area);
+		if (!resized)
 		{
-			BuildRenderer(area);
-		}
-		catch (...)
-		{
-			m_Swapchain.reset();
-			throw;
+			try
+			{
+				BuildRenderer(area);
+			}
+			catch (...)
+			{
+				m_Swapchain.reset();
+				throw;
+			}
 		}
 		m_FramebufferRevision = framebuffer.Revision;
-		if (m_ViewRect && (area.extent.width != m_SceneArea.extent.width || area.extent.height != m_SceneArea.extent.height ||
-			area.offset.x != m_SceneArea.offset.x || area.offset.y != m_SceneArea.offset.y))
+		if (m_ViewRect && areaChanged)
 			Log(LogLevel::Info, std::format("View rectangle: {} x {} at {}, {}", area.extent.width, area.extent.height,
 				area.offset.x, area.offset.y));
 		m_SceneArea = area;
+		// Asked again, because a failed build may have gone back to other settings.
+		const auto renderExtent = GetRenderExtent(area.extent);
+		const bool renderResized = !SameSize(renderExtent, m_RenderExtent);
+		m_RenderExtent = renderExtent;
+		// The first frames after a rebuild say nothing about the scene's cost, whatever caused it.
+		m_RenderScale.SettleAfterResize();
+		if (scaleStarted || renderResized)
+			LogRenderScale();
+		if (resized)
+			return true;
 
 		const auto extent = m_Swapchain->GetExtent();
 		if (created)
@@ -899,6 +979,69 @@ namespace Raven
 			{ std::min(rect.Width, extent.width - rect.X), std::min(rect.Height, extent.height - rect.Y) } };
 	}
 
+	VkExtent2D VulkanContext::Impl::GetRenderExtent(VkExtent2D area) const noexcept
+	{
+		const auto size = SelectRenderSize({ area.width, area.height }, m_Config.Graphics.RenderScale, m_RenderScale.GetStep());
+		return { size.Width, size.Height };
+	}
+
+	bool VulkanContext::Impl::UpdateRenderScale(VkExtent2D area)
+	{
+		const auto& graphics = m_Config.Graphics;
+		const RenderScaleInputs inputs{ { area.width, area.height }, graphics.Quality, graphics.Smoothing, graphics.RenderScale,
+			m_Swapchain->GetPresentMode(), m_Window.GetRefreshRate() };
+		if (m_RenderScaleInputs == inputs)
+			return false;
+		m_RenderScaleInputs = inputs;
+		// Only FIFO waits for refreshes, so only there can one be missed.
+		const bool adjusts = Platform::Capabilities.AutomaticRenderScale &&
+			inputs.Setting == GraphicsSettings::AutomaticRenderScale && inputs.Present == PresentMode::Fifo;
+		StartRenderScale(area, adjusts ?
+			TargetFrameInterval(inputs.RefreshRate, m_Config.MaxFrameRate, m_Tier.TargetFrameRate) : 0.0);
+		return true;
+	}
+
+	void VulkanContext::Impl::StartRenderScale(VkExtent2D area, double targetInterval) noexcept
+	{
+		// Where the platform does not enable it, automatic keeps every pixel.
+		m_RenderScale.Reset(Platform::Capabilities.AutomaticRenderScale ?
+			StaticRenderScaleStep({ area.width, area.height }) : RenderScaleSteps, targetInterval);
+	}
+
+	void VulkanContext::Impl::LogRenderScale() const
+	{
+		const float setting = m_Config.Graphics.RenderScale;
+		const auto source = setting != GraphicsSettings::AutomaticRenderScale ? "fixed " + DescribeRenderScale(setting) :
+			"automatic, " + (Platform::Capabilities.AutomaticRenderScale ? DescribeRenderScaleReason(m_RenderScale) :
+				std::string("not enabled"));
+		Log(LogLevel::Info, std::format("Render scale: {} x {} of {} x {} ({})", m_RenderExtent.width, m_RenderExtent.height,
+			m_SceneArea.extent.width, m_SceneArea.extent.height, source));
+	}
+
+	bool VulkanContext::Impl::ResizeRenderer(const VkRect2D& area)
+	{
+		try
+		{
+			m_Renderer->Resize(*m_Swapchain, area, GetRenderExtent(area.extent));
+		}
+		catch (const VulkanDeviceLostError&)
+		{
+			throw;
+		}
+		catch (const std::runtime_error& error)
+		{
+			// A driver or memory error, as in BuildRenderer, which can go back to the settings built before.
+			Log(LogLevel::Warning, std::string("Cannot resize the scene's images; building the frame renderer again: ") +
+				error.what());
+			ResetRenderer();
+			// A step this GPU cannot make images for is not tried again.
+			StartRenderScale(area.extent, 0.0);
+			return false;
+		}
+		m_FallbackGraphics.reset();
+		return true;
+	}
+
 	void VulkanContext::Impl::ResetSwapchain()
 	{
 		ResetRenderer();
@@ -917,7 +1060,8 @@ namespace Raven
 			m_Shaders.Get(ShaderProgram::SkyFragment) };
 		const auto build = [&]
 		{
-			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, m_PhysicalDevice.QueueFamilies.Graphics.value(),
+			m_Renderer.emplace(m_Device, m_PhysicalDevice, *m_Swapchain, area, GetRenderExtent(area.extent),
+				m_PhysicalDevice.QueueFamilies.Graphics.value(),
 				m_TextureDescriptors, m_FrameLayout.Get(), m_GpuScene, m_Skinning, m_DepthRange, m_Environment, m_Exposure, m_Lights, m_Ambient,
 				m_Bloom, m_Outlines, m_Voxels, m_Probes, shaders,
 				m_Timeline,
@@ -938,6 +1082,7 @@ namespace Raven
 			// fatal (docs/DataModelDesign.md, FD-06). No frame uses what the failed build made.
 			if (!RevertGraphics(error.what()))
 				throw;
+			UpdateRenderScale(area.extent);
 			build();
 		}
 		m_RetainedPipelines.reset();
@@ -957,12 +1102,14 @@ namespace Raven
 	{
 		const auto fallback = std::exchange(m_FallbackGraphics, std::nullopt);
 		const auto failed = m_Config.Graphics;
-		if (!fallback || (fallback->Quality == failed.Quality && fallback->Smoothing == failed.Smoothing))
+		if (!fallback || (fallback->Quality == failed.Quality && fallback->Smoothing == failed.Smoothing &&
+			fallback->RenderScale == failed.RenderScale))
 			return false;
 		UseGraphics(*fallback);
-		Log(LogLevel::Warning, std::format("This GPU cannot build graphics quality {} with anti-aliasing {}; going back to {} "
-			"with {}: {}", GetQualityName(failed.Quality), GetAntiAliasingName(failed.Smoothing),
-			GetQualityName(fallback->Quality), GetAntiAliasingName(fallback->Smoothing), reason));
+		Log(LogLevel::Warning, std::format("This GPU cannot build graphics quality {} with anti-aliasing {} and render scale {}; "
+			"going back to {} with {} and {}: {}", GetQualityName(failed.Quality), GetAntiAliasingName(failed.Smoothing),
+			DescribeRenderScale(failed.RenderScale), GetQualityName(fallback->Quality), GetAntiAliasingName(fallback->Smoothing),
+			DescribeRenderScale(fallback->RenderScale), reason));
 		return true;
 	}
 
@@ -1025,6 +1172,14 @@ namespace Raven
 			}
 	}
 
+	void VulkanContext::Impl::StepRenderScale(double frameSeconds)
+	{
+		// The interval reaches back to the previous frame's start, so it holds that frame's waits.
+		m_RenderScale.Add(frameSeconds, m_Renderer->GetBlockedSeconds());
+		if (m_RenderScale.TakeFloorReport())
+			Log(LogLevel::Info, "Render scale: at its lowest and still missing refreshes; a lower quality tier is the next step");
+	}
+
 	// Automatic exposure (V5): the camera eases toward what the latest measured frame calls for, most of the way in its
 	// adaptation time, within its limits and offset by its compensation. Manual exposure passes through.
 	float VulkanContext::Impl::AdaptExposure(const SceneLook& look, float exposure, float delta)
@@ -1048,12 +1203,12 @@ namespace Raven
 
 	// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the pixel, and
 	// the camera as the previous frame drew it. Without temporal anti-aliasing there is no jitter and every frame
-	// starts without history; a camera cut starts without it too (V10).
-	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D extent, bool cut)
+	// starts without history; a camera cut starts without it too (V10). The jitter is a fraction of a rendered pixel.
+	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D renderExtent, bool cut)
 	{
 		VulkanTemporalView temporal;
-		temporal.Width = extent.width;
-		temporal.Height = extent.height;
+		temporal.Width = renderExtent.width;
+		temporal.Height = renderExtent.height;
 		if (m_Config.Graphics.Smoothing == AntiAliasing::Temporal)
 		{
 			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
@@ -1063,6 +1218,35 @@ namespace Raven
 				temporal.Previous = m_PreviousViewProjection;
 		}
 		return temporal;
+	}
+
+	// Lit meshes and sprites: plan the GPU scene's upload; culling happens on the GPU (G5), and the blended sprites are
+	// sorted here (B0 contract 4).
+	void VulkanContext::Impl::PlanScene(RenderWorld* world, const VulkanGpuScene::MeshResolver& resolveMesh, const Mat4& view,
+		const Mat4& viewProjection, FrameMetrics* metrics)
+	{
+		// Characters first (docs/SkeletalAnimationDesign.md, A3): the scene draws the vertices their skinning writes, and
+		// ranges for new ones may grow the mesh pool through the frame's upload batch.
+		auto* state = world ? &world->GetState() : nullptr;
+		m_Skinning.Plan(state, resolveMesh, m_Uploads);
+		m_GpuScene.Plan(state, resolveMesh, m_MeshRevision, m_Skinning, view, viewProjection);
+		// Every plan's changes reach the voxel copy, whether or not this frame fills a level (G1), and the probes near
+		// them, which start again or follow faster (G6): all of them after a new world, mesh or material, none when too
+		// many objects moved to list (such a scene's light changes everywhere and all the time).
+		const auto changes = m_GpuScene.GetChanges();
+		m_Voxels.MarkChanges(changes);
+		if (changes.Replaced)
+			m_Probes.Forget(VulkanProbes::Restart);
+		else if (!changes.All)
+			for (const auto& box : changes.Bounds)
+				m_Probes.Forget(box.Min, box.Max);
+		if (metrics)
+		{
+			// Indirect commands and the blended draw; the wireframe view draws the mesh commands twice.
+			const auto meshes = m_GpuScene.GetDrawCount() - m_GpuScene.GetSpriteCommandCount();
+			metrics->DrawCalls = meshes * (m_View == RenderView::Wireframe ? 2 : 1) + m_GpuScene.GetSpriteCommandCount() +
+				(m_GpuScene.GetBlendedCount() != 0 ? 1 : 0);
+		}
 	}
 
 	// One line per published shader group once its first frame is presented: the H7 summary, with the presentation
@@ -1102,13 +1286,13 @@ namespace Raven
 		// Shader time (B0 contract 1): the renderer's own clock, so material effects run in any play state.
 		const auto now = std::chrono::steady_clock::now();
 		const float seconds = std::chrono::duration<float>(now - m_ClockStart).count();
-		const float delta = m_LastFrame ? std::chrono::duration<float>(now - *m_LastFrame).count() : 0.0f;
-		m_LastFrame = now;
+		const float delta = std::chrono::duration<float>(now - std::exchange(m_LastFrame, now).value_or(now)).count();
+		StepRenderScale(delta);
 		auto exposed = lighting;
 		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
 		// The cascades fit the depth range of the last frame whose reduction was read (T8).
 		const auto drawn = m_Renderer->GetDrawnDepthRange();
-		const auto temporal = NextTemporalView(extent, cameraView->Cut);
+		const auto temporal = NextTemporalView(m_RenderExtent, cameraView->Cut);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
 			m_PhysicalDevice.Has(VulkanFeature::DepthClamp),
 			drawn ? std::optional<ShadowFit>(ShadowFit{ drawn->Nearest, drawn->Farthest }) : std::nullopt,
@@ -1121,30 +1305,7 @@ namespace Raven
 		// Resolved by the public DrawFrame, which may read texture handles.
 		m_DrawQueue.Uploads.swap(m_ResolvedUploads);
 		m_ResolvedUploads.clear();
-		// Lit meshes and sprites: plan the GPU scene's upload; culling happens on the GPU (G5), and the
-		// blended sprites are sorted here (B0 contract 4).
-		// Characters first (docs/SkeletalAnimationDesign.md, A3): the scene draws the vertices their skinning writes, and
-		// ranges for new ones may grow the mesh pool through the upload batch below.
-		auto* state = world ? &world->GetState() : nullptr;
-		m_Skinning.Plan(state, resolveMesh, m_Uploads);
-		m_GpuScene.Plan(state, resolveMesh, m_MeshRevision, m_Skinning, view, viewProjection);
-		// Every plan's changes reach the voxel copy, whether or not this frame fills a level (G1), and the probes near
-		// them, which start again or follow faster (G6): all of them after a new world, mesh or material, none when too
-		// many objects moved to list (such a scene's light changes everywhere and all the time).
-		const auto changes = m_GpuScene.GetChanges();
-		m_Voxels.MarkChanges(changes);
-		if (changes.Replaced)
-			m_Probes.Forget(VulkanProbes::Restart);
-		else if (!changes.All)
-			for (const auto& box : changes.Bounds)
-				m_Probes.Forget(box.Min, box.Max);
-		if (metrics)
-		{
-			// Indirect commands and the blended draw; the wireframe view draws the mesh commands twice.
-			const auto meshes = m_GpuScene.GetDrawCount() - m_GpuScene.GetSpriteCommandCount();
-			metrics->DrawCalls = meshes * (m_View == RenderView::Wireframe ? 2 : 1) + m_GpuScene.GetSpriteCommandCount() +
-				(m_GpuScene.GetBlendedCount() != 0 ? 1 : 0);
-		}
+		PlanScene(world, resolveMesh, view, viewProjection, metrics);
 		UpdateMaterialPipelines();
 		// The batch goes first on the queue, so this frame samples what it filled.
 		m_Uploads.Submit();
@@ -1161,6 +1322,8 @@ namespace Raven
 		if (metrics)
 		{
 			metrics->Presented = TraceNanoseconds(TraceClock::now().time_since_epoch());
+			metrics->RenderWidth = m_RenderExtent.width;
+			metrics->RenderHeight = m_RenderExtent.height;
 			// Upload batches that completed since the last frame, and the device memory in use (measurement 6).
 			metrics->UploadGpu = m_Uploads.TakeGpuNanoseconds();
 			metrics->GpuMemory = m_Device.GetMemory().GetStats().AllocatedBytes;
@@ -1412,25 +1575,36 @@ namespace Raven
 		if (settings == impl.m_Config.Graphics)
 			return;
 		if (!settings.IsValid())
-			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, or a sharpening outside 0 to 1");
-		// Sharpening is a value of the output pass: it changes from the next frame without a rebuild.
-		if (settings.Quality == impl.m_Config.Graphics.Quality && settings.Smoothing == impl.m_Config.Graphics.Smoothing)
+			throw std::invalid_argument("Unknown graphics quality or anti-aliasing, a sharpening outside 0 to 1, or a "
+				"render scale that is neither 0 (automatic) nor from 0.5 to 1");
+		const auto current = impl.m_Config.Graphics;
+		if (settings.Quality == current.Quality && settings.Smoothing == current.Smoothing)
 		{
-			impl.m_Config.Graphics.Sharpening = settings.Sharpening;
-			Log(LogLevel::Info, std::format("Sharpening {:.2f}", settings.Sharpening));
+			// Sharpening is a value of the output pass: it changes from the next frame without a rebuild.
+			if (settings.Sharpening != current.Sharpening)
+				Log(LogLevel::Info, std::format("Sharpening {:.2f}", settings.Sharpening));
+			// The next frame resizes the scene's images (PrepareSwapchain), or goes back to the settings built last.
+			if (settings.RenderScale != current.RenderScale)
+			{
+				if (!impl.m_FallbackGraphics)
+					impl.m_FallbackGraphics = current;
+				Log(LogLevel::Info, "Render scale setting: " + DescribeRenderScale(settings.RenderScale));
+			}
+			impl.m_Config.Graphics = settings;
 			return;
 		}
 		const auto tier = GetQualityTier(settings.Quality, impl.m_Config.GlobalIllumination);
 		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
 			throw std::invalid_argument("Unknown graphics quality");
 		// What this GPU built last, kept through several changes before the next frame.
-		if (impl.m_Renderer || !impl.m_FallbackGraphics)
-			impl.m_FallbackGraphics = impl.m_Config.Graphics;
+		if (!impl.m_FallbackGraphics)
+			impl.m_FallbackGraphics = current;
 		// The frames in flight finish with the old renderer; the next frame builds the new one.
 		impl.ResetRenderer();
 		impl.UseGraphics(settings);
-		Log(LogLevel::Info, std::format("Graphics quality {}, anti-aliasing {}, sharpening {:.2f}",
-			GetQualityName(settings.Quality), GetAntiAliasingName(settings.Smoothing), settings.Sharpening));
+		Log(LogLevel::Info, std::format("Graphics quality {}, anti-aliasing {}, sharpening {:.2f}, render scale {}",
+			GetQualityName(settings.Quality), GetAntiAliasingName(settings.Smoothing), settings.Sharpening,
+			DescribeRenderScale(settings.RenderScale)));
 	}
 
 	GraphicsSettings VulkanContext::GetGraphicsSettings() const noexcept

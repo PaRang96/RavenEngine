@@ -105,9 +105,10 @@ def capture(directory, preset, timeout, scenes=SCENES, quality="high"):
         frame = frames / "0.ppm"
         with (directory / f"{name}.log").open("wb") as log:
             process = subprocess.Popen([str(executable), "--no-watch", "--no-warning-panel", "--scene", ids[name],
-                                        # The chosen tier with TAA and the default sharpening, whatever this build's
-                                        # saved graphics settings say; the references are high.
-                                        "--quality", quality, "--anti-aliasing", "taa", "--sharpening", "0.5"],
+                                        # The chosen tier with TAA, the default sharpening and every pixel rendered,
+                                        # whatever this build's saved graphics settings say; the references are high.
+                                        "--quality", quality, "--anti-aliasing", "taa", "--sharpening", "0.5",
+                                        "--render-scale", "1"],
                                        cwd=executable.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 wait_for_frame(frame, process, timeout)
