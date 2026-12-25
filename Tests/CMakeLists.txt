@@ -1,5 +1,7 @@
 # Tests enroll automatically by folder, like engine sources:
 #   Tests/**/<Name>Tests.cpp            -> one test executable and one CTest entry, "<Name>Tests"
+#   Tests/Platform/<Folder>/**          -> builds only on that system (Windows, Mac, Linux), like
+#                                          RavenEngine/Private/Platform/<Folder>/; the folder may name its OS
 #   Tests/Gpu/**                        -> labeled "gpu" (needs a window and Vulkan device); others "cpu"
 #   Tests/Benchmarks/<Name>Benchmark.cpp -> a benchmark executable, not registered with CTest
 #   Tests/Support/**                    -> shared helpers compiled into every test and benchmark
@@ -32,6 +34,21 @@ endfunction()
 foreach(raven_test_source IN LISTS raven_test_sources)
     get_filename_component(raven_test_name "${raven_test_source}" NAME_WE)
     file(RELATIVE_PATH raven_test_relative "${CMAKE_CURRENT_SOURCE_DIR}" "${raven_test_source}")
+    # Per-system test drivers sit in Tests/Platform/<folder>/, mirroring the engine's platform folders
+    # (scripts/CheckPlatformCode.cmake lets that folder name its OS); other systems skip them.
+    if(raven_test_relative MATCHES "^Platform/([^/]+)/")
+        set(raven_test_system FALSE)
+        if(CMAKE_MATCH_1 STREQUAL "Windows" AND WIN32)
+            set(raven_test_system TRUE)
+        elseif(CMAKE_MATCH_1 STREQUAL "Mac" AND APPLE)
+            set(raven_test_system TRUE)
+        elseif(CMAKE_MATCH_1 STREQUAL "Linux" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set(raven_test_system TRUE)
+        endif()
+        if(NOT raven_test_system)
+            continue()
+        endif()
+    endif()
     raven_add_test_executable(${raven_test_name} "${raven_test_source}")
 
     if(raven_test_relative MATCHES "^Gpu/")
