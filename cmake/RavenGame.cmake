@@ -42,6 +42,19 @@ function(raven_add_game name)
         # is written into the module.
         set_target_properties(${name} PROPERTIES PREFIX ""
             BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path;@executable_path" INSTALL_NAME_DIR "@rpath")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The host loads <Name><ModuleSuffix> beside RavenCore. Resolve the engine library from the
+        # module's own directory in both the build tree and a player package.
+        set_target_properties(${name} PROPERTIES PREFIX "" BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+        # libstdc++ gives some inline definitions default visibility; if RavenCore binds to those
+        # copies in this image, the dynamic loader keeps the module mapped after dlclose.
+        set(exports "${CMAKE_CURRENT_BINARY_DIR}/RavenGameLinux.map")
+        file(WRITE "${exports}" "{ global: RavenGetGameContract; RavenRegisterSystems; local: *; };\n")
+        target_link_options(${name} PRIVATE "LINKER:--version-script,${exports}")
+        set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS "${exports}")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(${name} PRIVATE -fno-gnu-unique)
+        endif()
     endif()
     # <format> dominates a one-file game edit; this PCH cut its compile from 1.75 to 1.0 s
     # (docs/HotReloadDesign.md, H5). Since M6C the game-facing engine headers (systems, input

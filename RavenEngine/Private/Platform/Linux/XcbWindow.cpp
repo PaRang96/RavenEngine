@@ -37,7 +37,7 @@ namespace Raven
 				connection, 0, static_cast<std::uint16_t>(std::strlen(name)), name);
 			XcbReply<xcb_intern_atom_reply_t> reply(
 				xcb_intern_atom_reply(connection, cookie, nullptr));
-			return reply ? reply->atom : XCB_ATOM_NONE;
+			return reply ? reply->atom : static_cast<xcb_atom_t>(XCB_ATOM_NONE);
 		}
 
 		// Physical key mapping, independent of the active keyboard layout.

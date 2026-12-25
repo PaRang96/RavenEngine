@@ -50,8 +50,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-xkb)
     set(raven_native_directory "Linux")
-    # Posix/ supplies build processes and game modules; their capabilities stay off until Linux verifies them.
-    set(raven_platform_fallbacks FallbackClipboard FallbackDiagnostics FallbackKeyNames PollDirectoryWatch)
+    # Linux replaces the polling directory-watch fallback with its inotify backend.
+    set(raven_platform_fallbacks FallbackClipboard FallbackDiagnostics FallbackKeyNames)
     target_link_libraries(RavenCore PRIVATE PkgConfig::XCB ${CMAKE_DL_LIBS})
 else()
     message(FATAL_ERROR "A window backend is not implemented for this platform yet")
