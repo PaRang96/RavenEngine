@@ -290,6 +290,90 @@ namespace RavenTests
 		RAVEN_CHECK(gap > 0.75f && gap < 1.0f);
 	}
 
+	// The crowd backend (docs/CrowdsDesign.md, CR5 to CR7): around a wall to a goal, over a step but not over a wall,
+	// searches, picking, and a change of backend.
+	void Crowd()
+	{
+		ECS::Registry registry;
+		Scene scene(registry);
+		scene.SeedIds(1);
+		scene.UseSimulationIds(true);
+		PhysicsWorld world(PhysicsLimits{});
+		world.SetFixedPhase(true);
+		AddBody(scene, registry, "floor", { 0.0f, 0.0f, -0.5f }, Box({ 20.0f, 20.0f, 0.5f }), {});
+		AddBody(scene, registry, "wall", { 0.0f, 0.0f, 1.0f }, Box({ 0.5f, 6.0f, 1.0f }), {});
+		AddBody(scene, registry, "step", { 8.0f, 0.0f, 0.1f }, Box({ 3.0f, 19.0f, 0.1f }), {});
+		const auto unit = [&](Vec3 position, std::uint8_t layer, ECS::MoverBackend backend)
+		{
+			const auto entity = scene.CreateEntity("");
+			ECS::TransformComponent transform;
+			transform.Position = position;
+			ECS::MoverComponent mover;
+			mover.Backend = backend;
+			mover.Origin = ECS::MoverOrigin::Feet;
+			mover.Layer = layer;
+			mover.MaxSpeed = 4.0f;
+			RAVEN_CHECK(registry.Add(entity, transform) && registry.Add(entity, mover));
+			return entity;
+		};
+		std::vector<ECS::Entity> walkers;
+		for (int index = 0; index < 12; ++index)
+		{
+			walkers.push_back(unit({ -6.0f - static_cast<float>(index / 4), static_cast<float>(index % 4) - 1.5f, 0.0f }, 1,
+				ECS::MoverBackend::Crowd));
+			ECS::MoverGoalComponent goal;
+			goal.Goal = { 8.0f, 0.0f, 0.0f };
+			goal.Offset = { static_cast<float>(index / 4) - 1.0f, static_cast<float>(index % 4) - 1.5f, 0.0f };
+			RAVEN_CHECK(registry.Add(walkers.back(), goal));
+		}
+		const auto enemy = unit({ 8.0f, 12.0f, 0.2f }, 2, ECS::MoverBackend::Crowd);
+		const auto hero = unit({ -12.0f, -12.0f, 0.5f }, 3, ECS::MoverBackend::Character);
+		bool through = false;
+		for (int step = 0; step < 900; ++step)
+		{
+			world.Step(scene, registry, Step);
+			for (const auto entity : walkers)
+				if (const auto at = PositionOf(registry, entity); std::abs(at.X) < 0.5f && std::abs(at.Y) < 6.0f)
+					through = true;
+		}
+		RAVEN_CHECK(!through && world.GetStats().CrowdUnits == 13 && world.GetStats().Movers == 1);
+		for (const auto entity : walkers)
+		{
+			// Each at its own place, standing on the step.
+			const auto& goal = *registry.TryGet<const ECS::MoverGoalComponent>(entity);
+			const auto off = PositionOf(registry, entity) - (goal.Goal + goal.Offset);
+			RAVEN_CHECK(goal.Arrived && std::abs(off.X) < 0.8f && std::abs(off.Y) < 0.8f && std::abs(off.Z - 0.2f) < 0.02f);
+		}
+		// Feet are the origin for both backends.
+		RAVEN_CHECK(std::abs(PositionOf(registry, hero).Z) < 0.05f);
+		RAVEN_CHECK(std::abs(world.GetGroundHeight(8.0f, 3.0f).value_or(-1.0f) - 0.2f) < 0.01f &&
+			!world.GetGroundHeight(30.0f, 0.0f));
+
+		// The enemy by its layer; the hero is found among the crowd; nobody within a metre of an empty place.
+		const std::vector<UnitSearch> searches{ { PositionOf(registry, walkers[0]), 20.0f, 1u << 2, walkers[0] },
+			{ PositionOf(registry, hero), 5.0f, ECS::AllPhysicsLayers, {} }, { { -15.0f, 15.0f, 0.0f }, 1.0f, ECS::AllPhysicsLayers, {} } };
+		const auto nearest = world.FindNearestUnits(searches);
+		RAVEN_CHECK(nearest.size() == 3 && nearest[0].Entity == enemy && nearest[1].Entity == hero && nearest[2].Entity.IsNull());
+		const std::vector<UnitSearch> all{ { { 8.0f, 0.0f, 0.0f }, 4.0f, 1u << 1, walkers[0] } };
+		RAVEN_CHECK(world.FindUnitsInRange(all).Hits.size() == walkers.size() - 1);
+
+		// Picked as the capsule it stands in, without a mesh.
+		scene.UpdateWorldTransforms();
+		PickWorld picking;
+		const auto hit = picking.Pick(scene, registry, {}, { { 8.0f, 12.0f, 10.0f }, { 0.0f, 0.0f, -1.0f } }, 100.0f);
+		RAVEN_CHECK(hit && hit->Entity == enemy && std::abs(hit->Point.Z - 2.0f) < 0.05f && hit->Normal.Z > 0.99f);
+
+		// The same unit under the other backend stays where it is.
+		auto value = *registry.TryGet<const ECS::MoverComponent>(enemy);
+		value.Backend = ECS::MoverBackend::Character;
+		RAVEN_CHECK(registry.Write(enemy, value));
+		for (int step = 0; step < 10; ++step)
+			world.Step(scene, registry, Step);
+		RAVEN_CHECK(world.GetStats().CrowdUnits == 12 && world.GetStats().Movers == 2);
+		const auto stayed = PositionOf(registry, enemy) - Vec3{ 8.0f, 12.0f, 0.2f };
+		RAVEN_CHECK(Dot(stayed, stayed) < 0.05f * 0.05f);
+	}
+
 	// A unit cube's 12 triangles, as the renderer's CPU pick copy of a mesh.
 	struct CubeMesh
 	{
@@ -453,6 +537,7 @@ int main()
 		RavenTests::SensorsAndRejection();
 		RavenTests::Picking();
 		RavenTests::Movers();
+		RavenTests::Crowd();
 		RavenTests::KinematicStopsOnUnchangedWrite();
 		RavenTests::BareColliderFriction();
 	});

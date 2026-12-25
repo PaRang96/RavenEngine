@@ -4,6 +4,7 @@
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
 #include "GameBuildConfig.hpp"
+#include "Physics/NoPhysics.hpp"
 #include "Physics/PickWorld.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "SampleComponents.hpp"
@@ -42,19 +43,6 @@ namespace
 	namespace fs = std::filesystem;
 
 	// The smoke drives systems without input; mapped actions are always idle.
-	// The smoke drives game systems without a physics world: every query misses.
-	class NoPhysics final : public PhysicsQueries
-	{
-	public:
-		std::optional<PhysicsHit> CastRay(Vec3, Vec3, float, std::uint32_t) const override { return std::nullopt; }
-		std::optional<PhysicsHit> CastShape(const PhysicsShape&, Vec3, float, std::uint32_t) const override
-		{
-			return std::nullopt;
-		}
-		std::span<const ECS::Entity> Overlap(const PhysicsShape&, std::uint32_t) const override { return {}; }
-		std::span<const ContactEvent> GetContacts() const noexcept override { return {}; }
-	};
-
 	class NoActions final : public InputActions
 	{
 	public:
@@ -348,7 +336,7 @@ namespace
 			const auto target = Position(scene().GetWorldTransform(entity));
 			const auto hit = session.Pick({ origin, Normalize(target - origin) }, 100.0f);
 			Check(hit && hit->Entity == entity, "A pickup could not be reached by mesh picking");
-			tick(std::array{ *hit, *hit });
+			tick(std::array<PickHit, 2>{ *hit, *hit });
 			Check(Read<Samples::PickupComponent>(scene(), entity).Collected, "Picked mesh did not collect");
 		};
 		const auto pick = [&](std::string_view id)

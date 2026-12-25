@@ -1,16 +1,25 @@
 #include "Scene/TransformInterpolator.hpp"
 
+#include "Core/JobSystem.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Scene/Scene.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
-#include <vector>
+#include <numbers>
+#include <span>
 
 namespace Raven
 {
 	namespace
 	{
+		constexpr std::uint32_t NoSlot = 0xffffffffu;
+		// Entries one worker takes at a time.
+		constexpr std::uint32_t Chunk = 512;
+
 		bool Same(const ECS::TransformComponent& left, const ECS::TransformComponent& right) noexcept
 		{
 			return std::memcmp(&left, &right, sizeof(left)) == 0;
@@ -21,6 +30,13 @@ namespace Raven
 			ECS::TransformComponent result = to;
 			result.Position = from.Position + (to.Position - from.Position) * t;
 			result.Scale = from.Scale + (to.Scale - from.Scale) * t;
+			// Most things only turn about the vertical: the blend is then the angle's, the short way round.
+			if (from.Rotation.X == to.Rotation.X && from.Rotation.Y == to.Rotation.Y)
+			{
+				const float turned = std::remainder(to.Rotation.Z - from.Rotation.Z, 2.0f * std::numbers::pi_v<float>);
+				result.Rotation.Z = to.Rotation.Z - turned * (1.0f - t);
+				return result;
+			}
 			result.Rotation = EulerFromQuat(Nlerp(QuatFromEuler(from.Rotation), QuatFromEuler(to.Rotation), t), to.Rotation);
 			return result;
 		}
@@ -50,11 +66,31 @@ namespace Raven
 			});
 	}
 
+	void TransformInterpolator::Clear() noexcept
+	{
+		m_Entries.clear();
+		m_SlotOfIndex.clear();
+	}
+
+	TransformInterpolator::Entry& TransformInterpolator::Find(ECS::Entity entity)
+	{
+		const auto index = ECS::Detail::EntityAccess::Index(entity);
+		if (index >= m_SlotOfIndex.size())
+			m_SlotOfIndex.resize(index + 1, NoSlot);
+		auto& slot = m_SlotOfIndex[index];
+		if (slot == NoSlot || m_Entries[slot].Target != entity)
+		{
+			slot = static_cast<std::uint32_t>(m_Entries.size());
+			m_Entries.emplace_back().Target = entity;
+		}
+		return m_Entries[slot];
+	}
+
 	void TransformInterpolator::BeforeStep(Scene& scene)
 	{
 		ForEachMoving(scene, [&](ECS::Entity entity, const ECS::TransformComponent& transform)
 			{
-				auto& entry = m_Entries[scene.GetRef(entity).Id];
+				auto& entry = Find(entity);
 				entry.Previous = transform;
 				entry.HasPrevious = true;
 				entry.Seen = true;
@@ -63,11 +99,11 @@ namespace Raven
 
 	void TransformInterpolator::AfterSteps(Scene& scene)
 	{
-		for (auto& [key, entry] : m_Entries)
+		for (auto& entry : m_Entries)
 			entry.Seen = false;
 		ForEachMoving(scene, [&](ECS::Entity entity, const ECS::TransformComponent& transform)
 			{
-				auto& entry = m_Entries[scene.GetRef(entity).Id];
+				auto& entry = Find(entity);
 				entry.Current = transform;
 				entry.HasCurrent = true;
 				// A new entity has nothing to blend from yet.
@@ -78,46 +114,84 @@ namespace Raven
 				}
 				entry.Seen = true;
 			});
-		std::erase_if(m_Entries, [](const auto& item) { return !item.second.Seen; });
+		for (std::uint32_t slot = 0; slot < m_Entries.size();)
+		{
+			if (m_Entries[slot].Seen)
+			{
+				++slot;
+				continue;
+			}
+			// The last one takes its place; an index used again already points at its new entity's entry.
+			auto& gone = m_SlotOfIndex[ECS::Detail::EntityAccess::Index(m_Entries[slot].Target)];
+			if (gone == slot)
+				gone = NoSlot;
+			const auto last = static_cast<std::uint32_t>(m_Entries.size() - 1);
+			if (slot != last)
+			{
+				auto& moved = m_SlotOfIndex[ECS::Detail::EntityAccess::Index(m_Entries[last].Target)];
+				if (moved == last)
+					moved = slot;
+				m_Entries[slot] = m_Entries[last];
+			}
+			m_Entries.pop_back();
+		}
 	}
 
-	bool TransformInterpolator::Apply(Scene& scene, float alpha)
+	template<typename Function>
+	void TransformInterpolator::ForEachEntry(JobSystem* workers, const Function& function)
 	{
-		bool written = false;
+		const std::span entries = m_Entries;
+		const auto run = [&](std::uint32_t chunk) noexcept
+		{
+			const auto first = std::size_t{ chunk } * Chunk;
+			for (auto& entry : entries.subspan(first, std::min<std::size_t>(Chunk, entries.size() - first)))
+				function(entry);
+		};
+		const auto chunks = static_cast<std::uint32_t>((entries.size() + Chunk - 1) / Chunk);
+		if (workers)
+			workers->ParallelFor(chunks, run);
+		else
+			for (std::uint32_t chunk = 0; chunk < chunks; ++chunk)
+				run(chunk);
+	}
+
+	bool TransformInterpolator::Apply(Scene& scene, float alpha, JobSystem* workers)
+	{
+		std::atomic<bool> written = false;
 		const auto access = scene.GetAccess();
-		for (auto& [key, entry] : m_Entries)
+		ForEachEntry(workers, [&](Entry& entry)
 		{
 			entry.Applied = false;
 			if (!entry.HasCurrent || Same(entry.Previous, entry.Current))
-				continue;
-			const auto entity = scene.Resolve(ECS::EntityRef{ key });
-			const auto* live = entity.IsNull() ? nullptr : access.TryGet<const ECS::TransformComponent>(entity);
+				return;
+			const auto* live = access.TryGet<const ECS::TransformComponent>(entry.Target);
 			// Moved after the steps: drawn where it is, and blended from there after the next step.
 			if (!live || !Same(*live, entry.Current))
 			{
 				entry.Previous = entry.Current = live ? *live : entry.Current;
-				continue;
+				return;
 			}
-			entry.Applied = access.Write(entity, Blend(entry.Previous, entry.Current, alpha));
-			written |= entry.Applied;
-		}
+			entry.Applied = access.Write(entry.Target, Blend(entry.Previous, entry.Current, alpha));
+			if (entry.Applied)
+				written.store(true, std::memory_order_relaxed);
+		});
 		return written;
 	}
 
-	void TransformInterpolator::Restore(Scene& scene)
+	void TransformInterpolator::Restore(Scene& scene, JobSystem* workers)
 	{
 		const auto access = scene.GetAccess();
-		for (auto& [key, entry] : m_Entries)
+		ForEachEntry(workers, [&](Entry& entry)
+		{
 			if (entry.Applied)
-			{
-				access.Write(scene.Resolve(ECS::EntityRef{ key }), entry.Current);
-				entry.Applied = false;
-			}
+				access.Write(entry.Target, entry.Current);
+			entry.Applied = false;
+		});
 	}
 
 	void TransformInterpolator::Snap() noexcept
 	{
-		for (auto& [key, entry] : m_Entries)
+		for (auto& entry : m_Entries)
 			if (entry.HasCurrent)
 				entry.Previous = entry.Current;
 	}

@@ -88,8 +88,10 @@ namespace Samples
 		void FogOfWar(const std::string& name, const FogOfWarComponent& fog);
 		void Vision(const std::string& name, float radius);
 		// The Battle scene's clips, and an existing character that plays them in turn.
-		void BattleClips(const std::string& name, const BattleClipsComponent& clips);
-		void BattleUnit(const std::string& name, std::uint32_t seed, float firstChange);
+		void Battle(const std::string& name, const BattleComponent& battle);
+		// A crowd unit that walks to `goal` and fights on the way.
+		void BattleUnit(const std::string& name, const BattleUnitComponent& unit, const Raven::ECS::MoverComponent& mover,
+			const Raven::ECS::MoverGoalComponent& goal);
 		void ControlledMesh(const std::string& name);
 		// Without authored goals, the beacon becomes a spinning goal of this radius.
 		void Beacon(const std::string& name, float radius);
@@ -123,6 +125,8 @@ namespace Samples
 		float m_BeaconRadius = 0.0f;
 		bool m_AuthoredMotion = false;
 		bool m_HasGoal = false;
+		// A battle is no puzzle: nothing to complete, or to pause with Space.
+		bool m_HasAttempt = true;
 		bool m_DemoExtras = true;
 		Raven::AssetRef<Raven::AudioAsset> m_WinSound;
 		// Zero: random IDs.

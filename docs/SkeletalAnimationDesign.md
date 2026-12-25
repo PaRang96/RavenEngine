@@ -322,4 +322,4 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
   - **Slow frames** are 7 ms above typical ones: with every pose moving, GI's voxel refills go from 1.3–2.7 ms to 8.8.
   - **The present mode matters.** These rows use Mailbox, where the driver holds the frame thread in the present call until the GPU is done, so CPU and GPU times add up. With Fifo, the default, they overlap: 32–35 FPS as it is, 77 with the most simplified mesh (12.7 typical, 15.0 slow).
 - **Not yet.** Picking and the editor's selection still use the bind pose (A5), as does the view of the skinned bounds (T14, A5).
-- **Next.** A4, blending.
+- **Next.** A4, blending. Until its events, game rules ask `ClipPassed` and `ClipEnded` for a moment in a clip ([CrowdsDesign.md](CrowdsDesign.md), section 10).

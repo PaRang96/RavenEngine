@@ -236,17 +236,21 @@ namespace Samples
 		m_Registry.Add(Find(name), vision);
 	}
 
-	void SampleSceneBuilder::BattleClips(const std::string& name, const BattleClipsComponent& clips)
+	void SampleSceneBuilder::Battle(const std::string& name, const BattleComponent& battle)
 	{
-		m_Registry.Add(Create(name), clips);
+		const auto entity = Create(name);
+		m_Registry.Add(entity, battle);
+		m_Registry.Add(entity, BattleSelectionComponent{});
+		m_HasAttempt = false;
 	}
 
-	void SampleSceneBuilder::BattleUnit(const std::string& name, std::uint32_t seed, float firstChange)
+	void SampleSceneBuilder::BattleUnit(const std::string& name, const BattleUnitComponent& unit, const ECS::MoverComponent& mover,
+		const ECS::MoverGoalComponent& goal)
 	{
-		BattleUnitComponent unit;
-		unit.Random = seed;
-		unit.Remaining = firstChange;
-		m_Registry.Add(Find(name), unit);
+		const auto entity = Find(name);
+		m_Registry.Add(entity, mover);
+		m_Registry.Add(entity, goal);
+		m_Registry.Add(entity, unit);
 	}
 
 	void SampleSceneBuilder::ControlledMesh(const std::string& name)
@@ -357,7 +361,8 @@ namespace Samples
 			}
 		}
 		const auto state = Create("$attempt");
-		m_Registry.Add(state, AttemptComponent{});
+		if (m_HasAttempt)
+			m_Registry.Add(state, AttemptComponent{});
 		DemoComponent demo;
 		demo.WinSound = m_WinSound;
 		demo.OrbitAnimation = m_DemoExtras && !m_AuthoredMotion;

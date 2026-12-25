@@ -9,9 +9,11 @@
 
 #include "Core/JobSystem.hpp"
 #include "Physics/CharacterMovers.hpp"
+#include "Physics/CrowdMovers.hpp"
 #include "Physics/JoltJobs.hpp"
 #include "Physics/JoltSupport.hpp"
 #include "Physics/PresentationCheck.hpp"
+#include "Physics/WalkGrid.hpp"
 
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -417,6 +419,14 @@ namespace Raven
 		ContactRecorder Contacts;
 		// Movers' characters (FD-47); destroyed before the system they live in.
 		std::unique_ptr<CharacterMovers> Movers;
+		// Movers of the crowd backend (docs/CrowdsDesign.md, CR5), and the ground they walk on, kept from the step the
+		// scene gets its first one.
+		// The crowd's path search reads the grid on the workers, so it is declared after it and destroyed first.
+		WalkGrid Walk;
+		CrowdMovers Crowd;
+		bool WalkKept = false;
+		// Reused by each step.
+		std::vector<CrowdMovers::Obstacle> Obstacles;
 #ifdef JPH_DEBUG_RENDERER
 		std::unique_ptr<LineRecorder> Lines;
 		// Contact manifolds drawn during the latest step.
@@ -451,6 +461,21 @@ namespace Raven
 		std::size_t OverlapResultCount = 0;
 		// Reused by Overlap.
 		std::vector<std::uint64_t> OverlapIds;
+		// The unit searches' results, kept as Overlap's are.
+		struct UnitResult
+		{
+			std::vector<UnitHit> Hits;
+			std::vector<std::uint32_t> Starts;
+		};
+		std::vector<UnitResult> UnitResults;
+		std::size_t UnitResultCount = 0;
+
+		UnitResult& NextUnitResult()
+		{
+			if (UnitResultCount == UnitResults.size())
+				UnitResults.emplace_back();
+			return UnitResults[UnitResultCount++];
+		}
 	};
 
 	// Reads registry pools as RenderWorldSync does; every borrowed pool view is used within one Step,
@@ -467,13 +492,31 @@ namespace Raven
 		{
 		}
 
-		// Every collider of the scene again: after a new scene or a lifecycle backlog overflow.
+		CrowdMovers::Pools GetCrowdPools() const noexcept
+		{
+			return { m_Registry.GetPool(ECS::ComponentTraits<ECS::MoverComponent>::Info), m_Transforms,
+				m_Registry.GetPool(ECS::ComponentTraits<ECS::MoverGoalComponent>::Info), m_Colliders, m_Bodies,
+				m_Registry.GetIterationState().Tick };
+		}
+
+		// From the first crowd unit on, the walkable ground follows the static colliders.
+		void KeepWalkGrid()
+		{
+			if (m_World.WalkKept)
+				return;
+			m_World.WalkKept = true;
+			for (const auto& entry : m_World.Entries)
+				if (!entry.Body.IsInvalid())
+					TouchWalkGrid(entry.Body);
+		}
+
 		CharacterMovers::Pools GetMoverPools() const noexcept
 		{
 			return { m_Registry.GetPool(ECS::ComponentTraits<ECS::MoverComponent>::Info), m_Transforms, m_Colliders,
 				m_Bodies };
 		}
 
+		// Every collider of the scene again: after a new scene or a lifecycle backlog overflow.
 		void Rebuild()
 		{
 			auto& world = m_World;
@@ -788,6 +831,7 @@ namespace Raven
 			entry.Active = internalMotion != ECS::MotionType::Static;
 			entry.KinematicMoving = false;
 			world.BodyIds[entry.Body.GetIndexAndSequenceNumber()] = entry.Id;
+			TouchWalkGrid(entry.Body);
 			m_Pending.push_back({ entry.Body, internalMotion != ECS::MotionType::Static });
 		}
 
@@ -810,6 +854,15 @@ namespace Raven
 			m_Pending.clear();
 		}
 
+		// The ground below a static body is read again before the crowd's next step.
+		void TouchWalkGrid(JPH::BodyID body)
+		{
+			if (!m_World.WalkKept || m_Interface.GetMotionType(body) != JPH::EMotionType::Static)
+				return;
+			const auto bounds = m_Interface.GetTransformedShape(body).GetWorldSpaceBounds();
+			m_World.Walk.Touch(FromJolt(bounds.mMin), FromJolt(bounds.mMax));
+		}
+
 		// Queues the body for removal and ends its contacts.
 		void DropBody(PhysicsWorld::Impl::Entry& entry)
 		{
@@ -817,6 +870,7 @@ namespace Raven
 				return;
 			auto& world = m_World;
 			world.EndContacts(entry.Id);
+			TouchWalkGrid(entry.Body);
 			world.BodyIds.erase(entry.Body.GetIndexAndSequenceNumber());
 			const auto queued = std::find_if(m_Pending.begin(), m_Pending.end(),
 				[&](const auto& pending) { return pending.first == entry.Body; });
@@ -876,6 +930,9 @@ namespace Raven
 			const bool shapeChanged = scaleChanged || desired.Collider.Shape != old.Shape ||
 				!SameVector(desired.Collider.Size, old.Size) || !SameVector(desired.Collider.Offset, old.Offset);
 			const bool massChanged = motion == ECS::MotionType::Dynamic && desired.RigidBody.Mass != built.RigidBody.Mass;
+			// Where it was, and at the end where it is.
+			if (shapeChanged)
+				TouchWalkGrid(entry.Body);
 			if (shapeChanged || massChanged)
 			{
 				const Vec3 offset{ desired.Collider.Offset.X * desired.Place.Scale.X,
@@ -920,6 +977,7 @@ namespace Raven
 					!SameVector(desired.Transform.Rotation, built.Transform.Rotation);
 			if (moved)
 			{
+				TouchWalkGrid(entry.Body);
 				const auto position = JPH::RVec3(ToJolt(desired.Place.Position));
 				const auto rotation = ToJolt(desired.Place.Rotation);
 				if (motion == ECS::MotionType::Kinematic)
@@ -950,6 +1008,8 @@ namespace Raven
 				linear = desired.RigidBody.LinearVelocity;
 				angular = desired.RigidBody.AngularVelocity;
 			}
+			if (moved || shapeChanged)
+				TouchWalkGrid(entry.Body);
 			entry.Built = desired;
 			entry.Built.RigidBody.LinearVelocity = linear;
 			entry.Built.RigidBody.AngularVelocity = angular;
@@ -1026,6 +1086,7 @@ namespace Raven
 	void PhysicsWorld::StepWorld(Scene& scene, ECS::Registry& registry, double seconds)
 	{
 		const auto start = std::chrono::steady_clock::now();
+		std::int64_t crowdNanoseconds = 0;
 		bool rebuild = false;
 		if (m_Impl->Source != &scene || m_Impl->Registry != &registry || m_Impl->SceneId != scene.GetSceneId())
 		{
@@ -1069,8 +1130,12 @@ namespace Raven
 			std::vector<ECS::LifecycleEntry> moverEntries;
 			for (const auto& batch : batches)
 				moverEntries.insert(moverEntries.end(), batch.Entries.begin(), batch.Entries.end());
+			// The crowd first: it hands over movers that changed to the character backend.
+			world.Crowd.Sync(scene, registry, sync.GetCrowdPools(), moverEntries, rebuild, moverEntries);
 			auto links = world.MoverLinks();
 			world.Movers->Sync(scene, registry, sync.GetMoverPools(), moverEntries, rebuild, since, world.Temporary, links);
+			if (!world.Crowd.IsEmpty())
+				sync.KeepWalkGrid();
 		}
 		world.Movers->Update(static_cast<float>(seconds), world.Temporary);
 
@@ -1201,14 +1266,28 @@ namespace Raven
 		{
 			PhysicsWorldSync sync(world, scene, registry, seconds);
 			sync.WriteBack();
+			if (!world.Crowd.IsEmpty())
+			{
+				const auto crowdStart = std::chrono::steady_clock::now();
+				world.Obstacles.clear();
+				world.Movers->AddObstacles(world.Obstacles);
+				world.Crowd.FinishPaths();
+				const bool changed = world.Walk.Update(world.System, *m_Workers);
+				world.Crowd.Update(scene, sync.GetCrowdPools(), world.Walk, changed, world.Obstacles, static_cast<float>(seconds),
+					*m_Workers);
+				crowdNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+					crowdStart).count();
+			}
 		}
 		world.Movers->WriteBack(registry);
 		// Its own write-back is never read as a game edit; the render world still sees it (FD-32).
 		world.Since = registry.AdvanceChangeTick();
 		world.Stats.Bodies = world.System.GetNumBodies();
 		world.Stats.Rejected = static_cast<std::uint32_t>(std::count_if(world.Entries.begin(), world.Entries.end(),
-			[](const auto& entry) { return entry.Body.IsInvalid(); })) + world.Movers->GetRejected();
+			[](const auto& entry) { return entry.Body.IsInvalid(); })) + world.Movers->GetRejected() + world.Crowd.GetRejected();
 		world.Stats.Movers = world.Movers->GetCount();
+		world.Stats.CrowdUnits = world.Crowd.GetCount();
+		world.Stats.CrowdNanoseconds = crowdNanoseconds;
 		world.Stats.Contacts = static_cast<std::uint32_t>(m_Contacts.size());
 		world.Stats.StepNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now() - start).count();
@@ -1380,5 +1459,25 @@ namespace Raven
 	void PhysicsWorld::ReleaseQueryResults() noexcept
 	{
 		m_Impl->OverlapResultCount = 0;
+		m_Impl->UnitResultCount = 0;
+	}
+
+	std::span<const UnitHit> PhysicsWorld::FindNearestUnits(std::span<const UnitSearch> searches) const
+	{
+		auto& result = m_Impl->NextUnitResult();
+		m_Impl->Crowd.FindNearest(searches, result.Hits, *m_Workers);
+		return result.Hits;
+	}
+
+	UnitsInRange PhysicsWorld::FindUnitsInRange(std::span<const UnitSearch> searches) const
+	{
+		auto& result = m_Impl->NextUnitResult();
+		m_Impl->Crowd.FindInRange(searches, result.Hits, result.Starts, *m_Workers);
+		return { result.Hits, result.Starts };
+	}
+
+	std::optional<float> PhysicsWorld::GetGroundHeight(float x, float y) const
+	{
+		return m_Impl->Walk.HeightAt(x, y);
 	}
 }

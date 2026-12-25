@@ -304,7 +304,7 @@ Owner decisions (2026-12-25, settled one at a time):
 | 2 | Done | The exit below: reinforcements hold 5,000 fighting, both camera views, the slowest 1% of frames within 20 ms, and a 10,000 run that is recorded only. |
 | 3 | GI | Crowd and far units receive bounced light but stay out of GI's voxel copy; large movers and units near the camera stay in; a mesh setting overrides. Box stand-ins are built only if CR4's with-and-without comparison shows the owner a problem. *(CR4, 2026-12-25: units near the camera made GI's light jump as they walked, so they are out too; accepted by the owner.)* |
 | 4 | Variety | Designed for eight unit types on screen at once, the heaviest about 6,000 triangles with up to 60 joints. The pose cache has a size limit from the start, and one run with mixed types is recorded. Riders, mounts and heavier units wait for content that needs them. |
-| 5 | Machines | The drawing and battle steps (CR0 to CR4, CR8, CR9) are built on Windows first; the simulation steps (CR5 to CR7) on the Mac first, each with one laptop run for its timing. Budgets and acceptance stay on the laptop. |
+| 5 | Machines | The drawing and battle steps (CR0 to CR4, CR8, CR9) are built on Windows first; the simulation steps (CR5 to CR7) on the Mac first, each with one laptop run for its timing. Budgets and acceptance stay on the laptop. *(2026-12-26: CR5 to CR7 were built on the laptop too, since the assistant could not reach the Mac.)* |
 | 6 | The LODs' library | meshoptimizer 1.3 (MIT); the owner approved the download with CR2 on 2026-12-25. |
 | 7 | The machine for 10,000 | Open: decided from CR9's numbers. |
 | 8 | Build mode | Built directly with one joint review at the end, by the assistant (owner, 2026-12-25: "next pieces will be built by you", replacing the same day's "the implementation phase will be done with my own team"). |
@@ -316,11 +316,11 @@ Direction: cost follows what is on screen and what differs, not the number of un
 - [x] CR2: LODs and merged parts at import; the LOD picked on the GPU per view; artist-made LODs. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#6-cr2-lods-built-2026-12-25)).*
 - [x] CR3: the pose cache and the three tiers; compact skinning output. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#7-cr3-shared-poses-built-2026-12-25)).*
 - [ ] CR4 (built 2026-12-25, [results](docs/CrowdsDesign.md#8-cr4-shadows-and-gi-for-a-crowd-built-2026-12-25); the look accepted by the owner; the exit is open, since some rows go over when the GPU runs warm): the shadow rule for small casters; crowd units out of GI's copy. *Stage 1 exit: the Battle scene without simulation inside every GPU row below.*
-- [ ] CR5: the crowd backend, as a CPU benchmark first (beside CR2 to CR4), then behind `MoverComponent`.
-- [ ] CR6: group paths on a walkable grid; the ground-height query.
-- [ ] CR7: batched range and nearest queries, events on the step for cached poses, orders through the input stream. *Stage 2 exit: one step within 3.5 ms; the battle repeats exactly in the determinism check.*
-- [ ] CR8: the Battle sample (a measuring harness, as Arena is); selection and picking for crowd units.
-- [ ] CR9: measurements, the exit check, and one run at 10,000.
+- [x] CR5: the crowd backend, as a CPU benchmark first (beside CR2 to CR4), then behind `MoverComponent`. *Built 2026-12-26, gate passed ([record](docs/CrowdsDesign.md#9-cr5-and-cr6-moving-a-crowd-built-2026-12-26)).*
+- [x] CR6: group paths on a walkable grid; the ground-height query. *Built with CR5.*
+- [x] CR7 (built 2026-12-26, [record](docs/CrowdsDesign.md#10-cr7-combat-built-2026-12-26)): batched range and nearest queries, events on the step for cached poses, orders through the input stream. *Stage 2 exit: one step within 3.5 ms; the battle repeats exactly in the determinism check.*
+- [x] CR8: the Battle sample (a measuring harness, as Arena is); selection and picking for crowd units. *Built 2026-12-26 ([record](docs/CrowdsDesign.md#11-cr8-the-battle-sample-built-2026-12-26)).*
+- [ ] CR9 (measured 2026-12-26, [results](docs/CrowdsDesign.md#12-cr9-measurements-and-the-exit-2026-12-26); open: CPU rows over their budget in the close view, and the owner's joint review): measurements, the exit check, and one run at 10,000.
 
 **Frame budget for the Battle scene** (slow frames, Fifo; GPU and CPU run at the same time, so each must fit by itself). From now on every milestone's exit measures this scene beside the 50k field.
 

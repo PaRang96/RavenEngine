@@ -1,6 +1,8 @@
 #include "Physics/PickWorld.hpp"
 
+#include "Physics/CrowdMovers.hpp"
 #include "Physics/JoltSupport.hpp"
+#include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
@@ -22,6 +24,7 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -67,6 +70,37 @@ namespace Raven
 		bool IsUnit(Vec3 scale) noexcept
 		{
 			return NearlyEqual(scale.X, 1.0f) && NearlyEqual(scale.Y, 1.0f) && NearlyEqual(scale.Z, 1.0f);
+		}
+
+		// How far along a ray of unit length a standing capsule in the origin begins; empty for a miss, 0 from inside.
+		std::optional<float> RayToCapsule(Vec3 from, Vec3 direction, float radius, float halfHeight) noexcept
+		{
+			std::optional<float> first;
+			const auto consider = [&](float distance)
+			{
+				if (distance >= 0.0f && (!first || distance < *first))
+					first = distance;
+			};
+			// Its axis' nearest point to the start: within the radius, the start is inside.
+			const Vec3 start = from - Vec3{ 0.0f, 0.0f, std::clamp(from.Z, -halfHeight, halfHeight) };
+			if (Dot(start, start) <= radius * radius)
+				return 0.0f;
+			if (const float a = direction.X * direction.X + direction.Y * direction.Y; a > 1.0e-12f)
+			{
+				const float b = from.X * direction.X + from.Y * direction.Y;
+				const float c = from.X * from.X + from.Y * from.Y - radius * radius;
+				if (const float root = b * b - a * c; root >= 0.0f)
+					if (const float distance = (-b - std::sqrt(root)) / a; std::abs(from.Z + direction.Z * distance) <= halfHeight)
+						consider(distance);
+			}
+			for (const float end : { -halfHeight, halfHeight })
+			{
+				const Vec3 toward = from - Vec3{ 0.0f, 0.0f, end };
+				const float b = Dot(toward, direction), c = Dot(toward, toward) - radius * radius;
+				if (const float root = b * b - c; root >= 0.0f)
+					consider(-b - std::sqrt(root));
+			}
+			return first;
 		}
 
 		std::int64_t Nanoseconds(Clock::duration duration) noexcept
@@ -168,6 +202,7 @@ namespace Raven
 			: m_World(world), m_Scene(scene), m_Registry(registry), m_Resolve(meshes),
 			  m_Meshes(registry.GetPool(ECS::ComponentTraits<ECS::StaticMeshComponent>::Info)),
 			  m_Worlds(registry.GetPool(ECS::ComponentTraits<ECS::WorldTransformComponent>::Info)),
+			  m_Movers(registry.GetPool(ECS::ComponentTraits<ECS::MoverComponent>::Info)),
 			  m_Interface(world.System->GetBodyInterfaceNoLock())
 		{
 		}
@@ -193,7 +228,7 @@ namespace Raven
 				slot = PickWorld::Impl::NoSlot;
 			}
 			const bool present = m_Registry.IsAlive(entity) && m_Scene.Owns(entity) &&
-				m_Meshes.Find(entity) != Pool::NoIndex && m_Worlds.Find(entity) != Pool::NoIndex;
+				m_Meshes.Find(entity) != Pool::NoIndex && m_Worlds.Find(entity) != Pool::NoIndex && !IsOfCrowd(entity);
 			if (present && slot == PickWorld::Impl::NoSlot)
 			{
 				if (index >= world.SlotOfIndex.size())
@@ -260,7 +295,43 @@ namespace Raven
 			m_World.Stats.ShapeNanoseconds = m_ShapeTime;
 		}
 
+		// The nearest crowd unit along `direction` (unit length), before `reach`: its capsule as drawn. Thousands of
+		// moving units would cost a body each; testing them all takes well under a millisecond.
+		std::optional<PickSurface> PickCrowd(Vec3 origin, Vec3 direction, float reach, const PickSkip& skip) const
+		{
+			std::optional<PickSurface> nearest;
+			for (std::uint32_t dense = 0; dense < m_Movers.Count; ++dense)
+			{
+				const auto entity = m_Movers.Entities[dense];
+				const auto& mover = m_Movers.At<const ECS::MoverComponent>(dense);
+				const auto placed = m_Worlds.Find(entity);
+				if (mover.Backend != ECS::MoverBackend::Crowd || placed == Pool::NoIndex || !m_Scene.Owns(entity))
+					continue;
+				const auto& world = m_Worlds.At<const ECS::WorldTransformComponent>(placed).World;
+				const Vec3 middle{ world(0, 3), world(1, 3), world(2, 3) + MiddleOffset(mover) };
+				const auto hit = RayToCapsule(origin - middle, direction, mover.Radius, mover.HalfHeight);
+				if (!hit || *hit > reach || (nearest && *hit >= nearest->Distance) || (skip && skip(entity)))
+					continue;
+				const auto point = origin + direction * *hit;
+				auto away = point - middle;
+				away.Z -= std::clamp(away.Z, -mover.HalfHeight, mover.HalfHeight);
+				nearest = PickSurface{ { entity, *hit, point }, TryNormalize(away).value_or(direction * -1.0f) };
+			}
+			return nearest;
+		}
+
 	private:
+		// The meshes of a crowd unit are picked as the unit (PickCrowd).
+		bool IsOfCrowd(Entity entity) const
+		{
+			if (m_Movers.Count == 0)
+				return false;
+			for (auto parent = m_Scene.GetParent(entity); !parent.IsNull(); parent = m_Scene.GetParent(entity))
+				entity = parent;
+			const auto mover = m_Movers.Find(entity);
+			return mover != Pool::NoIndex && m_Movers.At<const ECS::MoverComponent>(mover).Backend == ECS::MoverBackend::Crowd;
+		}
+
 		const JPH::Shape* Find(AssetId id) const
 		{
 			const auto found = m_World.Shapes.find(id);
@@ -400,6 +471,7 @@ namespace Raven
 		const PickMeshResolver& m_Resolve;
 		const Pool m_Meshes;
 		const Pool m_Worlds;
+		const Pool m_Movers;
 		JPH::BodyInterface& m_Interface;
 		std::vector<JPH::BodyID> m_Added;
 		std::vector<JPH::BodyID> m_Removed;
@@ -550,10 +622,14 @@ namespace Raven
 					// Both faces count, so a back face's normal is turned toward the ray.
 					if (Dot(normal, ray.Direction) > 0.0f)
 						normal = normal * -1.0f;
-					result = PickSurface{ { entity, collector.mHit.mFraction * maxDistance }, normal };
+					const float distance = collector.mHit.mFraction * maxDistance;
+					result = PickSurface{ { entity, distance, ray.Origin + ray.Direction * (distance / length) }, normal };
 				}
 			}
 		}
+		if (auto unit = PickWorldSync(world, scene, registry, meshes).PickCrowd(ray.Origin, ray.Direction * (1.0f / length),
+			result ? result->Distance : maxDistance, skip))
+			result = unit;
 		world.Stats.QueryNanoseconds = Nanoseconds(Clock::now() - queryStart);
 		world.Stats.Bodies = world.System->GetNumBodies();
 		world.Stats.Shapes = static_cast<std::uint32_t>(world.Shapes.size());

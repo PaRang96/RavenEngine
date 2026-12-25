@@ -305,6 +305,34 @@ namespace RavenTests
 			RAVEN_CHECK(animator.Clip.Id == walk.Id && !animator.FadeFrom.Id.IsValid());
 		}
 
+		// A moment in a clip is passed in exactly one step each time round, forward and backward, also at the wrap
+		// (docs/CrowdsDesign.md, CR7).
+		void CheckClipPassed()
+		{
+			constexpr float duration = 0.8f;
+			for (const bool loop : { true, false })
+				for (const float speed : { 1.0f, 2.5f, -1.0f })
+					for (const float moment : { 0.01f, 0.37f, 0.795f })
+					{
+						ECS::AnimatorComponent animator;
+						animator.Loop = loop;
+						animator.Speed = speed;
+						animator.Time = animator.PreviousTime = !loop && speed < 0.0f ? duration : 0.0f;
+						int passed = 0, ended = 0;
+						// Five times round a looping clip.
+						const int steps = static_cast<int>(std::round(5.0f * duration * 60.0f / std::abs(speed)));
+						for (int step = 0; step < steps; ++step)
+						{
+							animator.PreviousTime = animator.Time;
+							animator.Time = AdvanceClipTime(animator.Time, speed / 60.0f, duration, loop);
+							passed += ClipPassed(animator, moment);
+							ended += ClipEnded(animator);
+						}
+						RAVEN_CHECK(passed == (loop ? 5 : 1));
+						RAVEN_CHECK((ended > 0) == !loop);
+					}
+		}
+
 		// T3: what compressing at load costs, for every clip of the KayKit clip files. Printed, not checked; the A2
 		// record keeps the numbers.
 		void MeasureLoad()
@@ -358,6 +386,7 @@ int main()
 		RavenTests::CheckTime();
 		RavenTests::CheckBlend();
 		RavenTests::CheckPlayClip();
+		RavenTests::CheckClipPassed();
 		RavenTests::MeasureLoad();
 	});
 }

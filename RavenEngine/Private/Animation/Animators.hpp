@@ -33,8 +33,9 @@ namespace Raven
 	RAVEN_API float AdvanceClipTime(float time, float seconds, float duration, bool loop) noexcept;
 
 	// One fixed step of `seconds` for every animator `scene` owns: both clips' times move by Speed, and a crossfade by
-	// the step itself, ending when it reaches its length. A clip the scene does not hold yet keeps its time.
-	RAVEN_API void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds);
+	// the step itself, ending when it reaches its length. A clip the scene does not hold yet keeps its time. Each animator
+	// is on its own, so the workers share them.
+	RAVEN_API void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers = nullptr);
 
 	// What one character plays this frame, times already lagged to the moment it is drawn at. The pointers are to what
 	// the caller holds.

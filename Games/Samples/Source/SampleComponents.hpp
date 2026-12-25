@@ -4,6 +4,7 @@
 // (RavenRegisterSystems), and scene files store them by name (docs/DataModelDesign.md, FD-17).
 
 #include "Raven/Assets/AssetRef.hpp"
+#include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/ECS/Component.hpp"
 #include "Raven/ECS/Entity.hpp"
 #include "Raven/Math/Transform.hpp"
@@ -118,23 +119,96 @@ namespace Samples
 		RAVEN_COMPONENT(Samples::PatrolComponent, Center, Radius, Speed, Angle);
 	};
 
-	// The clips the Battle scene's units play in turn (docs/CrowdsDesign.md, CR3), one per scene: some go round for a
-	// while, the others play once.
-	struct BattleClipsComponent : Raven::ECS::Component
+	// The Battle scene's rules and its clips, one per scene (docs/CrowdsDesign.md, CR7 and CR8).
+	struct BattleComponent : Raven::ECS::Component
 	{
-		std::array<Raven::AssetRef<Raven::AnimationAsset>, 6> Rounds{};
-		std::array<Raven::AssetRef<Raven::AnimationAsset>, 6> Once{};
-		RAVEN_COMPONENT(Samples::BattleClipsComponent, Rounds, Once);
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 2> Walks{};
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 2> Runs{};
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 2> Idles{};
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 2> Hits{};
+		std::array<Raven::AssetRef<Raven::AnimationAsset>, 2> Deaths{};
+		Raven::AssetRef<Raven::AnimationAsset> Attack;
+		// Seconds into Attack at which the blow lands.
+		float BlowAt = 0.5f;
+		// How far a unit sees an enemy, and between their middles how near it must be to strike, in metres.
+		float Sight = 12.0f;
+		float Reach = 1.7f;
+		// Between two neighbours of a company in formation, middle to middle, in metres.
+		float Spacing = 1.5f;
+		// On the way to its goal and toward an enemy, in metres a second.
+		float WalkSpeed = 1.8f;
+		float RunSpeed = 3.6f;
+		float Health = 100.0f;
+		// A blow takes between these.
+		float LeastDamage = 15.0f;
+		float MostDamage = 35.0f;
+		// Seconds a fallen unit lies there. Another sets out from behind its army at once.
+		float FallenSeconds = 4.0f;
+		// How far from the middle reinforcements arrive, in metres.
+		float RearDistance = 104.0f;
+		// And over what width, in metres: the army's.
+		float RearWidth = 75.0f;
+		RAVEN_COMPONENT(Samples::BattleComponent, Walks, Runs, Idles, Hits, Deaths, Attack, BlowAt, Sight, Reach, Spacing, WalkSpeed,
+			RunSpeed, Health, LeastDamage, MostDamage, FallenSeconds, RearDistance, RearWidth);
 	};
 
-	// A Battle unit, which stands for a fighting one until CR7 brings the fight: it keeps changing clips at random.
+	enum class BattleState : std::uint8_t
+	{
+		// Walks to its goal or an enemy, or waits its turn.
+		Ready = 0,
+		Strikes = 1,
+		Flinches = 2,
+		Fallen = 3,
+	};
+
+	// A unit of the Battle scene.
 	struct BattleUnitComponent : Raven::ECS::Component
 	{
-		// Its own random numbers.
+		// 0 west, 1 east; units of an army are on the physics layer army + 1.
+		std::uint8_t Army = 0;
+		BattleState State = BattleState::Ready;
+		// A block of units that is selected and sent together, and the unit's place in it.
+		std::uint16_t Company = 0;
+		std::uint16_t Place = 0;
+		// Its own random numbers, which also spread the units' searches over the steps.
 		std::uint32_t Random = 1;
-		// Seconds until it changes a clip that goes round.
-		float Remaining = 0.0f;
-		RAVEN_COMPONENT(Samples::BattleUnitComponent, Random, Remaining);
+		float Health = 100.0f;
+		// Seconds until it may strike again or change its clip, or since it fell.
+		float Timer = 0.0f;
+		// The enemy it fights. Not stored in files: a loaded unit looks for one again.
+		Raven::ECS::Entity Target;
+		RAVEN_COMPONENT(Samples::BattleUnitComponent, Army, State, Company, Place, Random, Health, Timer, Target);
+	};
+
+	// How a unit moves, for the scene's generator and for reinforcements alike: as wide as a Knight, whose helmet is
+	// its widest part (1.22 m, and 0.77 m forward).
+	inline Raven::ECS::MoverComponent BattleMover(const BattleComponent& battle, std::uint8_t army)
+	{
+		Raven::ECS::MoverComponent mover;
+		mover.Backend = Raven::ECS::MoverBackend::Crowd;
+		mover.Origin = Raven::ECS::MoverOrigin::Feet;
+		mover.Layer = static_cast<std::uint8_t>(army + 1);
+		mover.MaxSpeed = battle.WalkSpeed;
+		mover.Radius = 0.65f;
+		return mover;
+	}
+
+	// The player sends a company somewhere: a record of the input stream (FD-47).
+	struct BattleOrderComponent : Raven::ECS::Component
+	{
+		std::uint8_t Army = 0;
+		std::uint16_t Company = 0;
+		Raven::Vec3 Goal{};
+		RAVEN_COMPONENT(Samples::BattleOrderComponent, Army, Company, Goal);
+	};
+
+	// The company the player has selected, one per scene. View state, never read by the fight.
+	struct BattleSelectionComponent : Raven::ECS::Component
+	{
+		bool Any = false;
+		std::uint8_t Army = 0;
+		std::uint16_t Company = 0;
+		RAVEN_COMPONENT(Samples::BattleSelectionComponent, Any, Army, Company);
 	};
 
 	// One per scene: Overlook's fog of war (docs/VisualQualityDesign.md, V8, the screen mask). A square of ground, cut

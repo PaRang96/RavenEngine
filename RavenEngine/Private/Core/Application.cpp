@@ -515,7 +515,7 @@ namespace Raven
 					}
 					// Animators after physics, so a clip the step's systems started plays from this tick (T9).
 					StepAnimators(session.GetScene(), session.GetRegistry(),
-						static_cast<float>(gameplay.GetStepSeconds()));
+						static_cast<float>(gameplay.GetStepSeconds()), &workers);
 					gameplay.ConsumeStep();
 					if (determinism.IsActive())
 						determinism.AfterStep(session.GetScene(), session.GetRegistry());
@@ -632,7 +632,7 @@ namespace Raven
 						{
 							FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
 							if (session.IsPlaying() && interpolator.GetCount() > 0)
-								blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()));
+								blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()), &workers);
 							// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
 							scene.UpdateWorldTransforms(&workers);
 						}
@@ -700,7 +700,7 @@ namespace Raven
 					boundary.Run(StageBoundary::PostUpdate, [&]
 					{
 						auto& scene = session.GetScene();
-						interpolator.Restore(scene);
+						interpolator.Restore(scene, &workers);
 						scene.UpdateWorldTransforms(&workers);
 					});
 			}

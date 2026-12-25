@@ -56,8 +56,9 @@ BATTLE = {
 # The budget is for these two; `middle` is for looking at the crowd (--view middle measures it all the same).
 BATTLE_MEASURED = ("high", "close")
 BATTLE_UNITS = 5000
-# The units keep their places, so the meshes in view change by under 0.1% while the camera stands still; a key or a
-# mouse drag that reaches the window moves it. Widen this when the units start to move (CR5).
+BATTLE_UNITS_WIDE = 10000
+# Frozen units keep their places, so the meshes in view change by under 0.1% while the camera stands still; a key or a
+# mouse drag that reaches the window moves it.
 BATTLE_VIEW_DRIFT = .01
 # The Battle scene's frame budget on slow frames, in ms (ROADMAP.md, Crowds). A GPU row adds up its passes within
 # each frame; passes no row names, a new one included, count in the last row.
@@ -432,7 +433,7 @@ def pass_times(directory, frames, window):
     return {name: written_distribution(row[name] for row in rows) for name in rows[0]}
 
 
-def battle_runtime(report, frozen):
+def battle_runtime(report, frozen, wide=False):
     """A copy of the built Release runtime with the Battle scenes added. The build runs first, so the copy is never
     older than the sources."""
     built = runtime()
@@ -443,7 +444,8 @@ def battle_runtime(report, frozen):
                                                                     "GameBuild", "Generated"))
         for view in BATTLE:
             subprocess.run([str(host.executable(built, "SamplesTool")), "create-battle",
-                            str(stage / CONTENT / f"Levels/Battle-{view}.ravenscene"), view, *(["frozen"] if frozen else [])],
+                            str(stage / CONTENT / f"Levels/Battle-{view}.ravenscene"), view,
+                            *(["frozen"] if frozen else []), *(["wide"] if wide else [])],
                            stdout=output, stderr=subprocess.STDOUT, check=True)
         with (stage / CONTENT / "Project.ravenproject").open("a", encoding="utf-8", newline="\n") as project:
             project.writelines(f"scene {scene}\n" for scene in BATTLE.values())
@@ -609,7 +611,11 @@ def parse_arguments():
     battle.add_argument("--view", action="append", choices=tuple(BATTLE))
     battle.add_argument("--seconds", type=float, default=20)
     battle.add_argument("--repeats", type=int, default=1)
+    battle.add_argument("--repeat-check", type=int, metavar="TICKS", help="Fight this many ticks twice and compare the "
+                        "whole scene after each (docs/GameServicesDesign.md, FD-48), instead of measuring")
     battle.add_argument("--frozen", action="store_true", help="The units stand still without skeletons: drawing alone")
+    battle.add_argument("--wide", action="store_true", help="10,000 units instead of 5,000: for the record, the budget "
+                        "is not for them")
     battle.add_argument("--hero-pixels", type=float, help="The engine's --hero-pixels: how tall on screen a unit has a "
                         "pose of its own (0 gives every unit one)")
     battle.add_argument("--lod-error", type=float, help="The engine's --lod-error: pixels a simpler LOD may stray, "
@@ -689,7 +695,17 @@ def run_showcase(args, report):
 def run_battle(args, report):
     check_duration(args)
     display = host.fastest_display()
-    executable = host.executable(battle_runtime(report, args.frozen), "RavenEngine")
+    executable = host.executable(battle_runtime(report, args.frozen, args.wide), "RavenEngine")
+    if args.repeat_check:
+        with (report / "repeat.log").open("w+", encoding="utf-8") as output:
+            result = subprocess.run([str(executable), "--no-watch", "--scene", BATTLE["high"], "--determinism-check", str(args.repeat_check)],
+                                    cwd=executable.parent, stdout=output, stderr=subprocess.STDOUT)
+            output.seek(0)
+            verdict = [line.strip() for line in output if "Determinism check" in line]
+        check(result.returncode == 0 and verdict, f"The battle did not repeat: {' '.join(verdict[-1:])} See {report / 'repeat.log'}")
+        print(verdict[-1], flush=True)
+        return {"label": args.label, "repeated_ticks": args.repeat_check}
+    units = BATTLE_UNITS_WIDE if args.wide else BATTLE_UNITS
     samples = []
     for trial in range(1, args.repeats + 1):
         for view in args.view or BATTLE_MEASURED:
@@ -703,9 +719,11 @@ def run_battle(args, report):
                                         *render_scale_options("1")], scene=BATTLE[view])
                 check(row["render_resolution"] == list(display.pixels), "The battle was not rendered at every pixel")
                 seen = row["visible_meshes"]
-                check(max(seen) - min(seen) <= BATTLE_VIEW_DRIFT * max(seen), f"The {view} camera moved during the run "
-                      f"({min(seen):,} to {max(seen):,} meshes in view): leave the mouse and keyboard alone and run it again")
-                check(view != "high" or min(seen) >= BATTLE_UNITS, "The high view must see every unit")
+                # The armies move, so only a frozen scene tells whether someone moved the camera.
+                check(not args.frozen or max(seen) - min(seen) <= BATTLE_VIEW_DRIFT * max(seen),
+                      f"The {view} camera moved during the run ({min(seen):,} to {max(seen):,} meshes in view): "
+                      "leave the mouse and keyboard alone and run it again")
+                check(view != "high" or max(seen) >= units, "The high view must begin with every unit in it")
                 table, memory = battle_budget(directory, row)
                 facts = native_launch_facts(directory, display, "fifo")
                 samples.append({**sample(f"{view}-{case}", facts, row), "gpu_memory_bytes": memory,
@@ -713,7 +731,7 @@ def run_battle(args, report):
                                            for group, label, times, budget in table]})
                 print_battle(view, row, table, memory)
     return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": list(display.pixels),
-            "units": BATTLE_UNITS, "frozen": args.frozen, "lod_error": args.lod_error,
+            "units": units, "frozen": args.frozen, "lod_error": args.lod_error,
             "hero_pixels": args.hero_pixels, "samples": samples}
 
 

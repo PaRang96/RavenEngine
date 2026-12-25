@@ -10,6 +10,7 @@
 #include "Core/FrameTrace.hpp"
 #include "Audio/SoundEvent.hpp"
 
+#include "Physics/NoPhysics.hpp"
 #include "Physics/PhysicsWorld.hpp"
 #include "Physics/PickWorld.hpp"
 #include "Platform/PlatformLocale.hpp"
@@ -600,16 +601,7 @@ namespace Raven
 		InputStream& stream, const FrameTime& time)
 	{
 		// Without a physics world (tools and smoke tests) every query misses.
-		static const struct NoPhysics final : PhysicsQueries
-		{
-			std::optional<PhysicsHit> CastRay(Vec3, Vec3, float, std::uint32_t) const override { return std::nullopt; }
-			std::optional<PhysicsHit> CastShape(const PhysicsShape&, Vec3, float, std::uint32_t) const override
-			{
-				return std::nullopt;
-			}
-			std::span<const ECS::Entity> Overlap(const PhysicsShape&, std::uint32_t) const override { return {}; }
-			std::span<const ContactEvent> GetContacts() const noexcept override { return {}; }
-		} none;
+		static const NoPhysics none;
 		// Tools and smoke tests run without a UI, and fixed steps, which run a varying number of times per frame, get
 		// none either: declarations go nowhere. One in a fixed step is reported once in development builds.
 		struct NoUi final : UI::Ui

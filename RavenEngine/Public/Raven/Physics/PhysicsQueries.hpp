@@ -50,6 +50,45 @@ namespace Raven
 		Vec3 Rotation{};
 	};
 
+	// The farthest a unit search looks, in metres.
+	inline constexpr float MaxUnitSearchRange = 100.0f;
+
+	// One question about the movers around a place (docs/CrowdsDesign.md, CR7).
+	struct UnitSearch
+	{
+		// The height does not matter.
+		Vec3 Position{};
+		// Metres, up to MaxUnitSearchRange.
+		float Range = 0.0f;
+		// A bit for each MoverComponent::Layer that counts. With a layer for each army, an army finds its enemies.
+		std::uint32_t Layers = ECS::AllPhysicsLayers;
+		// Left out, usually the one that asks.
+		ECS::Entity Ignore;
+	};
+
+	struct UnitHit
+	{
+		// Null when nothing was found.
+		ECS::Entity Entity;
+		// Metres along the ground plane.
+		float Distance = 0.0f;
+	};
+
+	// The movers each of many searches found.
+	struct UnitsInRange
+	{
+		std::span<const UnitHit> Hits;
+		// Where each search's hits start, and the end of the last one's.
+		std::span<const std::uint32_t> Starts;
+
+		std::size_t GetCount() const noexcept { return Starts.empty() ? 0 : Starts.size() - 1; }
+		// The hits of one search, ordered by persistent ID.
+		std::span<const UnitHit> operator[](std::size_t search) const noexcept
+		{
+			return Hits.subspan(Starts[search], Starts[search + 1] - Starts[search]);
+		}
+	};
+
 	// Collision queries and contact events of the scene's physics world, reached through
 	// SystemContext::Physics. Queries see the world after the latest fixed step; changes game code
 	// made since then reach it at the next step. Sensors are not hit by queries. Results are
@@ -69,6 +108,15 @@ namespace Raven
 		// During a fixed step: the contacts that began or ended in the previous physics step, ordered
 		// by entity pair. Empty in the Control and Update phases.
 		virtual std::span<const ContactEvent> GetContacts() const noexcept = 0;
+		// The nearest mover for each search, crowd units and characters alike; of two equally near the one with the
+		// smaller persistent ID. Ask for many units at once: the searches run on the engine's workers. Found while
+		// the scene has a crowd unit; without one there is nothing to find.
+		virtual std::span<const UnitHit> FindNearestUnits(std::span<const UnitSearch> searches) const = 0;
+		// Every mover in range of each search.
+		virtual UnitsInRange FindUnitsInRange(std::span<const UnitSearch> searches) const = 0;
+		// The height of the ground a crowd unit would stand on; empty where none can, and in a scene without a crowd
+		// unit. Far cheaper than a ray.
+		virtual std::optional<float> GetGroundHeight(float x, float y) const = 0;
 
 	protected:
 		~PhysicsQueries() = default;

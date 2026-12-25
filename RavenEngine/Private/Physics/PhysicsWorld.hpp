@@ -25,6 +25,9 @@ namespace Raven
 		std::uint32_t ActiveBodies = 0;
 		// Movers with a character (FD-47); their inner bodies are counted in Bodies.
 		std::uint32_t Movers = 0;
+		// Movers of the crowd backend, and what moving them took of the latest step.
+		std::uint32_t CrowdUnits = 0;
+		std::int64_t CrowdNanoseconds = 0;
 		// Colliders and movers left out of the world because their values or placement are invalid.
 		std::uint32_t Rejected = 0;
 		// Contact events published by the latest step.
@@ -55,7 +58,7 @@ namespace Raven
 		RAVEN_API void Clear();
 		// One fixed step of `seconds`, after the game's fixed-step systems and their commands.
 		RAVEN_API void Step(Scene& scene, ECS::Registry& registry, double seconds);
-		// Every Overlap result so far may be overwritten from now on. The game session calls it when a phase's systems
+		// Every Overlap and unit search result so far may be overwritten from now on. The game session calls it when a phase's systems
 		// start, so a system keeps all its results until it returns, as PhysicsQueries promises.
 		RAVEN_API void ReleaseQueryResults() noexcept;
 		// Contacts are visible only to fixed-step systems.
@@ -76,6 +79,9 @@ namespace Raven
 			std::uint32_t layers = ECS::AllPhysicsLayers) const override;
 		RAVEN_API std::span<const ECS::Entity> Overlap(const PhysicsShape& shape,
 			std::uint32_t layers = ECS::AllPhysicsLayers) const override;
+		RAVEN_API std::span<const UnitHit> FindNearestUnits(std::span<const UnitSearch> searches) const override;
+		RAVEN_API UnitsInRange FindUnitsInRange(std::span<const UnitSearch> searches) const override;
+		RAVEN_API std::optional<float> GetGroundHeight(float x, float y) const override;
 		std::span<const ContactEvent> GetContacts() const noexcept override
 		{
 			return m_FixedPhase ? std::span<const ContactEvent>(m_Contacts) : std::span<const ContactEvent>();

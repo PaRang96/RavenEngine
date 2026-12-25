@@ -63,10 +63,16 @@ namespace Raven::Physics
 		}
 
 		// The fields the engine writes; differences in the others are game edits.
+		// What a capsule stands on touches its lower hemisphere, seen from the entity's origin.
+		JPH::Plane SupportingVolume(const ECS::MoverComponent& mover) noexcept
+		{
+			return JPH::Plane(JPH::Vec3::sAxisZ(), mover.HalfHeight - MiddleOffset(mover));
+		}
+
 		bool SameSettings(const ECS::MoverComponent& left, const ECS::MoverComponent& right) noexcept
 		{
 			return left.Radius == right.Radius && left.HalfHeight == right.HalfHeight && left.MaxSlope == right.MaxSlope &&
-				left.Layer == right.Layer && left.Backend == right.Backend;
+				left.Layer == right.Layer && left.Backend == right.Backend && left.Origin == right.Origin;
 		}
 	}
 
@@ -308,7 +314,7 @@ namespace Raven::Physics
 		else if (!scene.GetParent(entity).IsNull())
 			problem = "a mover must be a scene root";
 		else if (mover.Backend != ECS::MoverBackend::Character)
-			problem = "Backend is not Character";
+			problem = "Backend is not Character or Crowd";
 		else if (mover.Layer >= ECS::PhysicsLayerCount)
 			problem = std::format("Layer {} is not below {}", mover.Layer, ECS::PhysicsLayerCount);
 		else if (!(mover.Radius > 0.0f) || !std::isfinite(mover.Radius) || !(mover.HalfHeight >= 0.0f) ||
@@ -342,7 +348,8 @@ namespace Raven::Physics
 		settings->mInnerBodyLayer = MakeObjectLayer(mover.Layer, true);
 		// Z-up (FD-32); the lower hemisphere of the capsule is what stands on the ground.
 		settings->mUp = JPH::Vec3::sAxisZ();
-		settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisZ(), mover.HalfHeight);
+		settings->mShapeOffset = JPH::Vec3(0.0f, 0.0f, MiddleOffset(mover));
+		settings->mSupportingVolume = SupportingVolume(mover);
 		settings->mMaxSlopeAngle = mover.MaxSlope;
 		entry.Character = new JPH::CharacterVirtual(settings, JPH::RVec3(ToJolt(entry.Position)), JPH::Quat::sIdentity(),
 			entry.Id, &m_System);
@@ -403,7 +410,8 @@ namespace Raven::Physics
 		if (!entry.Character || !SameSettings(mover, entry.Mover))
 		{
 			const bool shapeOnly = entry.Character && mover.Layer == entry.Mover.Layer &&
-				mover.MaxSlope == entry.Mover.MaxSlope && mover.Backend == entry.Mover.Backend;
+				mover.MaxSlope == entry.Mover.MaxSlope && mover.Backend == entry.Mover.Backend &&
+				mover.Origin == entry.Mover.Origin;
 			if (shapeOnly)
 			{
 				const JPH::DefaultBroadPhaseLayerFilter trees(m_System.GetObjectVsBroadPhaseLayerFilter(),
@@ -412,7 +420,8 @@ namespace Raven::Physics
 				const auto shape = MakeCapsule(mover.Radius, mover.HalfHeight);
 				entry.Character->SetShape(shape, std::numeric_limits<float>::max(), trees, layers, *m_InnerBodies, {}, temporary);
 				entry.Character->SetInnerBodyShape(shape);
-				entry.Character->SetSupportingVolume(JPH::Plane(JPH::Vec3::sAxisZ(), mover.HalfHeight));
+				entry.Character->SetShapeOffset(JPH::Vec3(0.0f, 0.0f, MiddleOffset(mover)));
+				entry.Character->SetSupportingVolume(SupportingVolume(mover));
 			}
 			else
 			{
@@ -450,8 +459,9 @@ namespace Raven::Physics
 		{
 			while (!m_Entries.empty())
 				Remove(static_cast<std::uint32_t>(m_Entries.size() - 1), links);
-			for (std::size_t dense = 0; dense < pools.Movers.Count; ++dense)
-				visit.push_back(pools.Movers.Entities[dense]);
+			for (std::uint32_t dense = 0; dense < pools.Movers.Count; ++dense)
+				if (pools.Movers.At<const ECS::MoverComponent>(dense).Backend != ECS::MoverBackend::Crowd)
+					visit.push_back(pools.Movers.Entities[dense]);
 		}
 		else
 		{
@@ -482,8 +492,9 @@ namespace Raven::Physics
 					Remove(slot, links);
 				slot = NoSlot;
 			}
-			const bool present = registry.IsAlive(entity) && scene.Owns(entity) &&
-				pools.Movers.Find(entity) != Pool::NoIndex && pools.Transforms.Find(entity) != Pool::NoIndex;
+			const auto dense = registry.IsAlive(entity) && scene.Owns(entity) ? pools.Movers.Find(entity) : Pool::NoIndex;
+			const bool present = dense != Pool::NoIndex && pools.Transforms.Find(entity) != Pool::NoIndex &&
+				pools.Movers.At<const ECS::MoverComponent>(dense).Backend != ECS::MoverBackend::Crowd;
 			if (!present)
 			{
 				if (slot != NoSlot)
@@ -564,6 +575,20 @@ namespace Raven::Physics
 			const JPH::DefaultBroadPhaseLayerFilter trees(m_System.GetObjectVsBroadPhaseLayerFilter(), layer);
 			const JPH::DefaultObjectLayerFilter layers(m_System.GetObjectLayerPairFilter(), layer);
 			character.ExtendedUpdate(seconds, gravity, settings, trees, layers, *m_InnerBodies, {}, temporary);
+		}
+	}
+
+	void CharacterMovers::AddObstacles(std::vector<CrowdMovers::Obstacle>& obstacles) const
+	{
+		for (const auto slot : m_Order)
+		{
+			const auto& entry = m_Entries[slot];
+			if (!entry.Character)
+				continue;
+			const auto position = FromJolt(JPH::Vec3(entry.Character->GetPosition()));
+			obstacles.push_back({ .Position = position + Vec3{ 0.0f, 0.0f, MiddleOffset(entry.Mover) },
+				.Velocity = FromJolt(entry.Character->GetLinearVelocity()), .Radius = entry.Mover.Radius,
+				.HalfHeight = entry.Mover.HalfHeight, .Layer = entry.Mover.Layer, .Entity = entry.Target });
 		}
 	}
 

@@ -55,7 +55,7 @@ namespace Raven
 				registry.Register<ECS::InterpolateComponent>() && registry.Register<ECS::PresentationComponent>() &&
 				registry.Register<ECS::ColliderComponent>() &&
 				registry.Register<ECS::RigidBodyComponent>() &&
-				registry.Register<ECS::MoverComponent>() && registry.Register<ECS::AnimatorComponent>();
+				registry.Register<ECS::MoverComponent>() && registry.Register<ECS::MoverGoalComponent>() && registry.Register<ECS::AnimatorComponent>();
 			if (!registered)
 				throw std::logic_error("An engine component conflicts with a registered layout");
 		}

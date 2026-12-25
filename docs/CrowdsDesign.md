@@ -1,6 +1,6 @@
 # Crowds: design note
 
-Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7). CR4 built the same day; the owner saw shadow jitter and doubted GI; three causes were fixed, and the owner accepted the look the same day. Its exit stays open (section 8).** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
+Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7). CR4 built the same day; the owner saw shadow jitter and doubted GI; three causes were fixed, and the owner accepted the look the same day. Its exit stays open (section 8). CR5 to CR8 built and CR9 measured, 2026-12-26 (sections 9 to 12), pending the owner's joint review.** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
 
 **Goal:** 5,000 animated units fight at 60 FPS on the minimum-spec laptop at 2560 × 1440, high, GI on, in a design that can grow to 10,000.
 
@@ -72,7 +72,7 @@ Found by checking the plan against the code.
 | 3 | **Memory with eight unit types.** The plan estimates under 100 MB a type for every clip, so eight could pass the 0.5 GB limit without the cache's size limit. Record what happens when the poses in use do not fit | CR3 |
 | 4 | **How many draws remain.** Each entry in use is a draw in every view. Eight types with many clips at once share less than one marching army | CR3 |
 | 5 | **Units changing entries.** Most crowd units change mesh group every second frame, which reaches the render-world sync and the command templates | CR3 |
-| 6 | **An attack clip and a weapon.** The Knight's 26 clips have walks, runs, hits, deaths and a throw, but no melee attack, and the model holds no weapon. A download needs the owner's yes | Before CR7 |
+| 6 | **An attack clip and a weapon.** The Knight's 26 clips have walks, runs, hits, deaths and a throw, but no melee attack, and the model holds no weapon. A download needs the owner's yes. *(2026-12-26: not downloaded; the units play `Throw` for a blow, section 11.)* | Before CR7 |
 
 ## 4. Order and stop points
 
@@ -95,9 +95,9 @@ It builds Release, writes the two scenes into a copy of the runtime under `out/b
 - **The scene.** `SamplesTool create-battle <output> <high|close> [frozen]`: two armies of 2,500 Knights facing each other, each Knight one merged mesh since CR2, 50 ranks by 50 files at 1.2 m, each unit up to 0.2 m off its place and starting its walk at its own time. The file is the same on every run. It is generated, never tracked (9 MB).
 - **Two cameras.** `high` sees all 5,000 units. `close` stands at the end of the front line, with a few units filling the screen and about half the armies in view.
 - **Fixed conditions.** FIFO, high, TAA, GI on, and render scale 1, so the automatic render scale (macOS, 2026-12-25) cannot hide a miss.
-- **A run is refused** when the camera moved. A key or a mouse drag that reaches the window does that, and it happened in the first try. Units keep their places for now; CR5 must replace this check, because moving units change what is in view.
+- **A frozen run is refused** when the camera moved. A key or a mouse drag that reaches the window does that, and it happened in the first try. Units that fight change what is in view by themselves, so there the run only checks that the high view began with every unit in it.
 - **Unnamed passes count.** A new render pass lands in the last GPU row, and a renamed one stops the run.
-- **Not in it yet:** movement, hits and reinforcements (CR5 to CR8). "Simulation" is only the engine's own steps today.
+- **Since CR8 the units fight** (section 11). `--repeat-check <ticks>` fights twice and compares every tick instead of measuring; `--wide` has 10,000 units.
 
 ### Numbers before any Crowds work (2026-12-25)
 
@@ -255,9 +255,9 @@ Built in two parts: a rough crowd for the look check, which the owner accepted o
 4. **Draws: settled.** 6 for 5,000 Knights on twelve clips, against 25,001 before CR3 and about 2,000 in the rough crowd.
 5. **Units changing entries: no problem at this size.** Moving a unit rewrites one record; transforms and sync take 0.5 ms on slow frames. The per-unit pose word is not needed.
 
-### The Battle scene now
+### The Battle scene in CR3
 
-Each unit plays clips in a random order of its own: walks, runs and idles for one to five seconds, with hits, throws and pick-ups between them (`Games/Samples/Source/BattleUnits.cpp`). A third camera, `middle`, is for looking at the crowd where it is largest on screen; the benchmark measures it only when asked (`--view middle`).
+Since CR8 the units fight instead (section 11). Each unit plays clips in a random order of its own: walks, runs and idles for one to five seconds, with hits, throws and pick-ups between them (`Games/Samples/Source/BattleUnits.cpp`). A third camera, `middle`, is for looking at the crowd where it is largest on screen; the benchmark measures it only when asked (`--view middle`).
 
 ### Results: the gate passes
 
@@ -358,3 +358,171 @@ The owner did not accept the look: "Shadow jittering is still problem. Maybe... 
 - **Limits.** A rigid object that moves and is about a metre wide can still switch probes off as it passes; the Physics scene's showed no jump. `Bounce` Off is the way out. The cascades still change size when a view opens up, once. Above 60 FPS, crowd poses still hold for two frames or more.
 
 `out/suggestions/crowds/cr4-4-jitter-before-after.mp4` shows five seconds of the close view while the camera moves, before above and after below.
+
+## 9. CR5 and CR6: moving a crowd (built 2026-12-26)
+
+Built on the laptop, not on the Mac first as decision 5 says, since the assistant could not reach the Mac. How a game uses it is in [Physics.md](Physics.md#crowds).
+
+### How a step works
+
+`CrowdMovers` runs after Jolt's step. The components are the only state; its arrays are filled again every step.
+
+1. **Read** every unit, in persistent-ID order, and sort everyone into a grid of 1.25 m cells, found by a hash.
+2. **The wish.** With a goal: straight there when nothing is in the way (looked at every 16 steps, spread by ID), else along the group's field. Without one: `DesiredVelocity`.
+3. **The others.** A unit slows before one it would run into, goes round it, and undoes 0.6 of an overlap a step. Units on their way to a goal keep to their right, so groups that meet pass in lanes. Those that have arrived make way for their own side. Fighters never walk into anyone they stand next to; units on their way do not press into their own side either when their goal says `KeepsApart`.
+4. **The ground.** The step follows `WalkGrid`; walls, tall steps and steep slopes stop it.
+5. **Write** only what changed, each worker its own units.
+
+**Paths** (`GroupPaths`): units with one goal share one field, which says how far every cell is from it on foot (fast marching, so ways run in any direction). A field grows outward by 8,192 cells a step, on the workers between two steps, and only as far as a unit needs it. The amount is fixed and not by the clock, so every run is alike.
+
+### Results: the gates pass, one of them narrowly
+
+`CrowdBenchmark`, laptop, Release, 19 workers, ms a step, typical / slow (the slowest 5% start here). The gate is 1.5 at 5,000.
+
+| Units | Movement, open ground | Movement, around walls | Searches (1 in 8 units, 12 m) | Movement around walls, one thread, typical |
+| --- | --- | --- | --- | --- |
+| 5,000 | 0.82 / 1.26 | 0.91 / 1.35 | 0.24 / 0.34 | 1.24 |
+| 10,000 | 1.23 / 1.88 | 1.58 / 2.54 | 0.38 / 0.53 | 2.44 |
+
+- **Around walls, 5,000 units are at the gate, not well under it.** The table is one run. Slow frames were 1.1 to 1.4 ms in the first three runs and 1.6 to 1.8 in the last three; typical 0.8 to 1.1. The spacing rule (section 11) is not the reason: with and without it, alternating, two runs each, 1.56 and 1.58 against 1.65 and 1.58.
+- **Workers and one thread end in exactly the same places.**
+- **Two armies of 2,500 marching through each other around walls** for 90 s: 4,398 units arrive, 8 pairs overlap deeply, none leaves the ground. The rest are still on their way through the crowd at the goals.
+- **The first step takes about 90 ms** for 192,000 cells, since it builds the walkable grid. It falls in a scene's first frame.
+- **More workers help little at 5,000:** waking them costs about what they save. Work is handed out 512 units at a time.
+
+### What went wrong on the way
+
+- **Armies jammed** when they met; lanes and making way fixed it.
+- **Lanes turned a battle round.** Fighters kept right too, and the front line slowly rotated. Only units on their way to a goal do it now.
+- **Growing a field inside the step** cost up to 1.6 ms in the step a group was sent.
+
+### Limits
+
+- One height per cell: no bridges with a way beneath them.
+- Static colliders that move or change make the grid and all fields start again, so doors are cheap only when they are rare.
+- Dynamic bodies are not obstacles.
+
+## 10. CR7: combat (built 2026-12-26)
+
+- **Searches:** `FindNearestUnits` and `FindUnitsInRange` take many questions at once. The grid for them is built only when one is asked.
+- **Moments in clips:** `ClipPassed(animator, seconds)` says whether a clip went past a moment in the last fixed step, and `ClipEnded` whether one that does not loop is over. The times are the unit's own, whatever tier draws it, so a shared pose changes no result. `AnimatorComponent::PreviousTime` holds what they need. Moments with names, set by designers, come with skeletal animation A4.
+- **Orders** are records of the input stream (FD-47): `BattleOrderComponent`.
+- **Repeatability:** the determinism check now works for a scene of megabytes a tick. It keeps the first run's snapshots up to 1 GiB and hashes for the rest. It leaves the camera looked through out of the hash, which the player flies once a frame.
+
+**The battle repeats exactly:** 1,200 ticks (20 s), with deaths and reinforcements, twice.
+
+The check found a real fault in the first version of the rules. Two units struck a third in one step, in the order of a view, which is not the same on every run. Rules now sort by persistent ID what changes the result.
+
+## 11. CR8: the Battle sample (built 2026-12-26)
+
+A measuring harness, as Arena is, not a game. Rules are game code in `Games/Samples/Source/`: `BattleUnits.cpp`, `BattleArmies.cpp` and `BattleCommand.cpp`.
+
+- **A unit** looks for an enemy within 12 m once in 8 steps, runs to it, strikes within 1.7 m, and flinches, falls or strikes back. Its numbers are in `BattleComponent`.
+- **5,000 stay alive.** When a unit falls, another sets out from behind its army in the same step and walks around the stones there, where its company was last sent. The body lies for 4 seconds.
+- **Selecting and sending:** left-click a unit to select its company of 100, which gets an outline; left-click the ground to send it there. Both armies obey. Units that see an enemy on the way fight.
+- **Picking a unit** takes 0.1 ms, and the first pick in a scene 4 ms.
+- **The blow is a stand-in.** The Knight's clips have no melee attack and the model holds no weapon (section 3, point 6), so the units play `Throw`.
+- **Only the first ranks fight;** those behind press on. Holding a formation, flanking and fleeing are rules a game would add.
+
+### Spacing (2026-12-26, owner: "Widen the spacing")
+
+In the first version the Knights stood inside each other where the armies met. Two causes:
+
+- **The settings were too narrow.** The helmet is 1.22 m wide and its visor reaches 0.77 m forward, but units kept 1.0 m between their middles. Now it is 1.3 m between any two, 1.7 m to an enemy and 1.5 m in formation (`BattleComponent::Spacing`). The field, the stones and the cameras moved out to match, the high camera 25% farther away.
+- **The crowd let itself be squeezed.** A unit that went round the one ahead could walk into the next, and rank by rank those steps added up. The rule in section 9, step 3, stops it.
+
+| Between neighbours of one side, middle to middle | Before | Now |
+| --- | --- | --- |
+| Typical | 0.75 m | 1.28 m |
+| The closest 1% | 0.47 m | 1.24 m |
+
+Before is after 15 s among units that see an enemy; now is after 30 s among all.
+
+**Why `KeepsApart` is a setting of the goal.** For every unit, the rule jams armies that march through each other: 445 of 5,000 arrived in 90 s instead of 4,398. For one's own side alone it was 922. So ranks and reinforcements keep apart, and a company the player sends may squeeze out through its own side.
+
+**Drawing between steps** (`TransformInterpolator`) looked every moving entity up in a map; with 5,000 of them that took 0.5 ms a frame. It is a dense list now, and the workers share it, as they share the animators' step.
+
+## 12. CR9: measurements and the exit (2026-12-26)
+
+The laptop, Release, 2560 × 1440, high, GI on, Fifo, plugged in. Milliseconds, typical / slow (the slowest 5% start here). The GPU clock was 1,260 to 1,395 MHz and 76 °C at the end; it can run at 1,635.
+
+### The exit run: one minute of battle from each camera
+
+After the spacing was widened (section 11).
+
+| Row | High | Close | Budget (slow) |
+| --- | --- | --- | --- |
+| **Frame, slowest 5% / 1%** | 12.3 / 13.1 | 11.6 / 13.6 | 16.6 / 20 |
+| GPU: skinning | 0.0 / 0.0 | 0.1 / 0.4 | 0.8 |
+| GPU: depth and scene | 2.6 / 3.0 | 4.7 / 5.2 | 5.5 |
+| GPU: sun shadows | 0.6 / 1.0 | 1.3 / 1.4 | 2.0 |
+| GPU: GI, voxel copy | 0 | 0 | 0.5 |
+| GPU: GI, probes and reflections | 1.4 / 1.7 | 1.4 / 1.9 | 2.0 |
+| GPU: everything else | 1.5 / 1.95 | 1.3 / 1.7 | 2.0 |
+| **GPU: whole frame** | 6.1 / 6.9 | 9.0 / 9.5 | 14.0 |
+| CPU: simulation | 0.4 / 3.3 | 2.5 / **3.8** | 3.5 |
+| CPU: animation | 0.5 / 0.6 | 1.0 / **1.3** | 1.0 |
+| CPU: transforms and render-world sync | 1.0 / **1.2** | 1.4 / **1.7** | 1.0 |
+| CPU: preparation and recording | 0.3 / 0.4 | 0.5 / 0.7 | 1.5 |
+| CPU: everything else | 0.3 / 0.5 | 0.4 / 0.7 | 1.0 |
+| **CPU: whole frame** | 2.8 / 5.5 | 5.3 / 7.7 | 8.0 |
+| Frames a second | 133 | 106 | 60 |
+
+Units add under 0.3 GiB of graphics memory (0.55 GiB in all from above, 0.77 close).
+
+With the tight spacing the close view took 98 frames a second, and depth and scene (7.1), sun shadows (2.6) and the CPU's total (8.6) were over too: hundreds of units were pressed into the first metres before the camera.
+
+| Exit | Result |
+| --- | --- |
+| A minute of battle, 5,000 kept alive by reinforcements | Yes |
+| Slowest 5% within 16.6 ms, slowest 1% within 20 | **Yes,** in both views |
+| Every row recorded | Yes. In the close view three CPU rows are over; from above, one. Both totals are inside |
+| The same result twice | Yes (section 10) |
+| The 50k field, Overlook and Hall show no regression | None beyond noise, one run each against CR4's build |
+| LODs made with no hand work | Yes (section 6) |
+| One run at 10,000 | Recorded below |
+
+**Stage 2 exit** (one step within 3.5 ms): yes from above (3.3), no in the close view (3.8 on slow frames, 2.5 typical).
+
+### Why the close view is over
+
+- **The CPU rows are the same work on a slower CPU.** The same battle costs 1.2 to 2 times as much there on slow frames, also in rows that do not depend on the view. The likely reason is that the laptop shares its power between the two and the GPU takes about 100 W; the CPU's clock was not measured.
+
+- **What would help the GPU further:** with the tight spacing, `--lod-error 4` instead of 1.5 took depth and scene from 6.8 to 3.8 ms, so its cost is triangles, many of them on units hidden behind others. Skipping hidden units on the GPU (occlusion culling) would save them at no cost to the look; it is not in this milestone's steps.
+
+### Eight unit types (owner decision 4)
+
+Measured with the tight spacing. 10 s a view, at up to 1,635 MHz: 124 frames a second from above and 90 close; the slowest 5% take 10.8 and 12.3 ms. Whole frame on slow frames: GPU 7.5 and 12.2 ms, CPU 4.7 and 7.5. Animation is 0.7 and **1.6**, skinning 0.0 and 0.7. Graphics memory 0.76 and 0.86 GiB.
+
+### 10,000 units, recorded only
+
+Measured with the tight spacing. 12 s a view, `--wide`: twice the front.
+
+| | High | Close |
+| --- | --- | --- |
+| Frames a second | 119 | 71 |
+| Frame, slowest 5% / 1% | 11.7 / 15.0 | 15.0 / 15.4 |
+| GPU, whole frame | 7.8 / 8.5 | 14.1 / **15.0** |
+| CPU, whole frame | 5.8 / 7.3 | 9.0 / **12.5** |
+| Simulation | 2.7 / 3.8 | 4.2 / 6.0 |
+
+So 10,000 units hold 60 FPS in this short run, without room for anything else in the scene. Decision 7, the machine for 10,000, is the owner's.
+
+### The other scenes, against CR4's build
+
+One run each, same settings, whole frame, typical / slow.
+
+| Scene | CPU, CR4 | CPU, now | GPU, CR4 | GPU, now |
+| --- | --- | --- | --- | --- |
+| 50k field | 1.73 / 1.96 | 1.74 / 1.97 | 5.99 / 6.27 | 5.17 / 6.44 |
+| Overlook | 0.47 / 0.60 | 0.46 / 0.60 | 5.62 / 6.31 | 5.63 / 6.55 |
+| Hall | 0.31 / 0.37 | 0.31 / 0.39 | 5.69 / 6.68 | 5.78 / 6.57 |
+
+### Repaired on the way
+
+`Test-Smoke3D.py` had not linked since the string tables joined `GameSession` (`5e80ed5`). The functions it needs are exported now, and it passes.
+
+### Not checked
+
+- macOS and Linux: nothing of CR5 to CR9 has been built there.
+- A CPU trace of the close view, to confirm the clocks.

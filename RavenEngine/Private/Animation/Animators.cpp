@@ -97,6 +97,24 @@ namespace Raven
 			pixels = size * perMetre;
 			lodError = perMetre > 0.0f ? view.LodError * ErrorMargin / perMetre : std::numeric_limits<float>::max();
 		}
+
+		void StepAnimator(const Scene& scene, ECS::AnimatorComponent& animator, float seconds) noexcept
+		{
+			animator.PreviousTime = animator.Time;
+			if (const auto& clip = FindClip(scene, animator.Clip.Id))
+				animator.Time = AdvanceClipTime(animator.Time, seconds * animator.Speed, clip->Compressed.Duration(), animator.Loop);
+			if (!animator.FadeFrom.Id.IsValid())
+				return;
+			if (const auto& from = FindClip(scene, animator.FadeFrom.Id))
+				animator.FadeFromTime = AdvanceClipTime(animator.FadeFromTime, seconds * animator.Speed,
+					from->Compressed.Duration(), animator.Loop);
+			animator.FadeElapsed += seconds;
+			if (animator.FadeElapsed >= animator.FadeLength)
+			{
+				animator.FadeFrom = {};
+				animator.FadeFromTime = animator.FadeElapsed = animator.FadeLength = 0.0f;
+			}
+		}
 	}
 
 	float AdvanceClipTime(float time, float seconds, float duration, bool loop) noexcept
@@ -110,29 +128,31 @@ namespace Raven
 		return wrapped < 0.0f ? wrapped + duration : wrapped;
 	}
 
-	void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds)
+	void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers)
 	{
+		// Animators one worker takes at a time.
+		constexpr std::uint32_t Chunk = 512;
+		// Kept for its memory alone; the pointers are good until this step's end.
+		thread_local std::vector<ECS::AnimatorComponent*> animators;
+		animators.clear();
 		registry.View<ECS::AnimatorComponent>().Each([&](ECS::Entity entity, ECS::AnimatorComponent& animator)
 		{
-			if (!scene.Owns(entity))
-				return true;
-			if (const auto& clip = FindClip(scene, animator.Clip.Id))
-				animator.Time = AdvanceClipTime(animator.Time, seconds * animator.Speed, clip->Compressed.Duration(),
-					animator.Loop);
-			if (animator.FadeFrom.Id.IsValid())
-			{
-				if (const auto& from = FindClip(scene, animator.FadeFrom.Id))
-					animator.FadeFromTime = AdvanceClipTime(animator.FadeFromTime, seconds * animator.Speed,
-						from->Compressed.Duration(), animator.Loop);
-				animator.FadeElapsed += seconds;
-				if (animator.FadeElapsed >= animator.FadeLength)
-				{
-					animator.FadeFrom = {};
-					animator.FadeFromTime = animator.FadeElapsed = animator.FadeLength = 0.0f;
-				}
-			}
-			return true;
+			if (scene.Owns(entity))
+				animators.push_back(&animator);
 		});
+		const std::span<ECS::AnimatorComponent* const> all = animators;
+		const auto step = [&](std::uint32_t chunk) noexcept
+		{
+			const auto first = std::size_t{ chunk } * Chunk;
+			for (auto* animator : all.subspan(first, std::min<std::size_t>(Chunk, all.size() - first)))
+				StepAnimator(scene, *animator, seconds);
+		};
+		const auto chunks = static_cast<std::uint32_t>((all.size() + Chunk - 1) / Chunk);
+		if (workers)
+			workers->ParallelFor(chunks, step);
+		else
+			for (std::uint32_t chunk = 0; chunk < chunks; ++chunk)
+				step(chunk);
 	}
 
 	PoseStore::Binding& PoseStore::Find(const std::shared_ptr<const ModelSkeleton>& skeleton,

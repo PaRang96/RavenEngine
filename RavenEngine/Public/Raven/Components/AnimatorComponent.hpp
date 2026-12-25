@@ -30,9 +30,11 @@ namespace Raven::ECS
 		// Always posed for itself, smoothly and with its crossfades, however small it is on screen. The engine does that
 		// anyway for the characters that are large there; the others share their poses (docs/CrowdsDesign.md, CR3).
 		bool Hero = false;
+		// Written by the engine: Time before the last fixed step, for ClipPassed and ClipEnded.
+		float PreviousTime = 0.0f;
 
 		RAVEN_COMPONENT(Raven::ECS::AnimatorComponent, Skeleton, Clip, Time, Speed, Loop, FadeFrom, FadeFromTime,
-			FadeElapsed, FadeLength, Hero);
+			FadeElapsed, FadeLength, Hero, PreviousTime);
 	};
 
 	// Starts `clip` from its beginning, fading over `fadeSeconds` from what plays now (at once for 0, or when nothing
@@ -52,6 +54,26 @@ namespace Raven::ECS
 			animator.FadeFromTime = animator.FadeElapsed = animator.FadeLength = 0.0f;
 		}
 		animator.Clip = clip;
-		animator.Time = 0.0f;
+		animator.Time = animator.PreviousTime = 0.0f;
+	}
+
+	// Whether Clip went past `seconds` (after 0) in the last fixed step: a blow that lands, a foot that touches the
+	// ground (docs/CrowdsDesign.md, CR7). True in exactly one step each time round, whatever the unit shows on screen:
+	// the times are its own, also when it shares its drawn pose. Ask from a fixed-step system, every step.
+	inline bool ClipPassed(const AnimatorComponent& animator, float seconds) noexcept
+	{
+		const float from = animator.PreviousTime, to = animator.Time;
+		if (from == to)
+			return false;
+		if (animator.Speed >= 0.0f)
+			return from < to ? from < seconds && seconds <= to : seconds > from || seconds <= to;
+		return to < from ? to <= seconds && seconds < from : seconds < from || seconds >= to;
+	}
+
+	// Whether a clip that does not loop has played to its end.
+	inline bool ClipEnded(const AnimatorComponent& animator) noexcept
+	{
+		return !animator.Loop && animator.Speed != 0.0f && animator.Time == animator.PreviousTime &&
+			(animator.Speed < 0.0f || animator.Time > 0.0f);
 	}
 }

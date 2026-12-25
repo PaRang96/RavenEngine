@@ -50,7 +50,8 @@ namespace Raven
 		void Report() const;
 
 	private:
-		// The simulation alone: entities created in Control or Update are presentation.
+		// The simulation alone: entities created in Control or Update are presentation, and so is the camera looked
+		// through, which many games fly once a frame. A simulation that reads it still shows in everything it moves.
 		static SceneFile WithoutPresentation(SceneFile file, const Scene& scene, const ECS::Registry& registry);
 
 		enum class Pass : std::uint8_t { Record, Compare, Done };
@@ -58,7 +59,9 @@ namespace Raven
 		bool m_Spawned = false;
 		Pass m_Pass = Pass::Record;
 		std::vector<std::uint64_t> m_Hashes;
+		// The first run's first ticks, as many as fit in memory: a battle's scene is megabytes a tick.
 		std::vector<std::vector<std::byte>> m_Snapshots;
+		std::size_t m_SnapshotBytes = 0;
 		std::size_t m_Compared = 0;
 		std::optional<std::size_t> m_Diverged;
 		bool m_Restart = false;

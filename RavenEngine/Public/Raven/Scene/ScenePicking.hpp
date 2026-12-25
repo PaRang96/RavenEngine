@@ -11,5 +11,7 @@ namespace Raven
 		ECS::Entity Entity;
 		// Along the normalized pick ray, in meters.
 		float Distance = 0.0f;
+		// Where the ray meets it, in world space.
+		Vec3 Point{};
 	};
 }

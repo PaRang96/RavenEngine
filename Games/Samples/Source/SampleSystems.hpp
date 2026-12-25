@@ -1,7 +1,7 @@
 #pragma once
 
-// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, BattleUnits, Interaction, Rotators, Doors,
-// FogOfWar),
+// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, BattleUnits, BattleArmies,
+// BattleCommand, Interaction, Rotators, Doors, FogOfWar),
 // and the helpers they share. SamplesGame.cpp only registers.
 
 #include "SampleComponents.hpp"
@@ -88,9 +88,24 @@ namespace Samples
 		return (input.WasKeyPressed(key) ? tapStep : 0.0f) + (input.IsKeyDown(key) ? heldStep : 0.0f);
 	}
 
+	// The Battle scene's random numbers: xorshift, 0 to 1.
+	inline float NextRandom(std::uint32_t& state)
+	{
+		state ^= state << 13;
+		state ^= state >> 17;
+		state ^= state << 5;
+		return static_cast<float>(state >> 8) / 16777216.0f;
+	}
+	// Where a unit stands in its company, from the company's middle (BattleArmies.cpp).
+	Vec3 PlaceInCompany(const BattleComponent& battle, const BattleUnitComponent& unit);
+
 	// Fixed step.
 	void PatrolSystem(SystemContext& context);
+	void BattleOrderSystem(SystemContext& context);
 	void BattleUnitSystem(SystemContext& context);
+	void BattleReinforcementSystem(SystemContext& context);
+	// Control.
+	void BattleCommandSystem(SystemContext& context);
 	// Update.
 	void FreeFlySystem(SystemContext& context);
 	void OrbitCameraSystem(SystemContext& context);
@@ -101,5 +116,6 @@ namespace Samples
 	void DemoSystem(SystemContext& context);
 	void TraceSystem(SystemContext& context);
 	void FogOfWarSystem(SystemContext& context);
+	void BattleSelectionSystem(SystemContext& context);
 	void LightEditSystem(SystemContext& context);
 }

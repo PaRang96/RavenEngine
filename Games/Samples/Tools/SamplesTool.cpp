@@ -956,7 +956,7 @@ namespace
 
 	// The Battle scene (docs/CrowdsDesign.md, CR0): two armies of Knights facing each other, 5,000 units, in daylight. It
 	// is measured from two cameras, one scene each: `high` sees the whole battle, `close` stands at the end of the front
-	// line. The units play clips in place until the crowd backend moves them (CR5). Generated into benchmark reports and never
+	// line. The armies fight (CR7), and reinforcements walk in around the stones behind them. Generated into benchmark reports and never
 	// tracked in Content; scripts/Benchmark3D.py repeats the IDs. The IDs are file format: never change one.
 	struct BattleView
 	{
@@ -967,10 +967,10 @@ namespace
 	};
 	const BattleView BattleViews[]
 	{
-		{ "high", "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8", { 0, -68.0f, 50.0f }, { -.69f, 0, 0 } },
-		{ "close", "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270", { 0, -33.5f, 2.2f }, { -.06f, 0, 0 } },
+		{ "high", "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8", { 0, -85.0f, 62.5f }, { -.69f, 0, 0 } },
+		{ "close", "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270", { 0, -41.0f, 2.2f }, { -.06f, 0, 0 } },
 		// For looking, not measured: the front line from where crowd units are largest on screen (CR3).
-		{ "middle", "5d0f3a92-c81e-4b67-9d24-7a6be1f0c935", { 0, -39.5f, 4.6f }, { -.24f, 0, 0 } },
+		{ "middle", "5d0f3a92-c81e-4b67-9d24-7a6be1f0c935", { 0, -47.0f, 4.6f }, { -.24f, 0, 0 } },
 	};
 
 	const BattleView& FindBattleView(std::string_view name)
@@ -982,34 +982,68 @@ namespace
 	}
 
 	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate).
-	SceneFile CreateBattle(const std::filesystem::path& contentRoot, const BattleView& view, bool frozen)
+	// Wide, the armies are twice as wide: 10,000 units, which is recorded and has no budget (CR9).
+	SceneFile CreateBattle(const std::filesystem::path& contentRoot, BattleView view, bool frozen, bool wide)
 	{
 		// Each army is 50 ranks deep and 50 files wide, in meters.
-		constexpr std::uint32_t ranks = 50, files = 50;
-		constexpr float spacing = 1.2f, halfGap = 1.5f;
+		constexpr std::uint32_t ranks = 50;
+		const std::uint32_t files = wide ? 100 : 50;
+		constexpr float halfGap = 1.5f;
 		// How far a unit stands from its exact place, so the ranks do not line up like a grid.
-		constexpr float disorder = .2f;
-		// Start times spread over a second, so no two neighbours are in step, and first changes of clip over four.
-		constexpr float startSpread = 1.0f, changeSpread = 4.0f;
+		constexpr float disorder = .1f;
+		// Start times spread over a second, so no two neighbours are in step.
+		constexpr float startSpread = 1.0f;
+		// A company is a block of this many units a side, 100 in all.
+		constexpr std::uint32_t companySide = 10;
 
 		const auto folder = contentRoot / "Meshes/KayKit";
 		const auto knight = ReadModel(folder / "Knight.fbx");
 		const auto material = ModelMaterial(folder / "Knight.glb");
-		Samples::BattleClipsComponent clips;
+		Samples::BattleComponent battle;
+		const float spacing = battle.Spacing;
 		const auto moving = folder / "Rig_Medium_MovementBasic.fbx", general = folder / "Rig_Medium_General.fbx";
 		const auto find = [](auto& refs, const std::filesystem::path& file, std::initializer_list<const char*> names, std::size_t first)
 		{
 			for (const auto* name : names)
 				refs.at(first++).Id = SampleSceneBuilder::FindClip(file, name);
 		};
-		find(clips.Rounds, moving, { "Walking_A", "Walking_B", "Running_A", "Running_B" }, 0);
-		find(clips.Rounds, general, { "Idle_A", "Idle_B" }, 4);
-		find(clips.Once, general, { "Hit_A", "Hit_B", "Throw", "Interact", "Use_Item", "PickUp" }, 0);
+		find(battle.Walks, moving, { "Walking_A", "Walking_B" }, 0);
+		find(battle.Runs, moving, { "Running_A", "Running_B" }, 0);
+		find(battle.Idles, general, { "Idle_A", "Idle_B" }, 0);
+		find(battle.Hits, general, { "Hit_A", "Hit_B" }, 0);
+		find(battle.Deaths, general, { "Death_A", "Death_B" }, 0);
+		// The pack's free tier has no sword clip and its Knight no weapon: the throw stands in for a blow.
+		battle.Attack.Id = SampleSceneBuilder::FindClip(general, "Throw");
+		battle.RearWidth = static_cast<float>(files) * spacing;
+		if (wide)
+			// Back by what the armies gained, and high enough to see them whole.
+			view.Position = view.Position.Z > 10.0f ? Vec3{ 0, -127.5f, 90.0f } : view.Position - Vec3{ 0, 37.5f, 0 };
 		SampleSceneBuilder scene;
 		scene.OmitDemoExtras();
 		// Sequential IDs make the file the same on every run.
 		scene.UseSequentialIds();
-		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 240, 200, .2f }), { .45f, .5f, .38f, 1 }, Material(true));
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 260, 200, .2f }), { .45f, .5f, .38f, 1 }, Material(true));
+		if (!frozen)
+		{
+			ECS::ColliderComponent box;
+			box.Size = { .5f, .5f, .5f };
+			scene.Physics("ground", box);
+			// Stones behind each army, which its reinforcements walk around.
+			for (const float side : { -1.0f, 1.0f })
+				for (int row = wide ? -2 : -1; row <= (wide ? 2 : 1); ++row)
+				{
+					const float y = static_cast<float>(row) * 26.0f;
+					const auto stone = (side < 0.0f ? "stone-west-" : "stone-east-") + std::to_string(row);
+					scene.Mesh(stone, Cube, Pose({ side * 90.0f, y, 1.0f }, { 4.0f, 14.0f, 2.0f }), { .5f, .48f, .45f, 1 }, Material(true));
+					scene.Physics(stone, box);
+				}
+			// The cameras near the fight stand on a rock, which it goes around.
+			if (view.Position.Z < 10.0f)
+			{
+				scene.Mesh("rock", Cube, Pose({ view.Position.X, view.Position.Y, .5f }, { 3, 3, 1 }), { .5f, .48f, .45f, 1 }, Material(true));
+				scene.Physics("rock", box);
+			}
+		}
 		SceneRandom random(20251225);
 		for (std::uint32_t index = 0; index < 2 * ranks * files; ++index)
 		{
@@ -1022,16 +1056,26 @@ namespace
 			const auto name = (west ? "west-" : "east-") + std::to_string(index % (ranks * files));
 			scene.MergedModel(name, knight, Pose({ x, y, 0 }, { 1, 1, 1 }, { 0, 0, -side * HalfTurn / 2 }),
 				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen);
-			const float start = random.Next(0.0f, startSpread), change = random.Next(0.0f, changeSpread);
+			const float start = random.Next(0.0f, startSpread);
 			if (frozen)
 				continue;
-			const auto first = static_cast<std::size_t>(random.Next(0.0f, static_cast<float>(clips.Rounds.size())));
-			scene.Play(name, clips.Rounds[std::min(first, clips.Rounds.size() - 1)].Id, start);
+			scene.Play(name, battle.Walks[index % battle.Walks.size()].Id, start);
+			Samples::BattleUnitComponent unit;
+			unit.Army = west ? 0 : 1;
+			unit.Company = static_cast<std::uint16_t>(rank / companySide * (files / companySide) + file / companySide);
+			unit.Place = static_cast<std::uint16_t>(rank % companySide * companySide + file % companySide);
 			// Neighbouring seeds would start neighbours alike.
-			scene.BattleUnit(name, (index + 1) * 2654435761u, change);
+			unit.Random = (index + 1) * 2654435761u;
+			unit.Health = battle.Health;
+			// Through the enemy, each in its own rank and file.
+			ECS::MoverGoalComponent goal;
+			goal.Goal = { -side * 50.0f, 0, 0 };
+			goal.Offset = { x, y, 0 };
+			goal.KeepsApart = true;
+			scene.BattleUnit(name, unit, Samples::BattleMover(battle, unit.Army), goal);
 		}
 		if (!frozen)
-			scene.BattleClips("clips", clips);
+			scene.Battle("battle", battle);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 400.0f;
 		scene.Camera("main", Pose(view.Position, { 1, 1, 1 }, view.Rotation), lens, {});
@@ -1148,7 +1192,7 @@ namespace
 		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
 			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
 			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
-			"  create-battle <output.ravenscene> <high|close|middle> [frozen]\n"
+			"  create-battle <output.ravenscene> <high|close|middle> [frozen] [wide]\n"
 			"  create-cart-model <output.fbx>\n"
 			"  create-walker-model <output.fbx|output.gltf>";
 		return text;
@@ -1178,10 +1222,12 @@ namespace
 				std::numeric_limits<std::uint32_t>::max()));
 			return SaveScene(CreateSpriteBenchmark(size), size.Id, arguments[2]);
 		}
-		if (command == "create-battle" && (arguments.size() == 4 || (arguments.size() == 5 && std::string_view(arguments[4]) == "frozen")))
+		if (command == "create-battle" && arguments.size() >= 4 && std::ranges::all_of(arguments.subspan(4),
+			[](std::string_view option) { return option == "frozen" || option == "wide"; }))
 		{
 			const auto& view = FindBattleView(arguments[3]);
-			return SaveScene(CreateBattle(ContentRootOf(arguments[2]), view, arguments.size() == 5), view.Id, arguments[2]);
+			const auto has = [&](std::string_view option) { return std::ranges::contains(arguments.subspan(4), option); };
+			return SaveScene(CreateBattle(ContentRootOf(arguments[2]), view, has("frozen"), has("wide")), view.Id, arguments[2]);
 		}
 		if (command == "create-cart-model" && arguments.size() == 3)
 		{

@@ -92,6 +92,20 @@ namespace Raven::ECS
 	{
 		// Precise, collision-correct movement for tens of characters (Jolt's virtual character).
 		Character = 0,
+		// Thousands of units (docs/CrowdsDesign.md, CR5): they walk on static colliders, around obstacles and each other,
+		// and make way for characters. No Jolt body, so rays, sensors and contacts do not find them
+		// (PhysicsQueries::FindNearestUnits does); they do not jump, push bodies or ride moving ground, every unit
+		// climbs the slopes MaxSlope allows by default, and none walks below a roof or a bridge.
+		Crowd = 1,
+	};
+
+	// Stored in scene files: values are pinned and only appended (docs/DataModelDesign.md, FD-10).
+	enum class MoverOrigin : std::uint8_t
+	{
+		// The entity's position is the middle of the capsule.
+		Center = 0,
+		// It is the capsule's lowest point, as the models of characters have theirs.
+		Feet = 1,
 	};
 
 	// Stored in scene files: values are pinned and only appended (docs/DataModelDesign.md, FD-10).
@@ -119,7 +133,7 @@ namespace Raven::ECS
 		// Limits the steering part of DesiredVelocity.
 		float MaxSpeed = 6.0f;
 		float GravityScale = 1.0f;
-		// The capsule, centered on the entity: radius, and half the length of the straight part along Z.
+		// The capsule: radius, and half the length of the straight part along Z. Origin says where on it the entity is.
 		float Radius = 0.4f;
 		float HalfHeight = 0.5f;
 		// The steepest walkable slope, in radians.
@@ -127,13 +141,14 @@ namespace Raven::ECS
 		// Below PhysicsLayerCount; queries and sensors see the mover on this layer.
 		std::uint8_t Layer = 0;
 		MoverBackend Backend = MoverBackend::Character;
+		MoverOrigin Origin = MoverOrigin::Center;
 
 		Vec3 Velocity{};
 		MoverGround Ground = MoverGround::InAir;
 		Vec3 GroundNormal{};
 
 		RAVEN_COMPONENT(Raven::ECS::MoverComponent, DesiredVelocity, MaxSpeed, GravityScale, Radius, HalfHeight,
-			MaxSlope, Layer, Backend, Velocity, Ground, GroundNormal);
+			MaxSlope, Layer, Backend, Origin, Velocity, Ground, GroundNormal);
 		RAVEN_COMPONENT_DISPLAY(
 			Field("DesiredVelocity").Label("Desired velocity").Unit("m/s"),
 			Field("MaxSpeed").Label("Maximum speed").Unit("m/s").Range(0.0, 1'000.0),
@@ -142,9 +157,44 @@ namespace Raven::ECS
 			Field("HalfHeight").Label("Half height").Unit("m").Range(0.0, 100.0),
 			Field("MaxSlope").Label("Steepest slope").Angle().Range(0.0, 90.0).Step(1.0),
 			Field("Layer").Range(0.0, 15.0).Step(1.0),
-			Field("Backend").Choices("Character"),
+			Field("Backend").Choices("Character, Crowd"),
+			Field("Origin").Choices("Center, Feet"),
 			Field("Velocity").Unit("m/s").ReadOnly(),
 			Field("Ground").Choices("On ground, On steep ground, Not supported, In air").ReadOnly(),
 			Field("GroundNormal").Label("Ground normal").Direction().ReadOnly());
+	};
+
+	// Sends a mover of the crowd backend somewhere, around obstacles, at its MaxSpeed (docs/CrowdsDesign.md, CR6). While
+	// Active it takes the place of DesiredVelocity. Give the units of one group the same Goal and an Offset each: they
+	// share one path search, keep their formation where the way is open, and end side by side. The character backend
+	// does not use it.
+	struct MoverGoalComponent : Component
+	{
+		static constexpr float NoWay = -1.0f;
+
+		// World space; the height does not matter.
+		Vec3 Goal{};
+		// This unit's own place, from Goal.
+		Vec3 Offset{};
+		bool Active = true;
+		// It waits behind its own side (MoverComponent::Layer) rather than squeeze through, as ranks do. Not for groups
+		// that must pass through each other or a narrow gap: they jam.
+		bool KeepsApart = false;
+
+		// Written by the engine. The way straight to its place is open, looked at every few steps.
+		bool Direct = false;
+		// At its place. Pushed away, it walks back.
+		bool Arrived = false;
+		// Metres still to walk, about; NoWay when no way leads there.
+		float Remaining = 0.0f;
+
+		RAVEN_COMPONENT(Raven::ECS::MoverGoalComponent, Goal, Offset, Active, KeepsApart, Direct, Arrived, Remaining);
+		RAVEN_COMPONENT_DISPLAY(
+			Field("Goal").Unit("m"),
+			Field("Offset").Unit("m"),
+			Field("KeepsApart").Label("Keeps apart"),
+			Field("Direct").ReadOnly(),
+			Field("Arrived").ReadOnly(),
+			Field("Remaining").Unit("m").ReadOnly());
 	};
 }

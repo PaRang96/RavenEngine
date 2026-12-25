@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Raven/Core/Api.hpp"
 #include "Raven/UI/Ui.hpp"
 
 #include <filesystem>
@@ -13,7 +14,7 @@
 namespace Raven::Text
 {
 	// Normalizes a BCP 47 language tag ("ko-kr" or "ko_KR" to "ko-KR"); empty when it is not one.
-	std::string NormalizeLanguageTag(std::string_view tag);
+	RAVEN_API std::string NormalizeLanguageTag(std::string_view tag);
 	// The tag and its parents, most specific first: "zh-Hant-TW", "zh-Hant", "zh".
 	std::vector<std::string> LanguageChain(std::string_view tag);
 
@@ -29,22 +30,22 @@ namespace Raven::Text
 	public:
 		// folder may be empty or missing: then every key is its own message. watch reloads the tables in use when their
 		// files change (development).
-		StringTables(std::filesystem::path folder, std::string_view sourceLanguage, bool watch);
-		~StringTables();
+		RAVEN_API StringTables(std::filesystem::path folder, std::string_view sourceLanguage, bool watch);
+		RAVEN_API ~StringTables();
 		StringTables(const StringTables&) = delete;
 		StringTables& operator=(const StringTables&) = delete;
 
-		const std::string& GetLanguage() const noexcept;
+		RAVEN_API const std::string& GetLanguage() const noexcept;
 		const std::string& GetSourceLanguage() const noexcept;
 		// The source language and every language with a table, sorted.
-		std::vector<std::string> GetLanguages() const;
+		RAVEN_API std::vector<std::string> GetLanguages() const;
 		// Throws std::invalid_argument for a malformed tag. Any well-formed tag is kept; text comes from the tables
 		// along its chain.
-		void SetLanguage(std::string_view language);
+		RAVEN_API void SetLanguage(std::string_view language);
 		// The first of `preferred` (most preferred first) whose chain reaches a table, else the source language.
-		std::string PickLanguage(std::span<const std::string> preferred) const;
+		RAVEN_API std::string PickLanguage(std::span<const std::string> preferred) const;
 		// Takes tables reloaded since the last call; returns true when any changed.
-		bool Update();
+		RAVEN_API bool Update();
 		std::string Format(const UI::UiText& text) const;
 
 	private:

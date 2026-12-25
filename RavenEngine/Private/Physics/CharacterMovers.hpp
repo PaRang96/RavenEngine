@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Physics/CrowdMovers.hpp"
 #include "Physics/JoltSupport.hpp"
 #include "Raven/ECS/Registry.hpp"
 
@@ -31,6 +32,7 @@ namespace Raven::Physics
 
 	// The character backend of MoverComponent (docs/GameServicesDesign.md, FD-47): one Jolt virtual
 	// character per mover, with an inner kinematic body so sensors, contacts and queries find it.
+	// Movers of the crowd backend are not its own (CrowdMovers).
 	// Owned by the physics world, which calls Sync after its own body sync, Update right before the
 	// simulation step, and WriteBack after it.
 	class CharacterMovers
@@ -66,6 +68,9 @@ namespace Raven::Physics
 		void Update(float seconds, JPH::TempAllocator& temporary);
 		// Positions, velocities and ground state into the components.
 		void WriteBack(ECS::Registry& registry);
+
+		// Where the characters are, for crowd units to walk around, in persistent-ID order. After Update.
+		void AddObstacles(std::vector<CrowdMovers::Obstacle>& obstacles) const;
 
 		std::uint32_t GetCount() const noexcept;
 		std::uint32_t GetRejected() const noexcept;

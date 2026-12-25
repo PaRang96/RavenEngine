@@ -1,5 +1,6 @@
 #include "Core/DeterminismCheck.hpp"
 
+#include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
@@ -16,6 +17,11 @@
 
 namespace Raven
 {
+	namespace
+	{
+		constexpr std::size_t MostSnapshotBytes = std::size_t{ 1 } << 30;
+	}
+
 	const InputState& DeterminismCheck::NextInput()
 	{
 		const auto frame = m_TicksThisRun;
@@ -69,7 +75,12 @@ namespace Raven
 		if (m_Pass == Pass::Record)
 		{
 			m_Hashes.push_back(hash);
-			m_Snapshots.push_back(bytes);
+			// Only the tick where the runs part needs its snapshot, and they usually part early.
+			if (m_Snapshots.size() + 1 == m_Hashes.size() && m_SnapshotBytes + bytes.size() <= MostSnapshotBytes)
+			{
+				m_SnapshotBytes += bytes.size();
+				m_Snapshots.push_back(bytes);
+			}
 			if (m_Hashes.size() == m_Ticks)
 			{
 				m_Pass = Pass::Compare;
@@ -84,7 +95,11 @@ namespace Raven
 			// Both snapshots, for `RavenSceneTool dump`, beside the executable.
 			m_Diverged = m_Compared;
 			const auto directory = Paths::GetExecutableDirectory();
-			Files::WriteAtomic(directory / "DeterminismFirstRun.ravenscene", m_Snapshots[m_Compared]);
+			if (m_Compared < m_Snapshots.size())
+				Files::WriteAtomic(directory / "DeterminismFirstRun.ravenscene", m_Snapshots[m_Compared]);
+			else
+				Log(LogLevel::Warning, std::format("The first run's scene after tick {} is not kept: run the check with fewer ticks "
+					"before it to see where the difference starts", m_Compared));
 			Files::WriteAtomic(directory / "DeterminismSecondRun.ravenscene", bytes);
 		}
 		if (++m_Compared == m_Ticks)
@@ -98,7 +113,7 @@ namespace Raven
 				m_Hashes.size() + m_Compared, std::size_t{ m_Ticks } * 2));
 		if (m_Diverged)
 			throw std::runtime_error(std::format("Determinism check failed: the runs first differ after tick {} of {}; "
-				"both scenes are saved as DeterminismFirstRun/SecondRun.ravenscene beside the executable", *m_Diverged, m_Ticks));
+				"the scenes are saved as DeterminismFirstRun/SecondRun.ravenscene beside the executable", *m_Diverged, m_Ticks));
 		Log(LogLevel::Info, std::format("Determinism check passed: {} ticks matched, final hash {:016x}", m_Ticks,
 			m_Hashes.back()));
 	}
@@ -108,7 +123,7 @@ namespace Raven
 		std::set<std::uint64_t> skipped;
 		for (const auto& entity : file.Entities)
 			if (const auto found = scene.Resolve(ECS::EntityRef{ entity.Id });
-				!found.IsNull() && registry.Has<ECS::PresentationComponent>(found))
+				!found.IsNull() && (registry.Has<ECS::PresentationComponent>(found) || registry.Has<ECS::ActiveCameraComponent>(found)))
 				skipped.insert(entity.Id);
 		if (skipped.empty())
 			return file;
