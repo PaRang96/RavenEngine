@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -132,6 +134,17 @@ namespace Raven
 					fail("expected color-space srgb or linear");
 				result.ColorSpace = value == "srgb" ? TextureColorSpace::SRGB : TextureColorSpace::Linear;
 			}
+			else if (key == "lods")
+			{
+				try
+				{
+					result.Lods = ReadLodSettings(input);
+				}
+				catch (const std::exception& problem)
+				{
+					fail(problem.what());
+				}
+			}
 			else if (key == "part")
 			{
 				SidecarPart part;
@@ -167,11 +180,52 @@ namespace Raven
 			throw std::runtime_error(PathToUtf8(path) + ": a sidecar needs raven-asset 1, an id and a kind");
 		if (result.Kind == AssetKind::Texture && !result.ColorSpace)
 			result.ColorSpace = TextureColorSpace::SRGB;
-		if ((!result.Parts.empty() || result.Skeleton || !result.Clips.empty()) && result.Kind != AssetKind::Mesh)
-			throw std::runtime_error(PathToUtf8(path) + ": only a model has parts, a skeleton or clips");
+		if ((!result.Parts.empty() || result.Skeleton || !result.Clips.empty() || result.Lods != LodSettings{}) &&
+			result.Kind != AssetKind::Mesh)
+			throw std::runtime_error(PathToUtf8(path) + ": only a model has parts, a skeleton, clips or LODs");
 		if (!result.Clips.empty() && !result.Skeleton)
 			throw std::runtime_error(PathToUtf8(path) + ": clips need the model's skeleton line");
 		return result;
+	}
+
+	LodSettings ReadLodSettings(std::istream& input)
+	{
+		constexpr const char* Expected = "expected lods off, or up to 4 sizes from 1 down to above 0, each smaller than the "
+			"one before";
+		LodSettings result;
+		std::string word;
+		std::size_t count = 0;
+		while (input >> word)
+		{
+			if (word == "off" && count == 0)
+			{
+				if (input >> word)
+					throw std::runtime_error(Expected);
+				result.Off = true;
+				return result;
+			}
+			float size = 0.0f;
+			const auto* end = word.data() + word.size();
+			const auto [read, error] = std::from_chars(word.data(), end, size);
+			if (error != std::errc{} || read != end || count == result.Sizes.size() ||
+				!(size > 0.0f && size <= 1.0f) || (count != 0 && size >= result.Sizes[count - 1]))
+				throw std::runtime_error(Expected);
+			result.Sizes[count++] = size;
+		}
+		if (count == 0)
+			throw std::runtime_error(Expected);
+		return result;
+	}
+
+	std::string FormatLodSettings(const LodSettings& settings)
+	{
+		if (settings.Off)
+			return "off";
+		std::string text;
+		for (const float size : settings.Sizes)
+			if (size > 0.0f)
+				text += (text.empty() ? "" : " ") + std::format("{}", size);
+		return text;
 	}
 
 	std::string FormatSidecar(const Sidecar& sidecar)
@@ -181,6 +235,8 @@ namespace Raven
 		if (sidecar.Kind == AssetKind::Texture)
 			text += std::string("color-space ") +
 				(sidecar.ColorSpace.value_or(TextureColorSpace::SRGB) == TextureColorSpace::SRGB ? "srgb" : "linear") + '\n';
+		if (sidecar.Lods != LodSettings{})
+			text += "lods " + FormatLodSettings(sidecar.Lods) + '\n';
 		for (const auto& part : sidecar.Parts)
 		{
 			std::ostringstream line;
@@ -507,7 +563,7 @@ namespace Raven
 							index.Problems.push_back(std::move(line));
 					}
 					for (const auto& part : sidecar.Parts)
-						if (!claim({ part.Id, AssetKind::Mesh, sourcePath, std::nullopt, part.Path }, file, true))
+						if (!claim({ part.Id, AssetKind::Mesh, sourcePath, std::nullopt, part.Path, sidecar.Lods }, file, true))
 							index.Problems.push_back(relative + ": part \"" + part.Path + "\" repeats the ID " +
 								part.Id.ToString() + "; it is skipped");
 					if (sidecar.Skeleton && !claim({ *sidecar.Skeleton, AssetKind::Skeleton, sourcePath, std::nullopt, {} }, file, true))
@@ -517,7 +573,7 @@ namespace Raven
 						if (!claim({ clip.Id, AssetKind::Animation, sourcePath, std::nullopt, clip.Path }, file, true))
 							index.Problems.push_back(relative + ": clip \"" + clip.Path + "\" repeats the ID " +
 								clip.Id.ToString() + "; it is skipped");
-					ContentAsset asset{ sidecar.Id, sidecar.Kind, sourcePath, sidecar.ColorSpace };
+					ContentAsset asset{ sidecar.Id, sidecar.Kind, sourcePath, sidecar.ColorSpace, {}, sidecar.Lods };
 					if (claim(asset, file, true))
 						continue;
 					// Two sidecars with one ID: a copied file and its copied sidecar. The copy is the
@@ -682,24 +738,33 @@ namespace Raven
 				for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
 					if (node.Mesh && node.Material >= 0)
 						only.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
-			return { sidecar.Id, { only }, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
+			return { sidecar.Id, { only }, { { only.Part, only.Material } }, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
 		}
-		ModelDescription result{ sidecar.Id, {}, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
-		for (const auto& node : ReadModelNodes(ReadModelBytes(source), source))
+		ModelDescription result{ sidecar.Id, {}, {}, sidecar.Skeleton.value_or(AssetId{}), std::move(clips) };
+		// A glTF material, which the importer wrote under the derived ID.
+		const auto materialOf = [&](std::int32_t material)
 		{
-			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {}, {} };
-			// A glTF part's material, which the importer wrote under the derived ID.
-			if (node.Material >= 0)
-				entry.Material = DeriveAssetId(sidecar.Id, "material/" + std::to_string(node.Material));
+			return material < 0 ? AssetId{} : DeriveAssetId(sidecar.Id, "material/" + std::to_string(material));
+		};
+		const auto partOf = [&](const std::string& path)
+		{
+			const auto part = std::find_if(sidecar.Parts.begin(), sidecar.Parts.end(),
+				[&](const SidecarPart& recorded) { return recorded.Path == path; });
+			if (part == sidecar.Parts.end())
+				throw std::runtime_error(PathToUtf8(source) + ": part \"" + path + "\" is not in " +
+					PathToUtf8(sidecarPath.filename()) + " yet; run the content scan or RavenSceneTool import-model");
+			return part->Id;
+		};
+		const auto nodes = ReadModelNodes(ReadModelBytes(source), source);
+		const auto materials = PartMaterials(nodes);
+		for (const auto material : materials)
+			result.Merged.push_back({ materials.size() == 1 ? sidecar.Id : partOf(MergedPartPath(material)), materialOf(material) });
+		for (const auto& node : nodes)
+		{
+			ModelNode entry{ node.Name, node.Path, node.Parent, node.Position, EulerFromQuat(node.Rotation), node.Scale, {},
+				materialOf(node.Material) };
 			if (node.Mesh)
-			{
-				const auto part = std::find_if(sidecar.Parts.begin(), sidecar.Parts.end(),
-					[&](const SidecarPart& recorded) { return recorded.Path == node.Path; });
-				if (part == sidecar.Parts.end())
-					throw std::runtime_error(PathToUtf8(source) + ": part \"" + node.Path + "\" is not in " +
-						PathToUtf8(sidecarPath.filename()) + " yet; run the content scan or RavenSceneTool import-model");
-				entry.Part = part->Id;
-			}
+				entry.Part = partOf(node.Path);
 			result.Nodes.push_back(std::move(entry));
 		}
 		return result;

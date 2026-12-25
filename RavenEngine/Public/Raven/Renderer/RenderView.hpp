@@ -44,5 +44,8 @@ namespace Raven
 		// The probe view's spheres coloured by how many frames ago each probe was updated: green now, red 32 frames or
 		// more ago (G6). Needs the voxel copy.
 		ProbeAge,
+		// Each mesh coloured by the LOD it draws (docs/CrowdsDesign.md, CR2): white in full, then green, blue, orange and
+		// red for LOD1 to LOD4; dark grey for a mesh without LODs.
+		Lods,
 	};
 }

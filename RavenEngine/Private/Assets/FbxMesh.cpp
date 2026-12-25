@@ -1,5 +1,6 @@
 #include "Assets/FbxMesh.hpp"
 #include "Assets/MeshTangents.hpp"
+#include "Assets/ModelLods.hpp"
 
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
@@ -121,6 +122,35 @@ namespace Raven
 			return result;
 		}
 
+		// The LODs among the file's nodes (docs/CrowdsDesign.md, CR2); `report` warns of names that match nothing.
+		std::vector<LodLink> LinkNodes(std::span<const NamedNode> named, const std::filesystem::path& path, bool report = false)
+		{
+			std::vector<LodNode> nodes;
+			for (const auto& entry : named)
+				nodes.push_back({ std::string_view(entry.Node->name.data, entry.Node->name.length), entry.Parent,
+					entry.Node->mesh != nullptr });
+			std::vector<std::string> problems;
+			auto links = LinkLods(nodes, problems);
+			if (report)
+				for (const auto& problem : problems)
+					Log(LogLevel::Warning, PathToUtf8(path) + ": " + problem);
+			return links;
+		}
+
+		using NodeVersions = PartVersions<const ufbx_node*>;
+
+		// The part a node draws, with its LODs.
+		NodeVersions VersionsOf(std::size_t node, std::span<const NamedNode> named, std::span<const LodLink> links)
+		{
+			NodeVersions result{ named[node].Node, {} };
+			for (std::size_t index = 0; index < links.size(); ++index)
+				if (links[index].Full == static_cast<std::int32_t>(node))
+					result.Simpler.push_back({ links[index].Lod, named[index].Node });
+			std::stable_sort(result.Simpler.begin(), result.Simpler.end(),
+				[](const auto& left, const auto& right) { return left.Lod < right.Lod; });
+			return result;
+		}
+
 		float VertexComponent(ufbx_real value, const std::filesystem::path& path)
 		{
 			if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
@@ -239,8 +269,9 @@ namespace Raven
 		}
 
 		// `geometry` maps the mesh's own vertices to the space the decode stores them in, so each cluster's matrix
-		// from mesh vertices to its bone becomes one from stored vertices to the bone.
-		MeshSkin BindMesh(const ufbx_node& node, const ufbx_matrix& geometry, const Joints& joints,
+		// from mesh vertices to its bone becomes one from stored vertices to the bone. `place` is the node whose place the
+		// mesh takes: its own, or for a LOD the full mesh's.
+		MeshSkin BindMesh(const ufbx_node& node, const ufbx_node& place, const ufbx_matrix& geometry, const Joints& joints,
 			SkinPaletteBuilder& palette, const std::filesystem::path& path)
 		{
 			const auto& mesh = *node.mesh;
@@ -263,7 +294,7 @@ namespace Raven
 				return result;
 			}
 			// A static mesh in a skinned merge follows its nearest joint, as it would as that joint's child.
-			for (const auto* parent = &node; parent; parent = parent->parent)
+			for (const auto* parent = &place; parent; parent = parent->parent)
 				if (const auto joint = joints.Index.find(parent); joint != joints.Index.end())
 				{
 					const auto inverseBind = ufbx_matrix_invert(&parent->node_to_world);
@@ -325,6 +356,8 @@ namespace Raven
 		{
 			std::vector<ColorVertex> Vertices;
 			std::vector<SkinVertex> Skin;
+			// Where each version begins: the full mesh at 0, then its LODs.
+			std::vector<std::size_t> Starts;
 		};
 
 		// Appends a node's mesh, transformed by `geometry` (to the model or to the node's own space).
@@ -378,7 +411,12 @@ namespace Raven
 			ModelMesh result;
 			result.Vertices = std::move(corners.Vertices);
 			result.Skin = std::move(corners.Skin);
-			GenerateTangents(result.Vertices);
+			// Each version's own: a LOD shares edges with the full mesh.
+			for (std::size_t version = 0; version < corners.Starts.size(); ++version)
+			{
+				const auto end = version + 1 < corners.Starts.size() ? corners.Starts[version + 1] : result.Vertices.size();
+				GenerateTangents(std::span(result.Vertices).subspan(corners.Starts[version], end - corners.Starts[version]));
+			}
 			ufbx_error error{};
 			const ufbx_vertex_stream streams[] = {
 				{ result.Vertices.data(), result.Vertices.size(), sizeof(ColorVertex) },
@@ -396,8 +434,37 @@ namespace Raven
 				result.Skin.resize(unique);
 				result.Palette = std::move(palette);
 			}
-			result.Indices.assign(indices.begin(), indices.end());
+			SplitLods(result, indices, corners.Starts);
 			return result;
+		}
+
+		// Appends the parts in full, then once for each LOD any of them has, placed in the model or left in their nodes' own
+		// space. Joints are given when the decode is skinned.
+		void AppendVersions(std::span<const NodeVersions> parts, const Joints* joints, bool modelSpace, SkinPaletteBuilder& palette,
+			Corners& corners, const std::filesystem::path& path)
+		{
+			auto lods = LodNumbers(parts);
+			lods.insert(lods.begin(), 0);
+			std::size_t triangles = 0;
+			for (const auto lod : lods)
+			{
+				corners.Starts.push_back(corners.Vertices.size());
+				for (const auto& part : parts)
+				{
+					const auto& place = *part.Full;
+					const auto& node = *part.At(lod);
+					if (HasSkin(*node.mesh) != HasSkin(*place.mesh))
+						FbxError(path, "mesh \"" + std::string(node.name.data, node.name.length) + "\" and its full mesh must both "
+							"have a skin, or neither");
+					// A LOD takes its full mesh's place, wherever the file lays it out.
+					const auto geometry = !modelSpace ? node.geometry_to_node : &node == &place ? node.geometry_to_world :
+						ufbx_matrix_mul(&place.node_to_world, &node.geometry_to_node);
+					const auto skin = joints ? BindMesh(node, place, geometry, *joints, palette, path) : MeshSkin{};
+					AppendMesh(node, geometry, skin, corners, triangles, path);
+				}
+			}
+			if (triangles == 0)
+				FbxError(path, "expected a mesh object");
 		}
 
 		// Every mesh of the file merged in model space; skinned when any of them is.
@@ -412,19 +479,20 @@ namespace Raven
 			std::optional<Joints> joints;
 			if (skinned)
 				joints = FindJoints(*scene, path);
+			const auto named = NameNodes(*scene);
+			const auto links = LinkNodes(named, path);
+			std::unordered_map<const ufbx_node*, std::size_t> entries;
+			for (std::size_t index = 0; index < named.size(); ++index)
+				entries.emplace(named[index].Node, index);
+			std::vector<NodeVersions> parts;
+			for (const auto* node : scene->nodes)
+				if (const auto entry = entries.find(node); node->mesh && entry != entries.end() && links[entry->second].Full < 0)
+					parts.push_back(VersionsOf(entry->second, named, links));
 			Corners corners;
 			SkinPaletteBuilder palette;
-			std::size_t triangles = 0;
-			for (const auto* node : scene->nodes)
-				if (node->mesh)
-				{
-					const auto skin = skinned ? BindMesh(*node, node->geometry_to_world, *joints, palette, path) : MeshSkin{};
-					AppendMesh(*node, node->geometry_to_world, skin, corners, triangles, path);
-				}
-			if (triangles == 0)
-				FbxError(path, "expected a mesh object");
-			auto entries = palette.Take(corners.Skin);
-			return Weld(std::move(corners), std::move(entries), path);
+			AppendVersions(parts, joints ? &*joints : nullptr, true, palette, corners, path);
+			auto used = palette.Take(corners.Skin);
+			return Weld(std::move(corners), std::move(used), path);
 		}
 
 		// An animation stack of the file with its clip name (NameClips).
@@ -453,20 +521,23 @@ namespace Raven
 			return DecodeWholeFile(bytes, path);
 		const auto scene = LoadScene(bytes, path, { .PartSpace = true });
 		const auto nodes = NameNodes(*scene);
-		const auto found = std::find_if(nodes.begin(), nodes.end(),
-			[&](const NamedNode& node) { return node.Path == part && node.Node->mesh; });
+		const auto links = LinkNodes(nodes, path);
+		// A LOD is no part of its own.
+		const auto found = std::find_if(nodes.begin(), nodes.end(), [&](const NamedNode& node)
+		{
+			return node.Path == part && node.Node->mesh && links[static_cast<std::size_t>(&node - nodes.data())].Full < 0;
+		});
 		if (found == nodes.end())
 			FbxError(path, "the file has no part \"" + std::string(part) + "\"; if it was renamed, repair its ID with "
 				"RavenSceneTool rename-part");
-		const auto& node = *found->Node;
 		// A part draws in its node's own space; a skinned part's palette maps from there to its joints.
+		std::optional<Joints> joints;
+		if (HasSkin(*found->Node->mesh))
+			joints = FindJoints(*scene, path);
+		const auto versions = VersionsOf(static_cast<std::size_t>(found - nodes.begin()), nodes, links);
 		Corners corners;
 		SkinPaletteBuilder palette;
-		MeshSkin skin;
-		if (HasSkin(*node.mesh))
-			skin = BindMesh(node, node.geometry_to_node, FindJoints(*scene, path), palette, path);
-		std::size_t triangles = 0;
-		AppendMesh(node, node.geometry_to_node, skin, corners, triangles, path);
+		AppendVersions({ &versions, 1 }, joints ? &*joints : nullptr, false, palette, corners, path);
 		auto entries = palette.Take(corners.Skin);
 		return Weld(std::move(corners), std::move(entries), path);
 	}
@@ -475,12 +546,14 @@ namespace Raven
 	{
 		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false });
 		const auto named = NameNodes(*scene);
-		// Keep the nodes on the way to a mesh: a parent is kept when any descendant is.
+		const auto links = LinkNodes(named, path);
+		const auto isPart = [&](std::size_t index) { return named[index].Node->mesh && links[index].Full < 0; };
+		// Keep the nodes on the way to a part: a parent is kept when any descendant is.
 		std::vector<bool> keep(named.size(), false);
 		// Children follow their parents in the list, so walking it backwards sees every child first.
 		for (std::size_t index = named.size(); index-- > 0;)
 		{
-			if (named[index].Node->mesh)
+			if (isPart(index))
 				keep[index] = true;
 			if (keep[index] && named[index].Parent >= 0)
 				keep[static_cast<std::size_t>(named[index].Parent)] = true;
@@ -500,7 +573,7 @@ namespace Raven
 			entry.Position = pose.Position;
 			entry.Rotation = pose.Rotation;
 			entry.Scale = pose.Scale;
-			entry.Mesh = node.mesh != nullptr;
+			entry.Mesh = isPart(index);
 			remap[index] = static_cast<std::int32_t>(result.size());
 			result.push_back(std::move(entry));
 		}
@@ -511,9 +584,11 @@ namespace Raven
 	{
 		const auto scene = LoadScene(bytes, path, { .PartSpace = true, .Geometry = false });
 		std::vector<std::string> result;
-		for (const auto& node : NameNodes(*scene))
-			if (node.Node->mesh)
-				result.push_back(node.Path);
+		const auto named = NameNodes(*scene);
+		const auto links = LinkNodes(named, path, true);
+		for (std::size_t index = 0; index < named.size(); ++index)
+			if (named[index].Node->mesh && links[index].Full < 0)
+				result.push_back(named[index].Path);
 		return result;
 	}
 

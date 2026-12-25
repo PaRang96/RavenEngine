@@ -37,13 +37,17 @@ namespace Raven
 		// ambient occlusion's size divided by ReflectionScale: medium's at a quarter of the scene's render size (GI-F, G6).
 		bool Reflections = true;
 		std::uint32_t ReflectionScale = 1;
+		// Pixels a mesh's simpler LOD may stray from the full mesh where the camera draws it (docs/CrowdsDesign.md, CR2);
+		// 0 draws every mesh in full, in the shadow and voxel views too.
+		float LodError = 1.5f;
 		// The frame rate the tier is designed for (GraphicsQuality, RendererConfig.hpp). The automatic render scale never
 		// aims higher: a faster display does not take pixels away from a tier that was not meant to reach its rate.
 		double TargetFrameRate = 60.0;
 	};
 
-	// The tier for quality; with globalIllumination off (RendererConfig), no probes outside the probe view.
-	constexpr QualityTier GetQualityTier(GraphicsQuality quality, bool globalIllumination) noexcept
+	// The tier for quality, as config lets it be: with GlobalIllumination off, no probes outside the probe view, and
+	// a given LodError in place of the tier's.
+	constexpr QualityTier GetQualityTier(GraphicsQuality quality, const RendererConfig& config) noexcept
 	{
 		QualityTier tier;
 		switch (quality)
@@ -57,6 +61,7 @@ namespace Raven
 			tier.AmbientDivisor = 4;
 			tier.BloomLevels = 4;
 			tier.ShadowedLights = 2;
+			tier.LodError = 3.0f;
 			tier.SoftLocalShadows = false;
 			tier.Voxels = false;
 			tier.ProbeCascades = 0;
@@ -70,6 +75,7 @@ namespace Raven
 			tier.Sun.Resolution = 1024;
 			tier.BloomLevels = 5;
 			tier.ShadowedLights = 4;
+			tier.LodError = 2.0f;
 			tier.ProbeCascades = 2;
 			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 			tier.ReflectionScale = 2;
@@ -79,7 +85,8 @@ namespace Raven
 		case GraphicsQuality::High:
 			break;
 		}
-		if (!globalIllumination)
+		tier.LodError = config.LodError.value_or(tier.LodError);
+		if (!config.GlobalIllumination)
 		{
 			tier.ProbeCascades = tier.ProbeUpdates = 0;
 			tier.Reflections = false;

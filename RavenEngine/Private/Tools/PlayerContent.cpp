@@ -6,6 +6,7 @@
 #include "Assets/AssetDependencies.hpp"
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
+#include "Assets/ContentIndex.hpp"
 #include "Scene/ProjectText.hpp"
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Core/PathText.hpp"
@@ -65,6 +66,9 @@ namespace Raven
 			// A model part's record also carries its name path (FD-23), an animation its clip name.
 			if (!asset.Part.empty())
 				manifest << ' ' << kind->NameKey << ' ' << std::quoted(asset.Part);
+			// And a mesh its model's LOD setting (docs/CrowdsDesign.md, CR2).
+			if (asset.Lods != LodSettings{})
+				manifest << " lods " << FormatLodSettings(asset.Lods);
 			manifest << '\n';
 		}
 	}

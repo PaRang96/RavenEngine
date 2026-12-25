@@ -53,6 +53,9 @@ namespace Raven
 			std::uint32_t TileCount = 0;
 			std::array<Vec4, 6> Planes{};
 			std::uint32_t PlaneCount = 0;
+			// Where its view looks from, and the metres one texel covers at a distance of one.
+			Vec3 Position{};
+			float TexelPerMetre = 0.0f;
 		};
 
 		VulkanLights(const VulkanDevice& device, VulkanFrameTimeline& timeline,

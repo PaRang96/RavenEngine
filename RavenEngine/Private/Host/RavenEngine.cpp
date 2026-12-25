@@ -138,6 +138,13 @@ namespace
 			else
 				throw std::invalid_argument("--gi expects on or off");
 		}
+		else if (option == "--lod-error")
+		{
+			const auto value = ParseFraction(next("pixels from 0 to 100"), 0.0f, 100.0f);
+			if (!value)
+				throw std::invalid_argument("--lod-error expects pixels from 0 (every mesh in full) to 100");
+			result.Renderer.LodError = *value;
+		}
 		else
 			return false;
 		return true;
@@ -274,7 +281,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--lod-error <pixels>] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
 		"[--<game option>...]";
 }

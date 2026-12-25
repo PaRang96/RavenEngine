@@ -1,4 +1,5 @@
-// Generates the tool-made Samples scenes: Puzzle, Collection, Physics, the M8 showcase scenes and the benchmark grids.
+// Generates the tool-made Samples scenes: Puzzle, Collection, Physics, the M8 showcase scenes, the benchmark grids and
+// the Battle scene.
 // Run it without arguments for the commands; Usage() builds that list from the command and benchmark tables below.
 
 #include "Raven/Core/PathText.hpp"
@@ -96,6 +97,19 @@ namespace
 		material.Lit = lit;
 		material.BaseColorTexture.Id = texture;
 		material.Material.Id = !lit ? SignalMaterial : texture == UvGrid ? GridMaterial : PaintMaterial;
+		return material;
+	}
+
+	// A lit material drawn from the first material file a part of the glTF model names.
+	ECS::MaterialComponent ModelMaterial(const std::filesystem::path& file)
+	{
+		auto material = Material(true);
+		for (const auto& node : ReadModel(file).Nodes)
+			if (node.Material.IsValid())
+			{
+				material.Material.Id = node.Material;
+				break;
+			}
 		return material;
 	}
 
@@ -537,15 +551,8 @@ namespace
 		// A real rigged character (AN-F), the CC0 KayKit Knight (Meshes/KayKit/README.md), from both formats. The FBX
 		// names its texture by the artist's own path, so it borrows the glTF's material.
 		const auto knightGltf = contentRoot / "Meshes/KayKit/Knight.glb";
-		auto knightMaterial = paint;
-		for (const auto& node : ReadModel(knightGltf).Nodes)
-			if (node.Material.IsValid())
-			{
-				knightMaterial.Material.Id = node.Material;
-				break;
-			}
 		scene.Model("knight-fbx", contentRoot / "Meshes/KayKit/Knight.fbx", Pose({ -3.0f, 3.5f, 0 }), { 1, 1, 1, 1 },
-			knightMaterial);
+			ModelMaterial(knightGltf));
 		scene.Model("knight-gltf", knightGltf, Pose({ 3.0f, 3.5f, 0 }), { 1, 1, 1, 1 }, paint);
 		// They walk in place (A2): the walkers their own clip, the Knights one from the pack's clip file on their rig, each
 		// from its own format, since FBX and glTF turn the rig's root differently and the binding refuses the other's.
@@ -947,6 +954,76 @@ namespace
 		return scene.Finish();
 	}
 
+	// The Battle scene (docs/CrowdsDesign.md, CR0): two armies of Knights facing each other, 5,000 units, in daylight. It
+	// is measured from two cameras, one scene each: `high` sees the whole battle, `close` stands at the end of the front
+	// line. The units walk in place until the crowd backend moves them (CR5). Generated into benchmark reports and never
+	// tracked in Content; scripts/Benchmark3D.py repeats the IDs. The IDs are file format: never change one.
+	struct BattleView
+	{
+		std::string_view Name;
+		const char* Id;
+		Vec3 Position;
+		Vec3 Rotation;
+	};
+	const BattleView BattleViews[]
+	{
+		{ "high", "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8", { 0, -68.0f, 50.0f }, { -.69f, 0, 0 } },
+		{ "close", "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270", { 0, -33.5f, 2.2f }, { -.06f, 0, 0 } },
+	};
+
+	const BattleView& FindBattleView(std::string_view name)
+	{
+		for (const auto& view : BattleViews)
+			if (view.Name == name)
+				return view;
+		throw std::invalid_argument("The battle view must be high or close");
+	}
+
+	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate).
+	SceneFile CreateBattle(const std::filesystem::path& contentRoot, const BattleView& view, bool frozen)
+	{
+		// Each army is 50 ranks deep and 50 files wide, in meters.
+		constexpr std::uint32_t ranks = 50, files = 50;
+		constexpr float spacing = 1.2f, halfGap = 1.5f;
+		// How far a unit stands from its exact place, so the ranks do not line up like a grid.
+		constexpr float disorder = .2f;
+		// Start times spread over a second, so no two neighbours are in step.
+		constexpr float startSpread = 1.0f;
+
+		const auto folder = contentRoot / "Meshes/KayKit";
+		const auto knight = ReadModel(folder / "Knight.fbx");
+		const auto material = ModelMaterial(folder / "Knight.glb");
+		const auto walk = SampleSceneBuilder::FindClip(folder / "Rig_Medium_MovementBasic.fbx", "Walking_A");
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		// Sequential IDs make the file the same on every run.
+		scene.UseSequentialIds();
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 240, 200, .2f }), { .45f, .5f, .38f, 1 }, Material(true));
+		SceneRandom random(20251225);
+		for (std::uint32_t index = 0; index < 2 * ranks * files; ++index)
+		{
+			// The west army faces east (+X), the east army west; a model faces -Y unturned.
+			const bool west = index < ranks * files;
+			const float side = west ? -1.0f : 1.0f;
+			const auto rank = index % (ranks * files) / files, file = index % files;
+			const float x = side * (halfGap + static_cast<float>(rank) * spacing) + random.Next(-disorder, disorder);
+			const float y = (static_cast<float>(file) - .5f * static_cast<float>(files - 1)) * spacing + random.Next(-disorder, disorder);
+			const auto name = (west ? "west-" : "east-") + std::to_string(index % (ranks * files));
+			scene.MergedModel(name, knight, Pose({ x, y, 0 }, { 1, 1, 1 }, { 0, 0, -side * HalfTurn / 2 }),
+				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen);
+			const float start = random.Next(0.0f, startSpread);
+			if (!frozen)
+				scene.Play(name, walk, start);
+		}
+		ECS::CameraComponent lens;
+		lens.FarPlane = 400.0f;
+		scene.Camera("main", Pose(view.Position, { 1, 1, 1 }, view.Rotation), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
 	// Materials: three glTF test models on a stone floor in daylight, the reference for physically based
 	// materials (metals and dielectrics over the whole roughness range, leather, glass, fabric).
 	SceneFile CreateMaterialsScene(const std::filesystem::path& contentRoot)
@@ -1054,6 +1131,7 @@ namespace
 		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
 			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
 			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
+			"  create-battle <output.ravenscene> <high|close> [frozen]\n"
 			"  create-cart-model <output.fbx>\n"
 			"  create-walker-model <output.fbx|output.gltf>";
 		return text;
@@ -1082,6 +1160,11 @@ namespace
 			const auto& size = FindSpriteBenchmarkSize(ParseCount(arguments[3], "The sprite count",
 				std::numeric_limits<std::uint32_t>::max()));
 			return SaveScene(CreateSpriteBenchmark(size), size.Id, arguments[2]);
+		}
+		if (command == "create-battle" && (arguments.size() == 4 || (arguments.size() == 5 && std::string_view(arguments[4]) == "frozen")))
+		{
+			const auto& view = FindBattleView(arguments[3]);
+			return SaveScene(CreateBattle(ContentRootOf(arguments[2]), view, arguments.size() == 5), view.Id, arguments[2]);
 		}
 		if (command == "create-cart-model" && arguments.size() == 3)
 		{

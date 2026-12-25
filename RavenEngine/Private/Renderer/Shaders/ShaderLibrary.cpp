@@ -49,6 +49,7 @@ namespace Raven
 			{ ShaderProgram::UnlitFragment, "Unlit.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
 			{ ShaderProgram::NormalsFragment, "Normals.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
 			{ ShaderProgram::WireframeFragment, "Wireframe.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
+			{ ShaderProgram::LodsFragment, "Lods.frag.hlsl", "ps_6_0", "PSMain", Group::Lit },
 			{ ShaderProgram::SpriteVertex, "Sprite.vert.hlsl", "vs_6_0", "VSMain", Group::Sprite },
 			{ ShaderProgram::SpriteFragment, "Sprite.frag.hlsl", "ps_6_0", "PSMain", Group::Sprite },
 			{ ShaderProgram::Scatter, "Scatter.comp.hlsl", "cs_6_0", "CSMain", Group::Scene },

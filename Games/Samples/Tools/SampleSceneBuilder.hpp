@@ -13,6 +13,7 @@
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
+#include "Raven/Assets/Model.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "Raven/Scene/SceneFile.hpp"
@@ -54,9 +55,22 @@ namespace Samples
 		void Model(const std::string& name, const std::filesystem::path& file, const Raven::ECS::TransformComponent& transform,
 			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
 			const std::vector<std::pair<std::string, Raven::Vec4>>& tints = {});
-		// The character `name` (a Model with joints) plays the clip `clip` of the model file `file`, which may be another
+		// The same for a model already read, so a crowd of one model reads its file once.
+		void Model(const std::string& name, const Raven::ModelDescription& model, const Raven::ECS::TransformComponent& transform,
+			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
+			const std::vector<std::pair<std::string, Raven::Vec4>>& tints = {});
+		// A model as one mesh for each of its materials (ModelDescription::Merged; docs/CrowdsDesign.md, CR2), "<name>/<n>" below
+		// a group named `name`, for crowds. Not animated leaves out a character's skeleton: it stands in its bind pose, and
+		// every such one draws the same vertices.
+		void MergedModel(const std::string& name, const Raven::ModelDescription& model,
+			const Raven::ECS::TransformComponent& transform, Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
+			bool animated = true);
+		// The character `name` (a Model or MergedModel with joints) plays the clip `clip` of the model file `file`, which may be another
 		// file on the same rig (docs/SkeletalAnimationDesign.md, A2), looping.
 		void Play(const std::string& name, const std::filesystem::path& file, const std::string& clip);
+		// The same for a clip already found (FindClip), starting `time` seconds into it.
+		void Play(const std::string& name, Raven::AssetId clip, float time = 0.0f);
+		static Raven::AssetId FindClip(const std::filesystem::path& file, const std::string& clip);
 		// The active camera, orbiting target in the orbit demo and returning to spawn on reset.
 		void Camera(const std::string& name, const Raven::ECS::TransformComponent& spawn,
 			const Raven::ECS::CameraComponent& lens, Raven::Vec3 orbitTarget);

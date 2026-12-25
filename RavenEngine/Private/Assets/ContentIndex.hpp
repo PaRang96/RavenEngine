@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,7 @@ namespace Raven
 	//   id <uuid>
 	//   kind texture|mesh|audio
 	//   color-space srgb|linear      (textures)
+	//   lods off | <size>...         (models: LodSettings; none when the engine decides)
 	//   part "<name path>" <uuid>    (models: one per mesh node, FD-23)
 	//   skeleton <uuid>              (models with joints: docs/SkeletalAnimationDesign.md, T1)
 	//   clip "<name>" <uuid>         (models with joints: one per animation, named as NameClips names them)
@@ -46,12 +48,18 @@ namespace Raven
 		// the file keeps its line.
 		std::optional<AssetId> Skeleton;
 		std::vector<SidecarPart> Clips;
+		// Every mesh of the model takes its setting.
+		LodSettings Lods;
 	};
 
 	inline constexpr std::string_view SidecarExtension = ".ravenasset";
 
 	RAVEN_API Sidecar ParseSidecar(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	RAVEN_API std::string FormatSidecar(const Sidecar& sidecar);
+	// The words after `lods`, in a sidecar and in a packaged player's records. Reading throws on anything else: sizes above
+	// 0 and at most 1, each smaller than the one before.
+	RAVEN_API LodSettings ReadLodSettings(std::istream& input);
+	RAVEN_API std::string FormatLodSettings(const LodSettings& settings);
 	// The sidecar beside a source file: `Cube.fbx` -> `Cube.fbx.ravenasset`.
 	RAVEN_API std::filesystem::path SidecarPath(const std::filesystem::path& source);
 
@@ -64,6 +72,7 @@ namespace Raven
 		std::optional<TextureColorSpace> ColorSpace;
 		// A model part's name path (FD-23); empty for the whole file.
 		std::string Part;
+		LodSettings Lods;
 	};
 
 	struct PartTableUpdate

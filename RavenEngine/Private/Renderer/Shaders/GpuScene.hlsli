@@ -40,15 +40,18 @@ struct RavenMaterialData
 
 struct RavenMeshData
 {
-	uint IndexCount;
-	uint FirstIndex;
+	// The mesh's LODs (docs/CrowdsDesign.md, CR2), the full mesh first; 0 for a group that draws nothing.
+	uint LodCount;
 	int VertexOffset;
-	// The group's indirect command; commands are contiguous per pipeline.
+	// The full mesh's indirect command, followed by one for each simpler LOD; commands are contiguous per pipeline.
 	uint CommandIndex;
-	float4 Center;
-	float3 HalfExtent;
 	// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
 	uint PreviousPositions;
+	float4 Center;
+	float3 HalfExtent;
+	uint Padding;
+	// How far each simpler LOD strays from the full mesh, in the object's space.
+	float4 LodErrors;
 };
 
 // VkDrawIndexedIndirectCommand.

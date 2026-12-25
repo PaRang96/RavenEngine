@@ -27,10 +27,18 @@
 // The view index the outline pass pushes to the vertex program: the camera without its jitter. It is past every
 // local shadow tile's index.
 #define RAVEN_OUTLINE_VIEW 65535
+// The LOD view's (docs/CrowdsDesign.md, CR2): the camera, with each object's LOD in place of its base color's texture,
+// or RAVEN_NO_LODS for a mesh that has only itself.
+#define RAVEN_LOD_VIEW 65534
+#define RAVEN_NO_LODS 255
 // The edge pass's tile, in pixels square (OutlineEdges.comp.hlsl, V10): one group each, loaded into group-shared memory
 // with a border of RAVEN_OUTLINE_MAX_WIDTH. At 16 a group of 256 threads loads a 32 x 32 span, four texels per pixel;
 // at 8 it would load 24 x 24 for 64 pixels, nine per pixel.
 #define RAVEN_OUTLINE_TILE 16
+
+// The versions of a mesh the GPU picks from by size on screen, the full one included (docs/CrowdsDesign.md, CR2). A
+// mesh record holds the others' errors in a float4.
+#define RAVEN_MESH_LODS 5
 
 // What a culling view draws (Cull.comp.hlsl): the camera skips meshes that only cast shadows; a shadow view skips
 // those that cast none; the outline view keeps only outlined meshes the camera would draw.

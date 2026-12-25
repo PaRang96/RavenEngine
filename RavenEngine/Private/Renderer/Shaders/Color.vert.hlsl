@@ -6,7 +6,8 @@
 
 // The view being drawn (docs/VisualQualityDesign.md, T3): 0 is the camera, 1 to 4 the sun's shadow cascades, and
 // from RAVEN_FIRST_LOCAL_SHADOW_VIEW on a local light's shadow tile (V6b), which draw these same objects from the
-// slots their own culling wrote. RAVEN_OUTLINE_VIEW is the camera without its jitter, for the outline pass (V8).
+// slots their own culling wrote. RAVEN_OUTLINE_VIEW is the camera without its jitter, for the outline pass (V8);
+// RAVEN_LOD_VIEW the camera, telling the LOD view which LOD each object draws.
 struct RavenViewConstants
 {
 	uint Index;
@@ -16,6 +17,7 @@ struct RavenViewConstants
 // GPU-driven objects (docs/GpuDrivenDesign.md, G5): culling wrote this draw's visible slots.
 [[vk::binding(RAVEN_SCENE_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 2)]] StructuredBuffer<uint> Visible;
+[[vk::binding(RAVEN_SCENE_COMMANDS, 2)]] StructuredBuffer<RavenDrawCommand> Commands;
 [[vk::binding(RAVEN_SCENE_PREVIOUS_OBJECTS, 2)]] StructuredBuffer<RavenObjectData> PreviousObjects;
 // Read for skinned objects only (docs/SkeletalAnimationDesign.md, T6).
 [[vk::binding(RAVEN_SCENE_MESHES, 2)]] StructuredBuffer<RavenMeshData> Meshes;
@@ -58,6 +60,18 @@ float3 PreviousPosition(RavenObjectData object, float3 position, uint vertex)
 	if (mesh.PreviousPositions == 0)
 		return position;
 	return asfloat(PreviousPositions.Load3((mesh.PreviousPositions - 1u + vertex - uint(mesh.VertexOffset)) * 12u));
+}
+
+// The LOD this instance draws, for the LOD view: the instances of a group's LODs follow each other, a region for each.
+uint LodOf(RavenObjectData object, uint instance)
+{
+	const RavenMeshData mesh = Meshes[object.Group];
+	if (mesh.LodCount <= 1u)
+		return RAVEN_NO_LODS;
+	uint lod = mesh.LodCount - 1u;
+	while (lod > 0u && instance < Commands[mesh.CommandIndex + lod].FirstInstance)
+		--lod;
+	return lod;
 }
 
 // SV_VertexID is the Vulkan vertex index, which includes the command's vertexOffset.
@@ -114,7 +128,7 @@ VertexOutput VSMain(VertexInput input, uint vertex : SV_VertexID, uint instance 
 	// exactly the depth it wrote (docs/VisualQualityDesign.md, V6 light cost).
 	precise float4 position;
 	clipDistance = 1.0;
-	if (RavenView.Index == 0 || RavenView.Index == RAVEN_OUTLINE_VIEW)
+	if (RavenView.Index == 0 || RavenView.Index >= RAVEN_LOD_VIEW)
 	{
 		position = RavenFrameData.ViewProjection[0] * world.x + RavenFrameData.ViewProjection[1] * world.y
 			+ RavenFrameData.ViewProjection[2] * world.z + RavenFrameData.ViewProjection[3];
@@ -141,8 +155,13 @@ VertexOutput VSMain(VertexInput input, uint vertex : SV_VertexID, uint instance 
 		RavenFrameData.PreviousViewProjection[1] * previousWorld.y + RavenFrameData.PreviousViewProjection[2] * previousWorld.z +
 		RavenFrameData.PreviousViewProjection[3];
 	output.UV = input.UV;
-	// The outline pass reads the object's outline word where the other passes read the base color's texture.
-	output.Texture = RavenView.Index == RAVEN_OUTLINE_VIEW ? object.Outline : material.Textures.x;
+	// The outline pass reads the object's outline word, and the LOD view its LOD, where the other passes read the base
+	// color's texture.
+	output.Texture = material.Textures.x;
+	if (RavenView.Index == RAVEN_OUTLINE_VIEW)
+		output.Texture = object.Outline;
+	else if (RavenView.Index == RAVEN_LOD_VIEW)
+		output.Texture = LodOf(object, instance);
 	output.Material = object.Material;
 	output.WorldPosition = world;
 	return output;

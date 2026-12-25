@@ -1,7 +1,8 @@
 #include "GpuScene.hlsli"
 
 // Frustum culling into per-group indirect commands (docs/GpuDrivenDesign.md, G5;
-// docs/RenderingContentDesign.md, B0 contract 3).
+// docs/RenderingContentDesign.md, B0 contract 3), each object into the command of the mesh LOD that looks the same
+// as the full mesh in this view (docs/CrowdsDesign.md, CR2).
 [[vk::binding(RAVEN_SCENE_OBJECTS, 0)]] StructuredBuffer<RavenObjectData> Objects;
 [[vk::binding(RAVEN_SCENE_VISIBLE, 0)]] RWStructuredBuffer<uint> Visible;
 [[vk::binding(RAVEN_SCENE_MESHES, 0)]] StructuredBuffer<RavenMeshData> Meshes;
@@ -18,9 +19,28 @@ struct CullConstants
 	// RAVEN_CULL_* (Raven/Limits.hlsli): a shadow view skips objects that cast no shadow; the camera skips those that
 	// only cast one; the outline view keeps only outlined objects the camera draws (docs/VisualQualityDesign.md, V8).
 	uint Kind;
+	// How far a LOD's surface may stray in this view, in metres: ErrorBase plus ErrorSlope for each metre between
+	// Eye and the object. Both 0 draw every mesh in full.
+	float3 Eye;
+	float ErrorBase;
+	float ErrorSlope;
 };
 
 [[vk::push_constant]] CullConstants Cull;
+
+// The simplest LOD whose error is below what the view allows at the object's box.
+uint PickLod(RavenObjectData object, RavenMeshData mesh, float3 center, float3 extent)
+{
+	// The object may scale each axis on its own; the largest scale bounds the error.
+	const float3x3 model = float3x3(object.World[0].xyz, object.World[1].xyz, object.World[2].xyz);
+	const float scale = sqrt(max(dot(model._m00_m10_m20, model._m00_m10_m20),
+		max(dot(model._m01_m11_m21, model._m01_m11_m21), dot(model._m02_m12_m22, model._m02_m12_m22))));
+	const float allowed = Cull.ErrorBase + Cull.ErrorSlope * length(max(abs(Cull.Eye - center) - extent, 0.0));
+	uint lod = mesh.LodCount - 1u;
+	while (lod > 0u && !(mesh.LodErrors[lod - 1u] * scale < allowed))
+		--lod;
+	return lod;
+}
 
 [numthreads(64, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
@@ -34,7 +54,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 		(Cull.Kind == RAVEN_CULL_OUTLINE && object.Outline == 0u))
 		return;
 	const RavenMeshData mesh = Meshes[object.Group];
-	if (mesh.IndexCount == 0)
+	if (mesh.LodCount == 0)
 		return;
 	const float4 local = float4(mesh.Center.xyz, 1.0);
 	const float3 center = float3(dot(object.World[0], local), dot(object.World[1], local), dot(object.World[2], local));
@@ -52,7 +72,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 		if (distance + radius < -tolerance)
 			return;
 	}
+	const uint command = mesh.CommandIndex + PickLod(object, mesh, center, extent);
 	uint index;
-	InterlockedAdd(Commands[mesh.CommandIndex].InstanceCount, 1u, index);
-	Visible[Commands[mesh.CommandIndex].FirstInstance + index] = slot;
+	InterlockedAdd(Commands[command].InstanceCount, 1u, index);
+	Visible[Commands[command].FirstInstance + index] = slot;
 }

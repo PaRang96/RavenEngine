@@ -1,9 +1,9 @@
 #include "SampleSceneBuilder.hpp"
 
-#include "Raven/Assets/Model.hpp"
 #include "Raven/Components/AnimatorComponent.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
+#include "Raven/Core/PathText.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -86,7 +86,13 @@ namespace Samples
 		const ECS::TransformComponent& transform, Vec4 tint, const ECS::MaterialComponent& material,
 		const std::vector<std::pair<std::string, Vec4>>& tints)
 	{
-		const auto model = ReadModel(file);
+		Model(name, ReadModel(file), transform, tint, material, tints);
+	}
+
+	void SampleSceneBuilder::Model(const std::string& name, const ModelDescription& model,
+		const ECS::TransformComponent& transform, Vec4 tint, const ECS::MaterialComponent& material,
+		const std::vector<std::pair<std::string, Vec4>>& tints)
+	{
 		Group(name, transform);
 		// A character's skeleton poses in the model's space, the group's (docs/SkeletalAnimationDesign.md, T1).
 		if (model.Skeleton.IsValid())
@@ -124,17 +130,53 @@ namespace Samples
 		}
 	}
 
-	void SampleSceneBuilder::Play(const std::string& name, const std::filesystem::path& file, const std::string& clip)
+	void SampleSceneBuilder::MergedModel(const std::string& name, const ModelDescription& model,
+		const ECS::TransformComponent& transform, Vec4 tint, const ECS::MaterialComponent& material, bool animated)
+	{
+		Group(name, transform);
+		if (animated && model.Skeleton.IsValid())
+		{
+			ECS::AnimatorComponent animator;
+			animator.Skeleton.Id = model.Skeleton;
+			m_Registry.Add(Find(name), animator);
+		}
+		for (std::size_t index = 0; index < model.Merged.size(); ++index)
+		{
+			const auto& merged = model.Merged[index];
+			auto own = material;
+			if (merged.Material.IsValid())
+			{
+				own.Material.Id = merged.Material;
+				own.Lit = true;
+			}
+			const auto child = name + "/" + std::to_string(index);
+			Mesh(child, merged.Mesh, {}, tint, own);
+			Parent(child, name);
+		}
+	}
+
+	AssetId SampleSceneBuilder::FindClip(const std::filesystem::path& file, const std::string& clip)
 	{
 		const auto model = ReadModel(file);
 		const auto found = std::find_if(model.Clips.begin(), model.Clips.end(),
 			[&](const ModelClipEntry& entry) { return entry.Name == clip; });
 		if (found == model.Clips.end())
-			throw std::runtime_error(file.generic_string() + " has no clip \"" + clip + "\"");
+			throw std::runtime_error(GenericPathToUtf8(file) + " has no clip \"" + clip + "\"");
+		return found->Id;
+	}
+
+	void SampleSceneBuilder::Play(const std::string& name, const std::filesystem::path& file, const std::string& clip)
+	{
+		Play(name, FindClip(file, clip));
+	}
+
+	void SampleSceneBuilder::Play(const std::string& name, AssetId clip, float time)
+	{
 		auto* animator = m_Registry.TryGet<ECS::AnimatorComponent>(Find(name));
 		if (!animator)
-			throw std::runtime_error(name + " has no skeleton to play \"" + clip + "\" on");
-		animator->Clip.Id = found->Id;
+			throw std::runtime_error(name + " has no skeleton to play a clip on");
+		animator->Clip.Id = clip;
+		animator->Time = time;
 	}
 
 	void SampleSceneBuilder::Camera(const std::string& name, const ECS::TransformComponent& spawn,

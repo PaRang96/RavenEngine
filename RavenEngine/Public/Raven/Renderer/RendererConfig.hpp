@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace Raven
 {
@@ -78,5 +79,8 @@ namespace Raven
 		// to G4). Off leaves the voxel copy and the probe view; the probes' rays turn every frame, so only with it off
 		// does a still view give identical frames (screenshot checks, as AntiAliasing::None).
 		bool GlobalIllumination = true;
+		// Pixels a mesh's simpler LOD may stray from the full mesh on screen (docs/CrowdsDesign.md, CR2), in place of the
+		// quality tier's; 0 draws every mesh in full, to compare with.
+		std::optional<float> LodError;
 	};
 }

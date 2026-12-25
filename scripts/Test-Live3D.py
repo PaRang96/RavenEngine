@@ -388,7 +388,7 @@ def render_views(run, warm_image):
     app = run.app
     previous = warm_image
     views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw",
-             "voxels", "probes", "reflections", "indirect light", "without GI", "probe age"]
+             "voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "LODs"]
     # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view, and one without
     # fragmentStoresAndAtomics none of GI's views; F7 skips them.
     if app.count(b"Wireframe view unavailable") > 0:

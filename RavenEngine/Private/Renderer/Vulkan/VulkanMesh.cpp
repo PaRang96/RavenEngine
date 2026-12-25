@@ -23,6 +23,13 @@ namespace Raven
 		constexpr std::uint32_t InitialIndices = 1u << 18;
 		constexpr std::uint32_t InitialSkins = 1u << 14;
 
+		void CheckIndices(std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices)
+		{
+			for (const auto index : indices)
+				if (index >= vertices.size())
+					throw std::invalid_argument("Mesh index is outside the vertex array");
+		}
+
 		std::span<const ColorVertex> ValidateMesh(std::span<const ColorVertex> vertices,
 			std::span<const std::uint32_t> indices)
 		{
@@ -37,10 +44,19 @@ namespace Raven
 					!std::isfinite(vertex.UV[0]) || !std::isfinite(vertex.UV[1]))
 					throw std::invalid_argument("Mesh vertices need finite UVs and nonzero finite normals");
 			}
-			for (const auto index : indices)
-				if (index >= vertices.size())
-					throw std::invalid_argument("Mesh index is outside the vertex array");
+			CheckIndices(vertices, indices);
 			return vertices;
+		}
+
+		void CheckLods(std::span<const ColorVertex> vertices, const MeshLods& lods)
+		{
+			if (lods.Entries.size() >= RAVEN_MESH_LODS)
+				throw std::invalid_argument("A mesh has too many simpler LODs");
+			for (const auto& lod : lods.Entries)
+				if (lod.IndexCount == 0 || lod.IndexCount % 3 != 0 || lod.FirstIndex > lods.Indices.size() ||
+					lod.IndexCount > lods.Indices.size() - lod.FirstIndex || !std::isfinite(lod.Error))
+					throw std::invalid_argument("A mesh LOD requires complete triangles among the LOD indices");
+			CheckIndices(vertices, lods.Indices);
 		}
 
 		std::vector<Vec3> PickPositions(std::span<const ColorVertex> vertices)
@@ -233,18 +249,22 @@ namespace Raven
 	}
 
 	VulkanMeshPool::Ranges VulkanMeshPool::Upload(VulkanUploadBatch& uploads, std::span<const ColorVertex> vertices,
-		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
+		std::span<const std::uint32_t> indices, std::span<const std::uint32_t> lodIndices, std::span<const SkinVertex> skin)
 	{
-		const std::array parts{ std::as_bytes(vertices), std::as_bytes(indices), std::as_bytes(skin) };
+		// What each pool receives: its data in one or two runs, one after another.
+		const std::array<std::array<std::span<const std::byte>, 2>, 3> parts{ {
+			{ std::as_bytes(vertices), {} }, { std::as_bytes(indices), std::as_bytes(lodIndices) }, { std::as_bytes(skin), {} } } };
+		const auto bytesOf = [&parts](std::size_t part) { return parts[part][0].size() + parts[part][1].size(); };
 		// Everything that can fail before submission runs before the pools change, or on copies.
 		VkDeviceSize stagingBytes = 0;
-		for (const auto part : parts)
-			stagingBytes += part.size();
+		for (std::size_t part = 0; part < parts.size(); ++part)
+			stagingBytes += bytesOf(part);
 		auto staging = std::make_shared<const VulkanBuffer>(m_DeviceOwner, stagingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 			VulkanBuffer::Mapping::Persistent);
 		std::array<Pool, 3> pools{ m_Vertices, m_Indices, m_Skins };
 		std::array<Outgrown, 3> outgrown;
-		const std::array counts{ static_cast<std::uint32_t>(vertices.size()), static_cast<std::uint32_t>(indices.size()),
+		const std::array counts{ static_cast<std::uint32_t>(vertices.size()),
+			static_cast<std::uint32_t>(indices.size() + lodIndices.size()),
 			static_cast<std::uint32_t>(skin.size()) };
 		std::array<std::uint32_t, 3> first{};
 		VkDeviceSize written = 0;
@@ -252,8 +272,12 @@ namespace Raven
 		{
 			if (counts[part] == 0)
 				continue;
-			std::memcpy(staging->GetMapped() + written, parts[part].data(), parts[part].size());
-			written += parts[part].size();
+			for (const auto run : parts[part])
+			{
+				if (!run.empty())
+					std::memcpy(staging->GetMapped() + written, run.data(), run.size());
+				written += run.size();
+			}
 			first[part] = Allocate(m_DeviceOwner, pools[part], counts[part], outgrown[part]);
 		}
 
@@ -267,9 +291,9 @@ namespace Raven
 		{
 			if (counts[part] == 0)
 				continue;
-			const VkBufferCopy region{ read, pools[part].ElementSize * first[part], parts[part].size() };
+			const VkBufferCopy region{ read, pools[part].ElementSize * first[part], bytesOf(part) };
 			vkCmdCopyBuffer(commands, staging->Get(), pools[part].Buffer->Get(), 1, &region);
-			read += parts[part].size();
+			read += bytesOf(part);
 		}
 		RecordCopied(m_DeviceOwner.GetCommands(), commands);
 
@@ -310,15 +334,20 @@ namespace Raven
 	}
 
 	VulkanMeshData::VulkanMeshData(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
+		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin,
+		const MeshLods& lods)
 		: m_Pool(pool),
 		  PickVertices(PickPositions(ValidateMesh(vertices, indices))),
 		  PickIndices(indices.begin(), indices.end()),
 		  LocalBounds(CalculateMeshBounds(vertices, indices)),
 		  PaletteSize(CountPalette(vertices, skin)),
 		  Id(NextMeshId()),
-		  Ranges(pool.Upload(uploads, vertices, indices, skin))
+		  Ranges((CheckLods(vertices, lods), pool.Upload(uploads, vertices, indices, lods.Indices, skin)))
 	{
+		const auto full = static_cast<std::uint32_t>(indices.size());
+		Lods[0] = { Ranges.FirstIndex, full, 0.0f };
+		for (const auto& lod : lods.Entries)
+			Lods[LodCount++] = { Ranges.FirstIndex + full + lod.FirstIndex, lod.IndexCount, lod.Error };
 	}
 
 	VulkanMeshData::~VulkanMeshData()
@@ -327,8 +356,9 @@ namespace Raven
 	}
 
 	VulkanMesh::VulkanMesh(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
-		: m_Data(std::make_shared<const VulkanMeshData>(pool, uploads, vertices, indices, skin))
+		std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin,
+		const MeshLods& lods)
+		: m_Data(std::make_shared<const VulkanMeshData>(pool, uploads, vertices, indices, skin, lods))
 	{
 	}
 }

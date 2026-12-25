@@ -2,9 +2,12 @@
 
 #include "Renderer/Vulkan/VulkanBuffer.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/MeshLod.hpp"
 #include "Raven/Renderer/SkinVertex.hpp"
 #include "Renderer/MeshBounds.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -25,6 +28,7 @@ namespace Raven
 		{
 			std::int32_t VertexOffset = 0;
 			std::uint32_t VertexCount = 0;
+			// The full mesh's indices, then its simpler LODs'.
 			std::uint32_t FirstIndex = 0;
 			std::uint32_t IndexCount = 0;
 			// A skinned mesh's joints and weights, one per vertex; none for a static mesh.
@@ -41,7 +45,8 @@ namespace Raven
 		// the batch's closing barrier before later vertex input, and the batch keeps the staging buffer
 		// and any outgrown pool buffer until the GPU has run it. A failure leaves the pools unchanged.
 		Ranges Upload(VulkanUploadBatch& uploads, std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
+			std::span<const std::uint32_t> indices, std::span<const std::uint32_t> lodIndices = {},
+			std::span<const SkinVertex> skin = {});
 		// Only once the GPU no longer reads the ranges, which retirement of the mesh data ensures (R3).
 		void Free(const Ranges& ranges) noexcept;
 		// A range of vertices whose contents a compute program writes, freed by FreeVertices under the same rule. It
@@ -83,7 +88,8 @@ namespace Raven
 	struct VulkanMeshData
 	{
 		VulkanMeshData(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin);
+			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin,
+			const MeshLods& lods);
 		// Returns the ranges to the pool; the mesh data is retired until the GPU is done with it.
 		~VulkanMeshData();
 
@@ -94,7 +100,7 @@ namespace Raven
 		VulkanMeshPool& m_Pool;
 
 	public:
-		// CPU triangle positions share the exact replacement/retirement lifetime of GPU data.
+		// CPU triangle positions, the full mesh's, share the exact replacement/retirement lifetime of GPU data.
 		std::vector<Vec3> PickVertices;
 		std::vector<std::uint32_t> PickIndices;
 		MeshBounds LocalBounds;
@@ -103,13 +109,26 @@ namespace Raven
 		// Unique to these contents, so what was derived from them is known to be out of date after a reload.
 		std::uint64_t Id = 0;
 		VulkanMeshPool::Ranges Ranges;
+		// What the GPU picks from by size on screen (docs/CrowdsDesign.md, CR2): the full mesh first, then its simpler
+		// LODs, all over the same vertices.
+		struct Lod
+		{
+			// In the index pool.
+			std::uint32_t FirstIndex = 0;
+			std::uint32_t IndexCount = 0;
+			// MeshLod::Error; 0 for the full mesh.
+			float Error = 0.0f;
+		};
+		std::array<Lod, RAVEN_MESH_LODS> Lods{};
+		std::uint32_t LodCount = 1;
 	};
 
 	class VulkanMesh
 	{
 	public:
 		VulkanMesh(VulkanMeshPool& pool, VulkanUploadBatch& uploads,
-			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
+			std::span<const ColorVertex> vertices, std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {},
+			const MeshLods& lods = {});
 
 		void SwapData(VulkanMesh& other) noexcept { m_Data.swap(other.m_Data); }
 

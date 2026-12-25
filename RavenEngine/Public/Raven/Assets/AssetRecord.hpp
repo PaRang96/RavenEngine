@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Raven/Assets/AssetId.hpp"
+#include "Raven/Renderer/MeshLod.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -48,5 +49,7 @@ namespace Raven
 		// an animation's clip name (docs/SkeletalAnimationDesign.md, T1), as the sidecar records them. Empty for
 		// the whole file, and for a model's skeleton.
 		std::string Part;
+		// A mesh's; its model's setting.
+		LodSettings Lods;
 	};
 }

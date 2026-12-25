@@ -39,12 +39,23 @@ namespace Raven
 		AssetId Id;
 	};
 
+	// A model's parts that share a material, as one mesh in the model's space (docs/CrowdsDesign.md, CR2).
+	struct ModelMergedMesh
+	{
+		AssetId Mesh;
+		// As ModelNode::Material.
+		AssetId Material;
+	};
+
 	struct ModelDescription
 	{
 		// The file's own ID: every part merged into one mesh, placed as in the model.
 		AssetId Id;
 		// Parents first.
 		std::vector<ModelNode> Nodes;
+		// The whole model as one mesh for each of its materials: fewer draws than its nodes, for models whose parts never
+		// move or hide on their own, such as a crowd's units. Place them on the entity that holds the nodes, or its child.
+		std::vector<ModelMergedMesh> Merged;
 		// The model's skeleton (docs/SkeletalAnimationDesign.md, T1), posed in the model's space: an AnimatorComponent on
 		// the entity that holds the nodes. Nil for a model without joints.
 		AssetId Skeleton;

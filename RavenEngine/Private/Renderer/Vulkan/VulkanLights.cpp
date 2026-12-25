@@ -293,9 +293,11 @@ namespace Raven
 						static_cast<float>(planes[plane][2]), static_cast<float>(planes[plane][3]) };
 				shadow.PlaneCount = 5;
 			}
+			shadow.Position = light.Position;
+			shadow.TexelPerMetre = 2.0f * tangent / static_cast<float>(LocalShadowTile);
 			// The record names its first tile, plus one, and a texel's size per metre of distance.
 			const Vec4 cone{ std::cos(light.OuterAngle), 1.0f / std::max(std::cos(light.InnerAngle) - std::cos(light.OuterAngle),
-				1.0e-4f), std::bit_cast<float>(tile + 1), 2.0f * tangent / static_cast<float>(LocalShadowTile) };
+				1.0e-4f), std::bit_cast<float>(tile + 1), shadow.TexelPerMetre };
 			std::memcpy(&records[written].Cone, &cone, sizeof(cone));
 			tile += tiles;
 		}

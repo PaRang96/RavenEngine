@@ -133,7 +133,7 @@ The Registry gains a general, opt-in journal of structural events. It serves the
 ### G5 — Compute frustum culling and fixed-count indirect draws (Q4)
 
 **Each frame, after the scatter:**
-1. Copy the CPU-written template commands into the frame's indirect buffer. There is one `VkDrawIndexedIndirectCommand` per unique mesh, with `instanceCount = 0` and `firstInstance` at that mesh's region.
+1. Copy the CPU-written template commands into the frame's indirect buffer. There is one `VkDrawIndexedIndirectCommand` per unique mesh (*since 2026-12-25 one per LOD of the mesh, each with room for all the mesh's objects; step 2 also picks each object's LOD, [CrowdsDesign.md](CrowdsDesign.md#6-cr2-lods-built-2026-12-25)*), with `instanceCount = 0` and `firstInstance` at that mesh's region.
 2. A culling compute pass runs one thread per live slot. It transforms the mesh's local bounds by the object's world matrix, tests them against the frustum (planes from the frame uniform), and appends the slot to its mesh's region with an atomic increment of `instanceCount`.
 3. A barrier makes the commands visible to indirect reads.
 4. One `vkCmdDrawIndexedIndirect` with `drawCount` equal to the mesh count draws everything.

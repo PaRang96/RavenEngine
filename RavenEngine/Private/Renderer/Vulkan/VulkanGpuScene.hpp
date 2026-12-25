@@ -22,6 +22,7 @@ namespace Raven
 	// Bindings of the scene set that material shaders read (Shaders/GpuScene.hlsli).
 	inline constexpr std::uint32_t RavenSceneMaterialsBinding = 2;
 	inline constexpr std::uint32_t RavenSceneMeshesBinding = 3;
+	inline constexpr std::uint32_t RavenSceneCommandsBinding = 4;
 	inline constexpr std::uint32_t RavenSceneMaterialValuesBinding = 7;
 	inline constexpr std::uint32_t RavenScenePreviousObjectsBinding = 8;
 	inline constexpr std::uint32_t RavenScenePreviousPositionsBinding = 9;
@@ -68,6 +69,15 @@ namespace Raven
 		void ReserveViews(std::uint32_t count);
 		std::uint32_t GetViewCount() const noexcept { return static_cast<std::uint32_t>(m_Views.size()); }
 
+		// How far a simpler mesh LOD may stray from the full mesh in a view (docs/CrowdsDesign.md, CR2), in metres: Base,
+		// plus Slope for each metre between Eye and the object. The default draws every mesh in full.
+		struct LodTolerance
+		{
+			Vec3 Eye{};
+			float Base = 0.0f;
+			float Slope = 0.0f;
+		};
+
 		// One view to cull this frame: its planes, (x, y, z, w) with visible bounds where dot + w >= 0, were
 		// pushed into the slot's upload ring at PlaneOffset. A camera has its frustum's six; a shadow cascade its
 		// caster volume (docs/VisualQualityDesign.md, T8). The cull shader reads any count; the renderer's upload
@@ -78,6 +88,7 @@ namespace Raven
 			VkDeviceSize PlaneOffset = 0;
 			std::uint32_t PlaneCount = 0;
 			CullKind Kind = CullKind::Camera;
+			LodTolerance Tolerance;
 		};
 
 		// What reloaded shaders must match (docs/HotReloadDesign.md, H2): the scene buffers as
@@ -122,6 +133,7 @@ namespace Raven
 		// Visible meshes of the slot's previous submitted frame (sprites are not counted); read after the
 		// slot's wait.
 		std::uint32_t ReadVisible(std::size_t slot) const noexcept;
+		// Indirect commands: one for each LOD of each group's mesh, whether or not a view draws with it.
 		std::uint32_t GetDrawCount() const noexcept { return m_CommandCount; }
 		// Commands of opaque and cut-out sprites, which debug views do not draw again.
 		std::uint32_t GetSpriteCommandCount() const noexcept { return m_SpriteCommands; }
@@ -157,16 +169,27 @@ namespace Raven
 	private:
 		struct MeshEntry
 		{
-			std::uint32_t IndexCount = 0;
-			std::uint32_t FirstIndex = 0;
+			// 0 for a group without a mesh.
+			std::uint32_t LodCount = 0;
 			std::int32_t VertexOffset = 0;
-			// The group's indirect command (B0 contract 3).
+			// The group's first indirect command (B0 contract 3), the full mesh's; its simpler LODs' follow.
 			std::uint32_t CommandIndex = 0;
+			// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
+			std::uint32_t PreviousPositions = 0;
 			// The bounds in the object's space: a skinned mesh's change with its pose (SkinnedMesh::Bounds).
 			Vec4 Center;
 			Vec3 HalfExtent;
-			// A mesh skinned this frame: its first element of the previous positions, plus 1. 0 for any other.
-			std::uint32_t PreviousPositions = 0;
+			std::uint32_t Padding = 0;
+			// MeshLod::Error of each simpler LOD.
+			std::array<float, RAVEN_MESH_LODS - 1> LodErrors{};
+		};
+
+		// One indirect command: a LOD of a group's mesh.
+		struct Command
+		{
+			std::uint32_t Group = 0;
+			std::uint32_t FirstIndex = 0;
+			std::uint32_t IndexCount = 0;
 		};
 
 		// A device-local buffer that grows by replacement; the old one is retired (R3).
@@ -236,7 +259,7 @@ namespace Raven
 		bool Reserve(Storage& storage, VkDeviceSize bytes, VkBufferUsageFlags usage);
 		// Rebuilds the command order, ranges and mesh table from the world's groups.
 		void PlanLayout(const RenderWorld::State& world, const MeshResolver& resolveMesh);
-		// The mesh table entry of a group with a command.
+		// The mesh table entry of a group whose commands start at `command`.
 		MeshEntry EntryOf(const DrawGroup& group, std::uint32_t command, const MeshResolver& resolveMesh) const;
 		// Points the skinned groups' entries at this frame's vertices and bounds. True when a command must change.
 		bool PlanSkins(const RenderWorld::State& world, const MeshResolver& resolveMesh, const VulkanSkinning& skinning);
@@ -273,7 +296,9 @@ namespace Raven
 		// between plans and are rebuilt only when their revisions change.
 		RenderWorld::State* m_World = nullptr;
 		std::vector<MeshEntry> m_MeshTable;
+		// The groups that draw, in command order, and their commands: one for each LOD of a group's mesh.
 		std::vector<std::uint32_t> m_CommandGroups;
+		std::vector<Command> m_Commands;
 		// The groups of skinned objects, whose entries follow every frame's pose.
 		std::vector<std::uint32_t> m_SkinnedGroups;
 		// Per command: whether it draws sprites.

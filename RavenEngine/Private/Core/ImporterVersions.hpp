@@ -12,8 +12,9 @@ namespace Raven::ImporterVersion
 	inline constexpr std::uint32_t Png = 2;
 	// Radiance HDR skies (docs/VisualQualityDesign.md, V4).
 	inline constexpr std::uint32_t Sky = 1;
-	// Models: 2 adds MikkTSpace tangents and glTF 2.0 (docs/VisualQualityDesign.md, V2).
-	inline constexpr std::uint32_t Fbx = 2;
+	// Models: 2 adds MikkTSpace tangents and glTF 2.0 (docs/VisualQualityDesign.md, V2), 3 LODs
+	// (docs/CrowdsDesign.md, CR2).
+	inline constexpr std::uint32_t Fbx = 3;
 	// Audio clips and sound events (docs/GameServicesDesign.md, C8).
 	inline constexpr std::uint32_t Audio = 1;
 	inline constexpr std::uint32_t Scene = 1;

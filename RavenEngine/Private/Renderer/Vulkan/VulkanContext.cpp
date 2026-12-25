@@ -175,7 +175,7 @@ namespace Raven
 		VulkanFrameRenderer::LitShaders GetLitShaders() const;
 		void CollectResources() noexcept;
 		std::size_t CreateMeshSlot(std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, bool managed);
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, const MeshLods& lods, bool managed);
 		std::size_t CreateTextureSlot(const TextureDesc& description, bool managed, TextureUse use = TextureUse::Engine);
 		const VulkanTexture& CreateTexture(const TextureDesc& description);
 
@@ -210,7 +210,7 @@ namespace Raven
 		std::vector<ShaderReloadReport> m_ShaderReports;
 		RenderView m_View = RenderView::Shaded;
 		// What the quality tier draws (docs/VisualQualityDesign.md, T15, V10).
-		QualityTier m_Tier = GetQualityTier(m_Config.Graphics.Quality, m_Config.GlobalIllumination);
+		QualityTier m_Tier = GetQualityTier(m_Config.Graphics.Quality, m_Config);
 		// SMAA's precomputed textures, uploaded once when SMAA is chosen (T18).
 		const VulkanTexture* m_SmaaArea = nullptr;
 		const VulkanTexture* m_SmaaSearch = nullptr;
@@ -614,7 +614,8 @@ namespace Raven
 		return { m_Shaders.Get(ShaderProgram::LitVertex), m_Shaders.Get(ShaderProgram::LitFragment),
 			m_Shaders.Get(ShaderProgram::UnlitFragment), m_Shaders.Get(ShaderProgram::NormalsFragment),
 			m_Shaders.Get(ShaderProgram::WireframeFragment), m_Shaders.Get(ShaderProgram::ShadowVertex),
-			m_Shaders.Get(ShaderProgram::ShadowFragment), m_Shaders.Get(ShaderProgram::OutlineFragment) };
+			m_Shaders.Get(ShaderProgram::ShadowFragment), m_Shaders.Get(ShaderProgram::OutlineFragment),
+			m_Shaders.Get(ShaderProgram::LodsFragment) };
 	}
 
 	void VulkanContext::Impl::PublishShaderGroup(const char* group, std::vector<ShaderLibrary::Candidate>& candidates,
@@ -817,7 +818,7 @@ namespace Raven
 			// The worker reads its own copy of every lit program's words.
 			constexpr std::array programs{ ShaderProgram::LitVertex, ShaderProgram::LitFragment, ShaderProgram::UnlitFragment,
 				ShaderProgram::NormalsFragment, ShaderProgram::WireframeFragment, ShaderProgram::ShadowVertex,
-				ShaderProgram::ShadowFragment, ShaderProgram::OutlineFragment };
+				ShaderProgram::ShadowFragment, ShaderProgram::OutlineFragment, ShaderProgram::LodsFragment };
 			auto words = std::make_shared<std::array<std::vector<std::uint32_t>, programs.size()>>();
 			for (std::size_t index = 0; index < programs.size(); ++index)
 			{
@@ -829,7 +830,7 @@ namespace Raven
 			{
 				const auto start = std::chrono::steady_clock::now();
 				auto pipelines = factory.Create({ (*words)[0], (*words)[1], (*words)[2], (*words)[3], (*words)[4],
-					(*words)[5], (*words)[6], (*words)[7] });
+					(*words)[5], (*words)[6], (*words)[7], (*words)[8] });
 				const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
 				return LitPipelineResult{ std::move(pipelines), time.count() };
 			});
@@ -1092,7 +1093,7 @@ namespace Raven
 	void VulkanContext::Impl::UseGraphics(const GraphicsSettings& settings)
 	{
 		m_Config.Graphics = settings;
-		m_Tier = GetQualityTier(settings.Quality, m_Config.GlobalIllumination);
+		m_Tier = GetQualityTier(settings.Quality, m_Config);
 		// A new anti-aliasing mode starts without jitter steps or history.
 		m_TemporalFrame = 0;
 		m_PreviousViewProjection.reset();
@@ -1123,11 +1124,11 @@ namespace Raven
 	}
 
 	std::size_t VulkanContext::Impl::CreateMeshSlot(std::span<const ColorVertex> vertices,
-		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, bool managed)
+		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, const MeshLods& lods, bool managed)
 	{
 		const auto index = ReserveResourceSlot(m_Meshes);
 		// The copies go into the frame's upload batch (FD-22).
-		auto owner = std::make_shared<VulkanMesh>(m_MeshPool, m_Uploads, vertices, indices, skin);
+		auto owner = std::make_shared<VulkanMesh>(m_MeshPool, m_Uploads, vertices, indices, skin, lods);
 		auto& slot = m_Meshes[index];
 		slot.Owner = std::move(owner);
 		++slot.Generation;
@@ -1146,7 +1147,7 @@ namespace Raven
 		CollectResources();
 		const auto index = ReserveResourceSlot(m_Textures);
 		// Content gets mip maps (FD-21); engine textures such as glyph pages are updated in place and
-		// keep one level.
+		// keep one LOD.
 		auto texture = std::make_shared<VulkanTexture>(m_Device, m_PhysicalDevice, description, m_Uploads,
 			use == TextureUse::Content);
 		// The batch references the image until the GPU has run it.
@@ -1372,7 +1373,7 @@ namespace Raven
 			ColorVertex{ { -0.5f, 0.0f, 0.5f }, { 1.0f, 1.0f, 1.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f } }
 		};
 		const std::array<std::uint32_t, 6> indices{ 0, 1, 2, 2, 3, 0 };
-		const auto index = m_Impl->CreateMeshSlot(vertices, indices, {}, false);
+		const auto index = m_Impl->CreateMeshSlot(vertices, indices, {}, {}, false);
 		m_Impl->m_SpriteMesh = MeshHandle(m_Impl->m_MeshContextId, index, m_Impl->m_Meshes[index].Generation);
 	}
 
@@ -1397,9 +1398,9 @@ namespace Raven
 	}
 
 	MeshHandle VulkanContext::CreateManagedMesh(std::span<const ColorVertex> vertices,
-		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin)
+		std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin, const MeshLods& lods)
 	{
-		const auto index = m_Impl->CreateMeshSlot(vertices, indices, skin, true);
+		const auto index = m_Impl->CreateMeshSlot(vertices, indices, skin, lods, true);
 		return MeshHandle(m_Impl->m_MeshContextId, index, m_Impl->m_Meshes[index].Generation);
 	}
 
@@ -1593,7 +1594,7 @@ namespace Raven
 			impl.m_Config.Graphics = settings;
 			return;
 		}
-		const auto tier = GetQualityTier(settings.Quality, impl.m_Config.GlobalIllumination);
+		const auto tier = GetQualityTier(settings.Quality, impl.m_Config);
 		if (tier.ShadowedLights > MaxShadowedLights || tier.BloomLevels > VulkanBloom::MaxLevels)
 			throw std::invalid_argument("Unknown graphics quality");
 		// What this GPU built last, kept through several changes before the next frame.

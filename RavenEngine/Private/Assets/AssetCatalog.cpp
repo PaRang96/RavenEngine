@@ -48,7 +48,7 @@ namespace Raven
 		const auto* kind = FindAssetKind(record.Kind);
 		if (!record.Part.empty() && (!kind || kind->NameKey.empty()))
 			throw std::invalid_argument("Only a mesh or an animation names a part of its file: " + identity);
-		Entry entry{ { record.Id, record.Kind, std::move(sourcePath), record.Part }, std::nullopt };
+		Entry entry{ { record.Id, record.Kind, std::move(sourcePath), record.Part, record.Lods }, std::nullopt };
 		if (colorSpace)
 			entry.Texture.emplace(TextureAssetDesc{ record.Id, entry.Record.SourcePath, *colorSpace });
 		if (!Entries.emplace(record.Id, std::move(entry)).second)

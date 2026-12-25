@@ -152,6 +152,35 @@ M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-based-ma
 - **Not supported yet:** Draco and meshopt compression, data URIs in images, `KHR_texture_transform`, separate occlusion textures (only occlusion packed into the metallic-roughness texture is read), and sorted transparency (blended materials draw cut out at 0.5). Edits to a `.gltf`'s external `.bin` are not watched; save the `.gltf` too, or use `.glb`.
 - **JPEG:** textures may be `.jpg` or `.jpeg` as well as `.png`; a stream is decoded only once it is complete (start and end markers), like PNG.
 
+## LODs and merged parts (2026-12-25)
+
+CR2 of [CrowdsDesign.md](CrowdsDesign.md#6-cr2-lods-built-2026-12-25) adds both to every model, FBX and glTF:
+- **LODs:** LOD0 is the full mesh; loading it also makes up to four simpler versions, LOD1 to LOD4, and the GPU picks one per object and view. Nothing is stored beside the model, and nothing needs to be set. A mesh under 200 triangles gets none. What a LOD promises: [CrowdsDesign.md](CrowdsDesign.md#what-a-lod-is).
+- **Merged parts:** parts that share a material can be drawn as one mesh, which is one draw instead of many. A model with one material: use the file's own ID. A glTF file with several: its sidecar lists `#material/<n>` for each material, and `#material/none` for parts without one. Use these where a model's parts never move apart, such as a unit in a crowd.
+- **Existing glTF files need one re-import** to gain the `#material` parts: the development content scan does it, or `RavenSceneTool <Content> import-model <file>`. Until then, loading one reports that parts are missing. Existing part IDs stay as they are.
+
+### Making your own LODs
+
+Name a node like the full mesh's with `_LOD1` to `_LOD4` at the end; the full mesh may be named plainly or end in `_LOD0`. In FBX and glTF alike, `Body` with `Body_LOD1` and `Body_LOD2` is one part with two LODs, and the engine makes none for it.
+
+- **Groups work too:** `House_LOD0` and `House_LOD1` may hold the same node names, and each node pairs with its namesake.
+- **Lay them out as you like.** A LOD is drawn where the full mesh stands; its own node's place is ignored. It is no part of its own in the engine.
+- **Give it the same materials** as the full mesh. In glTF, a surface whose material the full mesh lacks is left out with a warning.
+- **A character's LOD needs the skin** its full mesh has.
+- **Merged parts:** where some parts have a LOD and others lack it, the others use their next more detailed one.
+- **Mistakes are reported at import:** a LOD without a full mesh, or past LOD4, stays an ordinary part, with a warning.
+
+### Choosing where LODs start
+
+The engine places every LOD, its own and yours, where the difference is too small to see. To place them by hand, add one line to the model's `.ravenasset` file:
+
+| Line | Meaning |
+| --- | --- |
+| `lods 0.5 0.25 0.1` | LOD1 starts where the mesh takes half the screen's height, LOD2 at a quarter, LOD3 at a tenth. LODs left out keep the engine's place |
+| `lods off` | Always the full mesh |
+
+The size is the mesh's longest side as a share of the screen's height, at high quality on a 1440-pixel-high screen; lower quality and smaller screens switch earlier. The line covers the whole model, and shadows and GI follow it. Save the file and a running scene shows the change. F7's last view, *LODs*, colours each object by the LOD in use.
+
 ## Skeletons and clips (2026-12-20)
 
 Skeletal animation's A1 ([SkeletalAnimationDesign.md](SkeletalAnimationDesign.md#a1--import-2026-12-20-built-on-macos)) reads a model's skeleton, its skinned meshes and its clips, from FBX and glTF alike:

@@ -67,6 +67,13 @@ namespace Raven
 		static constexpr std::uint32_t VoxelCullView = OutlineCullView + 1;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
+		// How far a mesh's simpler LOD may stray outside the camera's view (docs/CrowdsDesign.md, CR2), where
+		// QualityTier::LodError decides. In a shadow view, texels: within what a receiver moves along its normal
+		// (RAVEN_SHADOW_NORMAL_OFFSET and up to RAVEN_SHADOW_GRAZING_OFFSET more), since a LOD's shadow would otherwise
+		// fall on the finer one the camera draws. An error is the farthest a LOD strays, so little of it reaches this far.
+		static constexpr float ShadowLodError = 2.5f;
+		// In the voxel copy, a share of the voxel being filled.
+		static constexpr float VoxelLodError = 0.25f;
 
 		// SMAA's tone-mapped input (T18): gamma-encoded 8-bit, as its luma edge detection expects.
 		static constexpr VkFormat SmaaDisplayFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -172,6 +179,8 @@ namespace Raven
 			std::span<const std::uint32_t> Shadow;
 			// The outline pass's program (V8), on the lit vertex program.
 			std::span<const std::uint32_t> Outline;
+			// The LOD view's program (docs/CrowdsDesign.md, CR2), on the lit vertex program.
+			std::span<const std::uint32_t> Lods;
 		};
 
 		// The shaded program's pipelines, one for each set of what a frame's surfaces read (GetShadedVariant): each
@@ -200,6 +209,7 @@ namespace Raven
 			ShadedPipelines ShadedCutout;
 			std::shared_ptr<const VulkanColorPipeline> Unlit;
 			std::shared_ptr<const VulkanColorPipeline> Normals;
+			std::shared_ptr<const VulkanColorPipeline> Lods;
 			// Null when the device lacks fillModeNonSolid.
 			std::shared_ptr<const VulkanColorPipeline> Lines;
 			// Shadow casters, depth only, and cut-out casters (docs/VisualQualityDesign.md, T8).
@@ -443,6 +453,8 @@ namespace Raven
 		// Outlines (V8): drawn only while the world has outlined objects.
 		bool UsesOutlines() const noexcept;
 		void RecordOutlines(const VulkanRenderGraph::PassContext& context) const;
+		// How far a simpler LOD may stray where the camera draws it: QualityTier::LodError pixels.
+		VulkanGpuScene::LodTolerance CameraTolerance(const VulkanDrawQueue& queue) const noexcept;
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
@@ -484,11 +496,11 @@ namespace Raven
 				ShadesLikeShaded(view) || GetDebugView(view) != VulkanFrameDebugView::None;
 		}
 		// Whether the output pass shows the scene image's values as they are rather than through the camera's look:
-		// the views of material and occlusion values (T14).
+		// the views of material and occlusion values (T14), voxels and LODs.
 		static bool ShowsValues(RenderView view) noexcept
 		{
 			return view == RenderView::AmbientOcclusion || view == RenderView::Roughness || view == RenderView::Metallic ||
-				view == RenderView::Voxels;
+				view == RenderView::Voxels || view == RenderView::Lods;
 		}
 		// The views that show GI's parts, which turn them on at any tier (T8).
 		static bool ShowsGlobalIllumination(RenderView view) noexcept

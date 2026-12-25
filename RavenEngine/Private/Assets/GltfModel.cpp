@@ -1,6 +1,7 @@
 #include "Assets/GltfModel.hpp"
 
 #include "Assets/MeshTangents.hpp"
+#include "Assets/ModelLods.hpp"
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Core/PathText.hpp"
@@ -145,12 +146,24 @@ namespace Raven
 			return EngineMatrix(local);
 		}
 
-		// One part of the file: a node and, for a mesh of several primitives, one of them.
+		// What a part draws: a node's mesh or, of a mesh of several primitives, one of them.
+		struct DrawnPrimitive
+		{
+			const cgltf_node* Node = nullptr;
+			std::size_t Primitive = 0;
+
+			const cgltf_primitive& Get() const noexcept { return Node->mesh->primitives[Primitive]; }
+		};
+
+		// One part of the file, with its LODs (docs/CrowdsDesign.md, CR2).
 		struct Part
 		{
 			std::string Path;
-			const cgltf_node* Node = nullptr;
-			std::size_t Primitive = 0;
+			PartVersions<DrawnPrimitive> Versions;
+			// Its node in Scene::Nodes, the group of a mesh of several primitives.
+			std::size_t Entry = 0;
+			// As ModelFileNode::Material.
+			std::int32_t Material = -1;
 			// The node's transform up to the model root, in the engine's axes.
 			Matrix World = Identity();
 		};
@@ -163,6 +176,10 @@ namespace Raven
 			std::vector<const cgltf_node*> Sources;
 			std::vector<Matrix> Worlds;
 			std::vector<Part> Parts;
+			// Per entry of Nodes: it holds only LODs, which their full meshes draw.
+			std::vector<bool> OnlyLods;
+			// Names of LODs that match nothing.
+			std::vector<std::string> Problems;
 		};
 
 		std::string NodeName(const cgltf_data& data, const cgltf_node& node)
@@ -227,6 +244,62 @@ namespace Raven
 			node.Rotation = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(w) };
 		}
 
+		// Moves the file's LODs from the parts they are listed as to their full meshes' parts.
+		void AttachLods(Scene& scene)
+		{
+			std::vector<LodNode> nodes;
+			for (std::size_t index = 0; index < scene.Nodes.size(); ++index)
+				nodes.push_back({ scene.Nodes[index].Name, scene.Nodes[index].Parent,
+					scene.Sources[index] && scene.Sources[index]->mesh });
+			const auto links = LinkLods(nodes, scene.Problems);
+			auto parts = std::move(scene.Parts);
+			scene.Parts.clear();
+			for (auto& part : parts)
+				if (links[part.Entry].Full < 0)
+					scene.Parts.push_back(std::move(part));
+			// Meshes of several primitives match them by material, the second of one to the second.
+			std::map<std::pair<std::size_t, std::int32_t>, std::size_t> seen;
+			for (const auto& part : parts)
+			{
+				const auto link = links[part.Entry];
+				if (link.Full < 0)
+					continue;
+				const auto full = static_cast<std::size_t>(link.Full);
+				const bool single = part.Versions.Full.Node->mesh->primitives_count == 1 &&
+					scene.Sources[full]->mesh->primitives_count == 1;
+				auto skip = single ? 0 : seen[{ part.Entry, part.Material }]++;
+				const auto found = std::find_if(scene.Parts.begin(), scene.Parts.end(), [&](const Part& other)
+				{
+					return other.Entry == full && (single || other.Material == part.Material) && skip-- == 0;
+				});
+				if (found != scene.Parts.end())
+					found->Versions.Simpler.push_back({ link.Lod, part.Versions.Full });
+				else
+					scene.Problems.push_back("mesh \"" + scene.Nodes[part.Entry].Name + "\" uses a material its full mesh does "
+						"not; that piece is left out");
+			}
+			for (auto& part : scene.Parts)
+				std::stable_sort(part.Versions.Simpler.begin(), part.Versions.Simpler.end(),
+					[](const auto& left, const auto& right) { return left.Lod < right.Lod; });
+			// Children follow their parents, so walking backwards sees every child first.
+			scene.OnlyLods.assign(scene.Nodes.size(), false);
+			std::vector<std::size_t> kept(scene.Nodes.size(), 0);
+			std::vector<std::size_t> dropped(scene.Nodes.size(), 0);
+			for (std::size_t index = scene.Nodes.size(); index-- > 0;)
+			{
+				auto& node = scene.Nodes[index];
+				const bool primitive = !scene.Sources[index];
+				const bool lod = links[primitive ? static_cast<std::size_t>(node.Parent) : index].Full >= 0;
+				if (lod)
+					node.Mesh = false;
+				// A group of LODs alone goes with them.
+				const bool drop = kept[index] == 0 && (lod || (links[index].Lod != 0 && dropped[index] != 0));
+				scene.OnlyLods[index] = drop;
+				if (node.Parent >= 0)
+					++(drop ? dropped : kept)[static_cast<std::size_t>(node.Parent)];
+			}
+		}
+
 		// The default scene's nodes, parents first, with unique name paths, and its parts. Skeletons and clips read
 		// files without meshes too (an animation exported on its own).
 		Scene Walk(const cgltf_data& data, const std::filesystem::path& path, bool requireMesh = true)
@@ -276,7 +349,7 @@ namespace Raven
 						entry.Mesh = true;
 						const auto* material = node.mesh->primitives[0].material;
 						entry.Material = material ? static_cast<std::int32_t>(material - data.materials) : -1;
-						scene.Parts.push_back({ entry.Path, &node, 0, world });
+						scene.Parts.push_back({ entry.Path, { { &node, 0 }, {} }, static_cast<std::size_t>(self), entry.Material, world });
 						scene.Nodes.push_back(std::move(entry));
 						scene.Sources.push_back(&node);
 						scene.Worlds.push_back(world);
@@ -296,7 +369,8 @@ namespace Raven
 							child.Mesh = true;
 							const auto* material = node.mesh->primitives[primitive].material;
 							child.Material = material ? static_cast<std::int32_t>(material - data.materials) : -1;
-							scene.Parts.push_back({ child.Path, &node, primitive, world });
+							scene.Parts.push_back({ child.Path, { { &node, primitive }, {} }, static_cast<std::size_t>(self),
+								child.Material, world });
 							scene.Nodes.push_back(std::move(child));
 							scene.Sources.push_back(nullptr);
 							scene.Worlds.push_back(world);
@@ -314,6 +388,7 @@ namespace Raven
 			}
 			if (requireMesh && scene.Parts.empty())
 				GltfError(path, "it has no mesh");
+			AttachLods(scene);
 			return scene;
 		}
 
@@ -430,8 +505,9 @@ namespace Raven
 		}
 
 		// `transform` maps the primitive's vertices (in the engine's axes) to the space the decode stores them in, so
-		// each inverse bind matrix becomes one from stored vertices to its joint.
-		PrimitiveSkin BindPrimitive(const cgltf_node& node, const Matrix& transform, const Scene& scene, const Joints& joints,
+		// each inverse bind matrix becomes one from stored vertices to its joint. `place` is the node whose place it takes:
+		// its own, or for a LOD the full mesh's.
+		PrimitiveSkin BindPrimitive(const cgltf_node& node, const cgltf_node& place, const Matrix& transform, const Scene& scene, const Joints& joints,
 			SkinPaletteBuilder& palette, const std::filesystem::path& path)
 		{
 			PrimitiveSkin result;
@@ -452,7 +528,7 @@ namespace Raven
 				return result;
 			}
 			// A static node in a skinned merge follows its nearest joint, as it would as that joint's child.
-			for (const auto* parent = &node; parent; parent = parent->parent)
+			for (const auto* parent = &place; parent; parent = parent->parent)
 				if (const auto joint = joints.Index.find(parent); joint != joints.Index.end())
 				{
 					const auto inverseBind = InverseAffine(scene.Worlds[joints.Nodes[joint->second]], path);
@@ -502,6 +578,8 @@ namespace Raven
 		{
 			std::vector<ColorVertex> Vertices;
 			std::vector<SkinVertex> Skin;
+			// Where each version begins: the full mesh at 0, then its LODs.
+			std::vector<std::size_t> Starts;
 		};
 
 		// Appends one primitive as unwelded triangles in the space `transform` maps to, and reports whether
@@ -628,7 +706,8 @@ namespace Raven
 		ModelMesh Weld(Corners& corners, std::vector<SkinJoint> palette)
 		{
 			ModelMesh mesh;
-			mesh.Indices.reserve(corners.Vertices.size());
+			std::vector<std::uint32_t> indices;
+			indices.reserve(corners.Vertices.size());
 			const bool skinned = !corners.Skin.empty();
 			struct Key
 			{
@@ -660,34 +739,52 @@ namespace Raven
 					if (skinned)
 						mesh.Skin.push_back(corners.Skin[corner]);
 				}
-				mesh.Indices.push_back(found->second);
+				indices.push_back(found->second);
 			}
+			SplitLods(mesh, indices, corners.Starts);
 			if (skinned)
 				mesh.Palette = std::move(palette);
 			return mesh;
 		}
 
-		// The parts with the transforms that place their vertices; skinned when any of their nodes is.
+		// The parts with the transforms that place their vertices, in full and then once for each LOD any of them has;
+		// skinned when any of their nodes is.
 		ModelMesh BuildMesh(const cgltf_data& data, const Scene& scene, const std::vector<std::pair<const Part*, Matrix>>& parts,
 			const std::filesystem::path& path)
 		{
-			const bool skinned = std::any_of(parts.begin(), parts.end(), [](const auto& part) { return HasSkin(*part.first->Node); });
+			const bool skinned = std::any_of(parts.begin(), parts.end(), [](const auto& part) { return HasSkin(*part.first->Versions.Full.Node); });
 			std::optional<Joints> joints;
 			if (skinned)
 				joints = FindJoints(data, scene, path);
 			SkinPaletteBuilder palette;
 			Corners corners;
 			std::size_t triangles = 0;
-			bool allTangents = true;
+			std::vector<PartVersions<DrawnPrimitive>> versions;
 			for (const auto& [part, transform] : parts)
+				versions.push_back(part->Versions);
+			auto lods = LodNumbers(std::span<const PartVersions<DrawnPrimitive>>(versions));
+			lods.insert(lods.begin(), 0);
+			for (const auto lod : lods)
 			{
-				const auto skin = skinned ? BindPrimitive(*part->Node, transform, scene, *joints, palette, path) : PrimitiveSkin{};
-				allTangents = AppendPrimitive(part->Node->mesh->primitives[part->Primitive], transform, skin, corners, triangles,
-					path) && allTangents;
+				const auto start = corners.Vertices.size();
+				corners.Starts.push_back(start);
+				bool allTangents = true;
+				for (const auto& [part, transform] : parts)
+				{
+					const auto& place = *part->Versions.Full.Node;
+					const auto& drawn = part->Versions.At(lod);
+					if (HasSkin(*drawn.Node) != HasSkin(place))
+						GltfError(path, "mesh \"" + NodeName(data, *drawn.Node) + "\" and its full mesh must both have a skin, or neither");
+					// A LOD takes its full mesh's place, wherever the file lays it out.
+					const auto skin = skinned ? BindPrimitive(*drawn.Node, place, transform, scene, *joints, palette, path) :
+						PrimitiveSkin{};
+					allTangents = AppendPrimitive(drawn.Get(), transform, skin, corners, triangles, path) && allTangents;
+				}
+				// glTF prescribes MikkTSpace tangents when a mesh does not bring its own. Each version's apart: a LOD shares
+				// edges with the full mesh.
+				if (!allTangents)
+					GenerateTangents(std::span(corners.Vertices).subspan(start));
 			}
-			// glTF prescribes MikkTSpace tangents when a mesh does not bring its own.
-			if (!allTangents)
-				GenerateTangents(corners.Vertices);
 			return Weld(corners, palette.Take(corners.Skin));
 		}
 
@@ -875,6 +972,15 @@ namespace Raven
 			// The file's own ID: every part merged in model space.
 			for (const auto& entry : scene.Parts)
 				selected.emplace_back(&entry, entry.World);
+		else if (part.starts_with('#'))
+		{
+			// One material's parts, merged the same way.
+			for (const auto& entry : scene.Parts)
+				if (MergedPartPath(entry.Material) == part)
+					selected.emplace_back(&entry, entry.World);
+			if (selected.empty())
+				GltfError(path, "no part of the file has the material of \"" + std::string(part) + "\"");
+		}
 		else
 		{
 			const auto found = std::find_if(scene.Parts.begin(), scene.Parts.end(), [&](const Part& entry) { return entry.Path == part; });
@@ -890,15 +996,36 @@ namespace Raven
 	std::vector<ModelFileNode> ReadGltfNodes(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		const auto document = Load(bytes, path);
-		return Walk(*document, path).Nodes;
+		auto scene = Walk(*document, path);
+		std::vector<ModelFileNode> result;
+		std::vector<std::int32_t> places(scene.Nodes.size(), -1);
+		for (std::size_t index = 0; index < scene.Nodes.size(); ++index)
+		{
+			if (scene.OnlyLods[index])
+				continue;
+			auto& node = scene.Nodes[index];
+			if (node.Parent >= 0)
+				node.Parent = places[static_cast<std::size_t>(node.Parent)];
+			places[index] = static_cast<std::int32_t>(result.size());
+			result.push_back(std::move(node));
+		}
+		return result;
 	}
 
 	std::vector<std::string> ListGltfParts(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		const auto document = Load(bytes, path);
+		const auto scene = Walk(*document, path);
+		for (const auto& problem : scene.Problems)
+			Log(LogLevel::Warning, PathToUtf8(path) + ": " + problem);
 		std::vector<std::string> parts;
-		for (const auto& part : Walk(*document, path).Parts)
+		for (const auto& part : scene.Parts)
 			parts.push_back(part.Path);
+		// The file's own ID already merges a model of one material.
+		const auto materials = PartMaterials(scene.Nodes);
+		if (materials.size() > 1)
+			for (const auto material : materials)
+				parts.push_back(MergedPartPath(material));
 		return parts;
 	}
 

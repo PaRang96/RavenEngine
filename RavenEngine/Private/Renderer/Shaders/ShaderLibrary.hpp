@@ -38,7 +38,7 @@ namespace Raven
 	// compiles the same sources with the same profiles and entry points.
 	enum class ShaderProgram : std::uint8_t
 	{
-		LitVertex, LitFragment, UnlitFragment, NormalsFragment, WireframeFragment,
+		LitVertex, LitFragment, UnlitFragment, NormalsFragment, WireframeFragment, LodsFragment,
 		SpriteVertex, SpriteFragment, Scatter, Cull, Skinning, DebugLineVertex, DebugLineFragment, OverlayVertex,
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,

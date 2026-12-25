@@ -8,6 +8,7 @@
 #include "Raven/Renderer/Overlay.hpp"
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Renderer/MeshHandle.hpp"
+#include "Raven/Renderer/MeshLod.hpp"
 #include "Raven/Renderer/SceneLighting.hpp"
 #include "Raven/Renderer/RenderView.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
@@ -66,9 +67,9 @@ namespace Raven
 
 		// Managed resources are borrowed only while their owner holds the handle. Release invalidates
 		// the handle immediately; submitted GPU work retains the required native resources. A skinned
-		// mesh brings joints and weights for every vertex.
+		// mesh brings joints and weights for every vertex; a mesh with simpler LODs draws them where they look the same.
 		RAVEN_API MeshHandle CreateManagedMesh(std::span<const ColorVertex> vertices,
-			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {});
+			std::span<const std::uint32_t> indices, std::span<const SkinVertex> skin = {}, const MeshLods& lods = {});
 		RAVEN_API TextureHandle CreateManagedTexture(const TextureDesc& description, TextureUse use = TextureUse::Content);
 		// A material shader's pipeline (docs/RenderingContentDesign.md, B0 contract 7): returns the key that
 		// draws with it, the same for one asset across its reloads. The pipeline is built before the next

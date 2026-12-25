@@ -7,7 +7,7 @@ RavenEngine v1 is a **cross-platform C++23 game engine on Vulkan** with:
 1. **Cross-platform runtime:** Windows, Linux and macOS run the same scenes, assets and game code through shared interfaces.
 2. **ECS:** game state lives in a data-oriented entity/component registry that game systems iterate efficiently.
 3. **Hot reload:** game code, shaders and assets reload during play, keep compatible state, and recover from failed edits.
-4. **High performance at scale:** a GPU-driven renderer draws tens of thousands of dynamic objects at interactive frame rates.
+4. **High performance at scale:** a GPU-driven renderer draws tens of thousands of dynamic objects at interactive frame rates. For characters the target is 5,000 animated units fighting at 60 FPS on the minimum-spec laptop, with 10,000 as the goal (owner, 2026-12-25; [Crowds](#crowds)).
 
 ECS and hot reload are joint design goals. Component values are retained by the host as plain bytes, so reloadable game code can be replaced without losing the world. Fast iteration means shortening the edit → build → observe loop. Games are authored with code and data files in v1. A full visual editor is outside v1, but ownership boundaries must allow future editor and play sessions.
 
@@ -53,7 +53,7 @@ The owner reviewed the "decide now" items of [FutureDecisions.md](docs/FutureDec
 | 18 | No 2D work (M6B 2D-run decision; decided 2026-11-26) | "We can make things in 2D, but no value for now." No 2D run, no 2D sample and no 2D-only feature. The Courtyard sample and the 2D-only `Collision2D` helpers are removed with the review amendments (the public header in the contract-hash commit). Sprites stay as 3D world quads, with the overlay and UI; M6B's B1 becomes a Samples Gallery sprite baseline. | Review amendments, M6B |
 | 19 | Performance off the laptop (2026-11-26 assessment Q11, FD-39; decided 2026-11-26) | Budgets are enforced only on the minimum-spec Windows laptop. On macOS and Linux, M4 checks that the samples run at interactive rates and records the numbers, with no budget gate. Per-OS targets can be set later from those numbers. | M4 |
 | 20 | CMake floor (2026-11-26 assessment AA2-BLD-01; decided 2026-11-27) | Every CMake file requires 3.28, the version Ubuntu 24.04 LTS ships, so local builds, CI and every OS build Raven under the same policies; CMake has no LTS releases of its own. The 3.24 paths and `CMP0141` guards are gone, CI prints its CMake version, and the Windows machines use Visual Studio's bundled CMake. |
-| 21 | Platforms (owner, 2026-11-27, joint review; amended by the owner 2026-12-10) | *Amended 2026-12-10: work is built on macOS first, to save energy, and Windows follows; budgets, speed and acceptance are measured on Windows (planning decision 19). Each change reaches Windows through a pull request, whose Windows CI builds it with MSVC and runs the CPU tests; Windows GPU checks run when the owner measures there. Windows-only code written on the Mac is checked there at the next measurement.* Originally: Windows is the head platform: every milestone is built, measured and accepted on Windows first. Other platforms follow, so platform-specific code is only ever encapsulated behind Raven's platform interfaces (`Platform/<OS>/`, backends selected in CMake), and macOS and Linux catch up by implementing those interfaces, never by changing shared code. The owner decides platform direction; everything else in the joint review that is technical is delegated. The layer's shape (owner, 2026-11-27, option C of [PlatformLayerDesign.md](docs/PlatformLayerDesign.md)): named areas in `Raven::Platform`, a constexpr capabilities header per OS, Windows/Mac/Linux/Posix/Fallback folders selected only by `RavenPlatform.cmake`, a CI check that keeps OS macros and headers inside `Platform/`, and a port contract table, after reviewing Unreal's HAL, Godot's platform ports and O3DE's PAL. | Every milestone; M4 |
+| 21 | Platforms (owner, 2026-11-27, joint review; amended by the owner 2026-12-10) | *Amended 2026-12-10: work is built on macOS first, to save energy, and Windows follows; budgets, speed and acceptance are measured on Windows (planning decision 19). Each change reaches Windows through a pull request, whose Windows CI builds it with MSVC and runs the CPU tests; Windows GPU checks run when the owner measures there. Windows-only code written on the Mac is checked there at the next measurement.* Originally: Windows is the head platform: every milestone is built, measured and accepted on Windows first. Other platforms follow, so platform-specific code is only ever encapsulated behind Raven's platform interfaces (`Platform/<OS>/`, backends selected in CMake), and macOS and Linux catch up by implementing those interfaces, never by changing shared code. The owner decides platform direction; everything else in the joint review that is technical is delegated. The layer's shape (owner, 2026-11-27, option C of [PlatformLayerDesign.md](docs/PlatformLayerDesign.md)): named areas in `Raven::Platform`, a constexpr capabilities header per OS, Windows/Mac/Linux/Posix/Fallback folders selected only by `RavenPlatform.cmake`, a CI check that keeps OS macros and headers inside `Platform/`, and a port contract table, after reviewing Unreal's HAL, Godot's platform ports and O3DE's PAL. *For Crowds (owner, 2026-12-25): its drawing and battle steps are built on Windows first and its simulation steps on the Mac first ([Crowds](#crowds), decision 5).* | Every milestone; M4 |
 
 ## Not in v1 (2026-11-26)
 
@@ -292,14 +292,72 @@ The first editor milestone (the owner's order after M8: editor, global illuminat
 
 The second item of the owner's order after M8. Probe grids updated every frame and traced through a coarse voxel copy of the scene, so one path runs on every GPU, the Mac included, with hardware ray tracing kept as a later accelerator; diffuse bounce first. GI-A to GI-E, the budgets, the Mac's frame-rate guard and its numbers before GI: [GlobalIlluminationDesign.md](docs/GlobalIlluminationDesign.md). Its place against M10 is decided at M9's joint review (ED-B).
 
+### Crowds · *decided 2026-12-25 as the next milestone; the design note comes first (CR0)*
+
+The milestone that owns the unit target from end to end: 5,000 animated units fighting at 60 FPS on the minimum-spec laptop at 2560 × 1440, high quality, GI on, with 10,000 as the goal (owner, 2026-12-25). Today 5,000 Knights that only walk in place take 61.5 ms a frame. It takes over the scale part of skeletal animation (A6 to A8 and AN-D (b)'s unit row), the crowd backend FD-47 left for a later milestone, level of detail for every mesh, and the shadow and GI rules for small moving objects. It goes before the rest of skeletal animation. Design note: [CrowdsDesign.md](docs/CrowdsDesign.md) (draft).
+
+Owner decisions (2026-12-25, settled one at a time):
+
+| # | Topic | Decision |
+| --- | --- | --- |
+| 1 | Order | Crowds is the next milestone, ahead of blending and attachments (A4, A5) and the editor's panels (M10). |
+| 2 | Done | The exit below: reinforcements hold 5,000 fighting, both camera views, the slowest 1% of frames within 20 ms, and a 10,000 run that is recorded only. |
+| 3 | GI | Crowd and far units receive bounced light but stay out of GI's voxel copy; large movers and units near the camera stay in; a mesh setting overrides. Box stand-ins are built only if CR4's with-and-without comparison shows the owner a problem. |
+| 4 | Variety | Designed for eight unit types on screen at once, the heaviest about 6,000 triangles with up to 60 joints. The pose cache has a size limit from the start, and one run with mixed types is recorded. Riders, mounts and heavier units wait for content that needs them. |
+| 5 | Machines | The drawing and battle steps (CR0 to CR4, CR8, CR9) are built on Windows first; the simulation steps (CR5 to CR7) on the Mac first, each with one laptop run for its timing. Budgets and acceptance stay on the laptop. |
+| 6 | The LODs' library | meshoptimizer 1.3 (MIT); the owner approved the download with CR2 on 2026-12-25. |
+| 7 | The machine for 10,000 | Open: decided from CR9's numbers. |
+| 8 | Build mode | Built directly with one joint review at the end, by the assistant (owner, 2026-12-25: "next pieces will be built by you", replacing the same day's "the implementation phase will be done with my own team"). |
+
+Direction: cost follows what is on screen and what differs, not the number of units. Simpler versions of a mesh (LODs) are made at import, or by an artist, and picked on the GPU per view by size on screen ([what a LOD is](docs/CrowdsDesign.md#what-a-lod-is)). Units are drawn in three tiers (hero, crowd, far); crowd and far units share cached poses and draw as instances. Small moving units receive bounced light but stay out of GI's voxel copy. Movement runs on a data-oriented, repeatable crowd backend behind `MoverComponent`; combat rules stay game code over batched engine queries.
+
+- [x] CR0: the design note and the owner's decisions; the Battle scene and its harness, with today's numbers recorded. *Built 2026-12-25 ([record](docs/CrowdsDesign.md#5-the-battle-scene-and-its-harness-cr0)); a specialist's answers are still welcome.*
+- [x] CR1: one run of the frozen 5,000 at about 400 and about 120 triangles, to confirm that cost follows triangles. *Passed 2026-12-25 ([results](docs/CrowdsDesign.md#1-first-results)).*
+- [x] CR2: LODs and merged parts at import; the LOD picked on the GPU per view; artist-made LODs. *Built 2026-12-25, gate passed, look accepted by the owner ([record](docs/CrowdsDesign.md#6-cr2-lods-built-2026-12-25)).*
+- [ ] CR3: the pose cache and the three tiers; compact skinning output.
+- [ ] CR4: the shadow rule for small casters; crowd units out of GI's copy. *Stage 1 exit: the Battle scene without simulation inside every GPU row below.*
+- [ ] CR5: the crowd backend, as a CPU benchmark first (beside CR2 to CR4), then behind `MoverComponent`.
+- [ ] CR6: group paths on a walkable grid; the ground-height query.
+- [ ] CR7: batched range and nearest queries, events on the step for cached poses, orders through the input stream. *Stage 2 exit: one step within 3.5 ms; the battle repeats exactly in the determinism check.*
+- [ ] CR8: the Battle sample (a measuring harness, as Arena is); selection and picking for crowd units.
+- [ ] CR9: measurements, the exit check, and one run at 10,000.
+
+**Frame budget for the Battle scene** (slow frames, Fifo; GPU and CPU run at the same time, so each must fit by itself). From now on every milestone's exit measures this scene beside the 50k field.
+
+| GPU | Budget | 5,000 walking Knights today (typical) |
+| --- | --- | --- |
+| Skinning: pose cache fills and hero units | 0.8 ms | 15.6 ms |
+| Depth and scene | 5.5 ms | 22.6 ms |
+| Sun shadows | 2.0 ms | 15.0 ms |
+| GI: voxel copy | 0.5 ms | 3.2 ms (slow frames 24.0) |
+| GI: probes and reflections | 2.0 ms | not split out |
+| Local lights, ambient occlusion, fog, bloom, outlines, anti-aliasing, output, UI | 2.0 ms | not split out |
+| Reserve | 1.2 ms | — |
+| Total | 14.0 ms | about 60 ms |
+
+| CPU, frame thread | Budget |
+| --- | --- |
+| Simulation, one step (movement 1.5, combat rules 1.5, physics and the rest 0.5) | 3.5 ms |
+| Animation: steps, poses in use, hero units | 1.0 ms |
+| World transforms and render-world sync | 1.0 ms |
+| Frame preparation and recording | 1.5 ms |
+| UI, audio, everything else | 1.0 ms |
+| Total with one step / with two steps in a catch-up frame | 8.0 ms / 11.5 ms |
+
+Today's CPU preparation for the 5,000 Knights is 23.1 ms. Units add at most 0.5 GB of graphics memory (today about 2.2 GB).
+
+**Exit:** two armies of 2,500 Knights fight for one minute on the laptop at 2560 × 1440, high, shadows and GI on, Fifo, with reinforcements keeping 5,000 alive and fighting throughout. Measured once from the high view over the whole battle and once close to a few units. Slow frames (the slowest 5% start here) stay within 16.6 ms, and the slowest 1% within 20 ms. Every budget row is recorded. The battle gives the same result twice. The 50k field, Overlook and Hall show no regression. The Knight's mesh levels were made with no hand work. One run at 10,000 units is recorded and is not a pass condition.
+
 ### Skeletal animation · *decided 2026-12-20 (AN-A to AN-G, the recommendations); in v1*
 
 The third item of the owner's order after M8. Decided (owner, 2026-12-20, "Approve the recommendations"): skinned characters with blending, root motion, events and attachments (AN-A (b)); skinning once per frame in compute before culling, so every pass draws characters as ordinary meshes and the 128-byte record and the lit vertex interface stay (AN-B (b), B0 contract 3); ACL for compression and sampling with Raven's own runtime for blending, masks, root motion and events (AN-C (c), owner: "ACL accepted", replacing ozz-animation the same day); RPG and RTS scale with level of detail (AN-D (b)); a text animation-graph asset that reloads while running (AN-E (b)). Built directly, Mac first, with one joint review (AN-G (a)). The approval moved skeletal animation into v1, amending decision 10. Steps A0 to A8, budgets and exit checklist: [SkeletalAnimationDesign.md](docs/SkeletalAnimationDesign.md).
 
+*Changed 2026-12-25 with [Crowds](#crowds) (owner: "yes. crowds next"):* A1 to A3 are built. Scale (A6 to A8 as written, and AN-D (b)'s 2,000-unit row with its budgets, which the 2,000 Knights missed by measurement) moves to Crowds. What stays here follows Crowds: A4 (blending and the animation graph) and A5 (attachments, the editor), then its own measurement and exit, set when it resumes (suggested: character scale, 50 characters of up to 150 joints near the camera, AN-D (a)).
+
 ## Out of scope for v1
 
-A full visual editor, arbitrary C++ state migration beyond field-level component migration, generalized plugin loading, particle/VFX systems, a render graph, and simultaneous multi-view rendering (unless M3 needs one).
+Arbitrary C++ state migration beyond field-level component migration, generalized plugin loading, particle/VFX systems, and simultaneous multi-view rendering. The render graph was built in M8, and the editor is under way in M9 and M10. Not planned, with a trigger: meshlets and impostors, if the 10,000-unit run of Crowds shows the far tier needs them.
 
 ## Collision and physics
 
-3D collision and physics come from Jolt Physics in M6C ([FD-32](docs/GameServicesDesign.md#fd-32--collision-and-physics)). 2D collision is not planned (planning decision 18); Courtyard's swept XZ helpers are removed with it. Crowd movement and navigation for many units are a later milestone ([FD-47](docs/GameServicesDesign.md#fd-47--movement-and-control)).
+3D collision and physics come from Jolt Physics in M6C ([FD-32](docs/GameServicesDesign.md#fd-32--collision-and-physics)). 2D collision is not planned (planning decision 18); Courtyard's swept XZ helpers are removed with it. Crowd movement and navigation for many units are built in [Crowds](#crowds), steps CR5 and CR6 ([FD-47](docs/GameServicesDesign.md#fd-47--movement-and-control)).

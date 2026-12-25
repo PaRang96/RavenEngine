@@ -132,6 +132,8 @@ namespace Raven
 		void Submitted(const Selection& selection) noexcept;
 		// The selected cells' box as culling planes (x, y, z, w), inside where dot + w >= 0.
 		std::array<Vec4, 6> GetCullPlanes(const Selection& selection) const noexcept;
+		// Metres along a voxel's side in a level.
+		static float VoxelSize(std::uint32_t level) noexcept;
 		// Each level's corner and voxel size as the frame sees it, with this frame's selection in place: the frame
 		// uniform's VoxelLevels.
 		std::array<Vec4, Levels> GetLevels(const std::optional<Selection>& selection) const noexcept;
@@ -189,7 +191,6 @@ namespace Raven
 		};
 		struct ViewPipeline;
 
-		static float VoxelSize(std::uint32_t level) noexcept;
 		// Where level's corner should be for view: where it is while the view's anchor for it stays within a step of its
 		// centre, otherwise around that point on the step grid.
 		Vec3 PlaceLevel(std::uint32_t level, const GlobalIlluminationView& view) const noexcept;

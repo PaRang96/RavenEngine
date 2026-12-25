@@ -3,6 +3,7 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
 #include "Assets/ManagedAsset.hpp"
+#include "Assets/MeshLods.hpp"
 #include "Assets/ImageSource.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/ImporterVersions.hpp"
@@ -130,7 +131,7 @@ namespace Raven
 		// (FD-23). The file's bytes are kept with the result, moved rather than copied, so a large file is not held twice
 		// while it decodes.
 		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path, AssetKind kind,
-			const std::string& part = {}, std::stop_token stop = {})
+			const std::string& part = {}, const LodSettings& lods = {}, std::stop_token stop = {})
 		{
 			DecodedAsset result;
 			result.Bytes = std::move(file);
@@ -143,7 +144,11 @@ namespace Raven
 				// Compressed here, on the loader, from the samples and its own file's skeleton (T3).
 				result.Data = MakeAnimationClip(ReadModelSkeleton(bytes, path), DecodeModelClip(bytes, path, part));
 			else if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
-				result.Data = DecodeModelMesh(bytes, path, part);
+			{
+				auto mesh = DecodeModelMesh(bytes, path, part);
+				BuildMeshLods(mesh, lods);
+				result.Data = std::move(mesh);
+			}
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
 				result.Data = Images::DecodeTextureImage(bytes, path);
 			else if (extension == ".hdr")
@@ -215,6 +220,7 @@ namespace Raven
 			std::filesystem::path Source;
 			AssetKind Kind = AssetKind::Unknown;
 			std::string Part;
+			LodSettings Lods;
 			std::optional<DecodedAsset> Decoded;
 			std::string Error;
 			double DecodeMs = 0.0;
@@ -240,7 +246,7 @@ namespace Raven
 			const auto start = std::chrono::steady_clock::now();
 			try
 			{
-				load.Decoded = DecodeAsset(ReadAsset(load.Source), load.Source, load.Kind, load.Part);
+				load.Decoded = DecodeAsset(ReadAsset(load.Source), load.Source, load.Kind, load.Part, load.Lods);
 			}
 			catch (const std::exception& error)
 			{
@@ -328,11 +334,12 @@ namespace Raven
 			const auto& record = result->Record;
 			result->Source = ResolveAssetPath(Root, record.SourcePath);
 			if (!decoded)
-				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part);
+				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part, record.Lods);
 			if (record.Kind == AssetKind::Mesh)
 			{
 				const auto& mesh = std::get<ModelMesh>(decoded->Data);
-				result->Mesh = Renderer.CreateManagedMesh(mesh.Vertices, mesh.Indices, mesh.Skin);
+				result->Mesh = Renderer.CreateManagedMesh(mesh.Vertices, mesh.Indices, mesh.Skin,
+					{ mesh.Lods, mesh.LodIndices });
 				if (!mesh.Skin.empty())
 					result->Skin = std::make_shared<const ModelSkin>(MakeModelSkin(mesh));
 			}
@@ -386,10 +393,10 @@ namespace Raven
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
 					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky : ImporterVersion::Png, ReadAsset,
-					[kind = record.Kind, part = record.Part](std::span<const std::byte> bytes, const std::filesystem::path& path,
+					[kind = record.Kind, part = record.Part, lods = record.Lods](std::span<const std::byte> bytes, const std::filesystem::path& path,
 						std::stop_token stop)
 					{
-						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, kind, part, stop);
+						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, kind, part, lods, stop);
 					}, std::move(decoded->Bytes), false, result->BytesHash, std::move(decoded->Inputs),
 					std::move(decoded->InputContents));
 				Log(LogLevel::Info, "Watching asset " + id.ToString() + " " + PathToUtf8(result->Source));
@@ -497,6 +504,7 @@ namespace Raven
 		load->Source = source;
 		load->Kind = kind;
 		load->Part = asset->Record.Part;
+		load->Lods = asset->Record.Lods;
 		m_Impl->Loads.push_back({ asset, load });
 		auto job = std::make_unique<LoadJob>(LoadJob{ load, m_Impl->Tracker });
 		m_Impl->Tracker->Running.fetch_add(1, std::memory_order_relaxed);
@@ -545,7 +553,7 @@ namespace Raven
 					throw std::invalid_argument("Cannot change a live asset's type: " + id.ToString());
 				const auto color = record.Kind == AssetKind::Texture ? catalog.GetTexture({ id }).ColorSpace : current->ColorSpace;
 				if (record.SourcePath != current->Record.SourcePath || record.Part != current->Record.Part ||
-					color != current->ColorSpace)
+					record.Lods != current->Record.Lods || color != current->ColorSpace)
 					update.m_Impl->Changes.push_back({ current, m_Impl->Load(catalog, id) });
 			}
 		return update;

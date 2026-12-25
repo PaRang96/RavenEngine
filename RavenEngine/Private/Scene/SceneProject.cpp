@@ -104,12 +104,20 @@ namespace Raven
 					throw std::runtime_error("expected source path");
 				const auto& kind = *FindAssetKindByKeyword(keyword);
 				std::string part;
-				if (!kind.NameKey.empty() && input >> setting)
+				LodSettings lods;
+				bool more = !kind.NameKey.empty() && input >> setting;
+				if (more && setting == kind.NameKey)
 				{
-					if (setting != kind.NameKey || !(input >> std::quoted(part)) || part.empty())
+					if (!(input >> std::quoted(part)) || part.empty())
 						throw std::runtime_error("expected " + std::string(kind.NameKey) + " \"<name>\" after the path");
+					more = static_cast<bool>(input >> setting);
 				}
-				result.Catalog.Register({ id, kind.Kind, PathFromUtf8(source), part });
+				// A mesh's record also carries its model's LOD setting (docs/CrowdsDesign.md, CR2).
+				if (more && kind.Kind == AssetKind::Mesh && setting == "lods")
+					lods = ReadLodSettings(input);
+				else if (more)
+					throw std::runtime_error("expected " + std::string(kind.NameKey) + " \"<name>\" after the path");
+				result.Catalog.Register({ id, kind.Kind, PathFromUtf8(source), part, lods });
 			}
 		};
 		while (std::getline(file, line))
@@ -223,7 +231,7 @@ namespace Raven
 					result.Catalog.Register(TextureAssetDesc{ asset.Id, asset.Source,
 						asset.ColorSpace.value_or(TextureColorSpace::SRGB) });
 				else
-					result.Catalog.Register({ asset.Id, asset.Kind, asset.Source, asset.Part });
+					result.Catalog.Register({ asset.Id, asset.Kind, asset.Source, asset.Part, asset.Lods });
 			}
 		}
 		// The ordered scenes first, then any other scene in path order, so every scene can be opened.

@@ -3,6 +3,7 @@
 #include "Raven/Core/Api.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/ColorVertex.hpp"
+#include "Raven/Renderer/MeshLod.hpp"
 #include "Raven/Renderer/SkinVertex.hpp"
 
 #include <array>
@@ -32,7 +33,12 @@ namespace Raven
 	struct ModelMesh
 	{
 		std::vector<ColorVertex> Vertices;
+		// The full mesh.
 		std::vector<std::uint32_t> Indices;
+		// Its simpler LODs, each simpler than the one before, and their indices one after another. Decoders read the
+		// ones the artist made (ModelLods.hpp); BuildMeshLods makes them where there are none, and finishes both.
+		std::vector<MeshLod> Lods;
+		std::vector<std::uint32_t> LodIndices;
 		// A skinned mesh's influences, one per vertex, and the joints they name (at most MaxSkinPalette); both
 		// empty for a static mesh.
 		std::vector<SkinVertex> Skin;
@@ -147,6 +153,13 @@ namespace Raven
 		std::int32_t Material = -1;
 	};
 
+	// The part that merges everything in one material of a model file with several (docs/CrowdsDesign.md, CR2), beside the
+	// nodes' own in the sidecar's part table; -1 for what has none. No node's path starts with '#'. File format; never
+	// change.
+	RAVEN_API std::string MergedPartPath(std::int32_t material);
+	// The materials of a file's parts in the file's order, each once.
+	std::vector<std::int32_t> PartMaterials(std::span<const ModelFileNode> nodes);
+
 
 	// The limits every model format shares (owner decision Q1, 2026-12-02; docs/AssetSystem.md lists them for
 	// designers). Shipped games decode models at load too (no content cook), so these bound players' memory.
@@ -163,7 +176,7 @@ namespace Raven
 	RAVEN_API ModelMesh DecodeModelMesh(std::span<const std::byte> bytes, const std::filesystem::path& path,
 		std::string_view part = {});
 	RAVEN_API std::vector<ModelFileNode> ReadModelNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
-	std::vector<std::string> ListModelParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	RAVEN_API std::vector<std::string> ListModelParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	// The file's skeleton; no joints for a file without bones.
 	RAVEN_API ModelSkeleton ReadModelSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	// The names of the file's animations, in file order; a repeated name gets "#2", as nodes do.

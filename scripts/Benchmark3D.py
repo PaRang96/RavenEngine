@@ -8,6 +8,7 @@ import math
 import re
 from pathlib import Path
 import runpy
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -46,6 +47,37 @@ SHOWCASE = {
     "Overlook": "4a40e415-d516-4327-b91a-e9929d85f293",
     "Hall": "3c98e81c-66cb-472d-96a2-cf97d1bf1e36",
 }
+# The Battle scene's two cameras (docs/CrowdsDesign.md, CR0), generated into each report and never into Content.
+BATTLE = {
+    "high": "b1d5a0a4-6b0e-4c52-9a3f-5b7e0c2f41d8",
+    "close": "e7c94f1b-28d6-4f7a-8e05-91a3d6b8c270",
+}
+BATTLE_UNITS = 5000
+# The units keep their places, so the meshes in view change by under 0.1% while the camera stands still; a key or a
+# mouse drag that reaches the window moves it. Widen this when the units start to move (CR5).
+BATTLE_VIEW_DRIFT = .01
+# The Battle scene's frame budget on slow frames, in ms (ROADMAP.md, Crowds). A GPU row adds up its passes within
+# each frame; passes no row names, a new one included, count in the last row.
+BATTLE_GPU_BUDGET = (
+    ("Skinning", ("Skinning",), .8),
+    ("Depth and scene", ("Depth", "Scene"), 5.5),
+    ("Sun shadows", ("Shadows",), 2.0),
+    ("GI: voxel copy", ("Voxels",), .5),
+    ("GI: probes and reflections", ("Probes", "Probe light", "Reflections"), 2.0),
+)
+BATTLE_GPU_REST = 2.0
+BATTLE_GPU_TOTAL = 14.0
+BATTLE_CPU_BUDGET = (
+    ("Simulation", lambda row: row["gameplay_ns"], 3.5),
+    ("Animation", lambda row: row["animation_ns"], 1.0),
+    ("Transforms and render-world sync", lambda row: row["scene_gather_ns"] - row["animation_ns"], 1.0),
+    ("Preparation and recording", lambda row: row["render_prepare_ns"] + row["record_submit_ns"], 1.5),
+)
+BATTLE_CPU_REST = 1.0
+BATTLE_CPU_TOTAL = 8.0
+# The frame itself: the slowest 5% start within the first, the slowest 1% within the second (ROADMAP.md, Crowds, Exit).
+BATTLE_FRAME = 16.6
+BATTLE_FRAME_WORST = 20.0
 EXTENT = 1280, 720
 RATE = .65
 RELEASE = host.RELEASE
@@ -177,7 +209,7 @@ def configure_app(app, count, watching, animated):
 
 # F7's order (Private/Core/GameSession.cpp).
 VIEWS = ("shaded", "unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
-         "overdraw", "voxels", "probes", "reflections", "indirect light", "without GI", "probe age")
+         "overdraw", "voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "LODs")
 
 
 def select_view(app, view):
@@ -353,8 +385,8 @@ def sprite_profile(executable, directory, count, seconds):
     return result
 
 
-def showcase_profile(executable, directory, name, seconds, place, options):
-    with SMOKE["run_sample"](executable, directory, ["--scene", SHOWCASE[name], "--no-watch", *options]) as app:
+def showcase_profile(executable, directory, name, seconds, place, options, scene=None):
+    with SMOKE["run_sample"](executable, directory, ["--scene", scene or SHOWCASE[name], "--no-watch", *options]) as app:
         place(app)
         app.marker(f"Loaded level '{name}.ravenscene'".encode())
         time.sleep(1.5)
@@ -373,20 +405,82 @@ def showcase_profile(executable, directory, name, seconds, place, options):
               "visible_meshes": sorted({row["visible_meshes"] for row in window}),
               "fps": round(len(intervals) * 1e9 / sum(intervals), 2), "frame": distribution(intervals),
               "cpu_preparation": distribution(row["work_ns"] - wait for row, wait in zip(window, waits)),
-              "gpu": distribution(gpu), "gpu_samples": len(gpu), "passes": pass_times(directory, frames, window), **render_sizes(frames, window)}
+              "gpu": distribution(gpu), "gpu_samples": len(gpu), "passes": pass_times(directory, frames, window), **render_sizes(frames, window),
+              "start_ns": start, "end_ns": end}
     (directory / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def pass_rows(directory, frames, window):
+    """For each frame of window that has GPU times, each render-graph pass's time by the name the renderer logged."""
+    names = re.findall(r"Render graph passes: (.*)", (directory / "run.log").read_text(encoding="utf-8", errors="replace"))
+    check(names, "The renderer logged no pass names")
+    columns = {name.strip(): f"gpu_pass_{index}_ns" for index, name in enumerate(names[-1].split(","))}
+    timed = {row["gpu_frame_ns"]: row for row in frames if row["gpu_frame_ns"]}
+    rows = [timed[row["start_ns"]] for row in window if row["start_ns"] in timed]
+    return [{name: row[column] for name, column in columns.items()} for row in rows]
 
 
 def pass_times(directory, frames, window):
     """Each render-graph pass's GPU time over window, by the names the renderer logged, so a new pass (global
     illumination next) is compared with the frame it joins. A pass with no written time is None."""
-    names = re.findall(r"Render graph passes: (.*)", (directory / "run.log").read_text(encoding="utf-8", errors="replace"))
-    check(names, "The renderer logged no pass names")
-    timed = {row["gpu_frame_ns"]: row for row in frames if row["gpu_frame_ns"]}
-    rows = [timed[row["start_ns"]] for row in window if row["start_ns"] in timed]
-    return {name.strip(): written_distribution(row[f"gpu_pass_{index}_ns"] for row in rows)
-            for index, name in enumerate(names[-1].split(","))}
+    rows = pass_rows(directory, frames, window)
+    check(rows, "No frame has GPU pass times")
+    return {name: written_distribution(row[name] for row in rows) for name in rows[0]}
+
+
+def battle_runtime(report, frozen):
+    """A copy of the built Release runtime with the Battle scenes added. The build runs first, so the copy is never
+    older than the sources."""
+    built = runtime()
+    stage = report / "runtime"
+    with (report / "build.log").open("wb") as output:
+        subprocess.run(["cmake", "--build", "--preset", RELEASE], cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=True)
+        shutil.copytree(built, stage, ignore=shutil.ignore_patterns("*.pdb", "*.ilk", "*.lib", "*.exp", "CMakeFiles",
+                                                                    "GameBuild", "Generated"))
+        for view in BATTLE:
+            subprocess.run([str(host.executable(built, "SamplesTool")), "create-battle",
+                            str(stage / CONTENT / f"Levels/Battle-{view}.ravenscene"), view, *(["frozen"] if frozen else [])],
+                           stdout=output, stderr=subprocess.STDOUT, check=True)
+        with (stage / CONTENT / "Project.ravenproject").open("a", encoding="utf-8", newline="\n") as project:
+            project.writelines(f"scene {scene}\n" for scene in BATTLE.values())
+    return stage
+
+
+def battle_budget(directory, result):
+    """The budget table of one Battle run: (group, row, distribution, budget on slow frames), the frame first."""
+    frames = read_frames(directory / "frames.csv")
+    window = [row for row in frames if result["start_ns"] <= row["start_ns"] < result["end_ns"] and row["presented_ns"]]
+    passes = pass_rows(directory, frames, window)
+    named = {name for _, names, _ in BATTLE_GPU_BUDGET for name in names}
+    # A renamed pass would otherwise move its time to the last row unseen.
+    check(passes and named <= set(passes[0]), "A pass the Battle budget names is missing: " +
+          ", ".join(sorted(named - set(passes[0] if passes else ()))))
+    # A pass without a time is NaN, and the next timed pass includes its time.
+    total = lambda row, names: sum(row[name] for name in names if not math.isnan(row[name]))
+    table = [("Frame", "Interval", result["frame"], BATTLE_FRAME)]
+    table += [("GPU", label, distribution(total(row, names) for row in passes), budget)
+              for label, names, budget in BATTLE_GPU_BUDGET]
+    table.append(("GPU", "Everything else", distribution(total(row, set(row) - named) for row in passes), BATTLE_GPU_REST))
+    table.append(("GPU", "Whole frame", result["gpu"], BATTLE_GPU_TOTAL))
+    work = lambda row: row["work_ns"] - row["fence_wait_ns"] - row["acquire_wait_ns"] - row["present_wait_ns"]
+    table += [("CPU", label, distribution(stage(row) for row in window), budget) for label, stage, budget in BATTLE_CPU_BUDGET]
+    table.append(("CPU", "Everything else", distribution(work(row) - sum(stage(row) for _, stage, _ in BATTLE_CPU_BUDGET)
+                                                         for row in window), BATTLE_CPU_REST))
+    table.append(("CPU", "Whole frame", result["cpu_preparation"], BATTLE_CPU_TOTAL))
+    memory = max(row["gpu_memory_bytes"] for row in window)
+    return table, memory
+
+
+def print_battle(view, result, table, memory):
+    print(f"\nBattle, {view} view at {' x '.join(map(str, result['render_resolution']))}: {result['fps']:.1f} FPS, {result['frames']} frames, "
+          f"{max(result['visible_meshes']):,} meshes seen in {max(result['draw_calls']):,} draws, "
+          f"{memory / 2 ** 30:.2f} GiB of graphics memory")
+    print(f"{'ms':<38}{'typical':>9}{'slow 5%':>9}{'slow 1%':>9}{'budget':>9}")
+    for group, label, times, budget in table:
+        over = times["p95"] > budget or (group == "Frame" and times["p99"] > BATTLE_FRAME_WORST)
+        print(f"{group + ': ' + label:<38}{times['p50']:>9.2f}{times['p95']:>9.2f}{times['p99']:>9.2f}{budget:>9.1f}"
+              f"{'  over' if over else ''}", flush=True)
 
 
 def sprite_budget(report, seconds, repeats):
@@ -506,6 +600,15 @@ def parse_arguments():
     showcase.add_argument("--gi", choices=("on", "off"),
                           help="The engine's --gi switch: off measures the same build without GI (docs/GlobalIlluminationDesign.md, G7); "
                           "passed only when given, so builds from before GI still run")
+    battle = modes.add_parser("battle", help="The Battle scene against its frame budget, in FIFO at the display's native "
+                              "resolution, high, every pixel rendered (docs/CrowdsDesign.md, CR0)")
+    battle.add_argument("label")
+    battle.add_argument("--view", action="append", choices=tuple(BATTLE))
+    battle.add_argument("--seconds", type=float, default=20)
+    battle.add_argument("--repeats", type=int, default=1)
+    battle.add_argument("--frozen", action="store_true", help="The units stand still without skeletons: drawing alone")
+    battle.add_argument("--lod-error", type=float, help="The engine's --lod-error: pixels a simpler LOD may stray, "
+                        "0 for every mesh in full (docs/CrowdsDesign.md, CR2); the tier's own when not given")
     edits = modes.add_parser("gi-edits", help="How fast global illumination follows an edit "
                              "(docs/GlobalIlluminationDesign.md, G8, measurement 4)")
     edits.add_argument("label")
@@ -578,6 +681,35 @@ def run_showcase(args, report):
             "resolution": list(display.pixels), "samples": samples}
 
 
+def run_battle(args, report):
+    check_duration(args)
+    display = host.fastest_display()
+    executable = host.executable(battle_runtime(report, args.frozen), "RavenEngine")
+    samples = []
+    for trial in range(1, args.repeats + 1):
+        for view in args.view or list(BATTLE):
+            for case, options, place in cases(display, ["auto-fifo"], trial):
+                directory = report / f"{view}-{case}"
+                # The budget is for every pixel, so a scale that follows the frame rate must not hide a miss.
+                row = showcase_profile(executable, directory, f"Battle-{view}", args.seconds, place,
+                                       [*options, "--anti-aliasing", "taa", "--quality", "high", "--sharpening", "0.5", "--gi", "on",
+                                        *([] if args.lod_error is None else ["--lod-error", str(args.lod_error)]),
+                                        *render_scale_options("1")], scene=BATTLE[view])
+                check(row["render_resolution"] == list(display.pixels), "The battle was not rendered at every pixel")
+                seen = row["visible_meshes"]
+                check(max(seen) - min(seen) <= BATTLE_VIEW_DRIFT * max(seen), f"The {view} camera moved during the run "
+                      f"({min(seen):,} to {max(seen):,} meshes in view): leave the mouse and keyboard alone and run it again")
+                check(view != "high" or min(seen) >= BATTLE_UNITS, "The high view must see every unit")
+                table, memory = battle_budget(directory, row)
+                facts = native_launch_facts(directory, display, "fifo")
+                samples.append({**sample(f"{view}-{case}", facts, row), "gpu_memory_bytes": memory,
+                                "budget": [{"group": group, "row": label, "ms": times, "budget_ms": budget}
+                                           for group, label, times, budget in table]})
+                print_battle(view, row, table, memory)
+    return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": list(display.pixels),
+            "units": BATTLE_UNITS, "frozen": args.frozen, "lod_error": args.lod_error, "samples": samples}
+
+
 def run_reload(args, report):
     result = hot_reload(report, args.meshes)
     print(json.dumps(result, indent=2), flush=True)
@@ -603,10 +735,10 @@ def run_scale(args, report):
             _, adapter, mode = name.split("-", 2)
             facts = native_launch_facts(report / name, display, mode)
             check(adapter == "auto" or facts["adapter"].lower().startswith(adapter), "Wrong GPU selected")
-            # One indirect command per lit mesh (cube, sphere), one for the opaque demo sprites and one
-            # draw for the blended ones (G5, B0 contract 4); the wireframe view draws the lit commands a
-            # second time as lines (H3).
-            check(row["draw_calls"] == (6 if args.view == "wireframe" else 4), "Unexpected benchmark draw count")
+            # One indirect command per LOD of each lit mesh (the cube has one, the sphere two), one for the
+            # opaque demo sprites and one draw for the blended ones (G5, B0 contract 4, Crowds CR2); the
+            # wireframe view draws the lit commands a second time as lines (H3).
+            check(row["draw_calls"] == (8 if args.view == "wireframe" else 5), "Unexpected benchmark draw count")
             samples.append(sample(name, facts, row))
             print(f"{name}: {row['fps']:.1f} FPS, {row['cpu_under_5_ms_percent']:.1f}% CPU under 5 ms", flush=True)
     return {"label": args.label, "view": args.view, "animation": args.animation, "layout": args.layout,
@@ -729,7 +861,7 @@ def run_gi_edits(args, report):
 
 
 MODES = {"measure": run_measure, "sprites": run_sprites, "showcase": run_showcase, "reload": run_reload,
-         "scale": run_scale, "validate": run_validate, "gi-edits": run_gi_edits}
+         "battle": run_battle, "scale": run_scale, "validate": run_validate, "gi-edits": run_gi_edits}
 
 
 def main():

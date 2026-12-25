@@ -26,6 +26,21 @@ namespace Raven
 		}
 	}
 
+	std::string MergedPartPath(std::int32_t material)
+	{
+		return material < 0 ? std::string("#material/none") : "#material/" + std::to_string(material);
+	}
+
+	std::vector<std::int32_t> PartMaterials(std::span<const ModelFileNode> nodes)
+	{
+		std::vector<std::int32_t> materials;
+		for (const auto& node : nodes)
+			if (node.Mesh && std::find(materials.begin(), materials.end(), node.Material) == materials.end())
+				materials.push_back(node.Material);
+		std::sort(materials.begin(), materials.end());
+		return materials;
+	}
+
 	std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path)
 	{
 		return Files::ReadBinary(path, MaxModelFileBytes);

@@ -172,6 +172,7 @@ namespace Raven
 		pipelines->ShadedCutout = CreateShaded(cutout);
 		pipelines->Unlit = lit(shaders.Unlit, Mode::Fill);
 		pipelines->Normals = lit(shaders.Normals, Mode::Fill);
+		pipelines->Lods = lit(shaders.Lods, Mode::Fill);
 		if (m_Lines)
 			pipelines->Lines = lit(shaders.Wireframe, Mode::Lines);
 		pipelines->Shadow = shadow({});
@@ -1055,6 +1056,16 @@ namespace Raven
 		return offsets;
 	}
 
+	VulkanGpuScene::LodTolerance VulkanFrameRenderer::CameraTolerance(const VulkanDrawQueue& queue) const noexcept
+	{
+		// Metres one pixel covers, at a distance of one metre in perspective and everywhere without it.
+		const float pixel = 2.0f / (std::abs(queue.Projection(1, 1)) * static_cast<float>(m_RenderExtent.height));
+		const float error = m_Quality.LodError * pixel;
+		const bool perspective = queue.Projection(3, 3) == 0.0f;
+		const auto& eye = queue.Frame.CameraPosition;
+		return { { eye.X, eye.Y, eye.Z }, perspective ? 0.0f : error, perspective ? error : 0.0f };
+	}
+
 	void VulkanFrameRenderer::RecordPrepare(const VulkanRenderGraph::PassContext& context) const
 	{
 		const auto commands = context.Commands;
@@ -1066,19 +1077,27 @@ namespace Raven
 		using Kind = VulkanGpuScene::CullKind;
 		std::array<VulkanGpuScene::CullView, VoxelCullView + 1> views{};
 		std::uint32_t viewCount = 0;
-		views[viewCount++] = { VulkanGpuScene::CameraView, planes[0], 6 };
+		const auto& queue = *recording.Queue;
+		const auto cameraTolerance = CameraTolerance(queue);
+		// A simpler LOD may stray this far in the other views, unless every mesh draws in full (CR2).
+		const float shadowTexels = m_Quality.LodError > 0.0f ? ShadowLodError : 0.0f;
+		const float voxelShare = m_Quality.LodError > 0.0f ? VoxelLodError : 0.0f;
+		views[viewCount++] = { VulkanGpuScene::CameraView, planes[0], 6, Kind::Camera, cameraTolerance };
 		for (std::uint32_t cascade = 0; cascade < shadows.Count; ++cascade)
-			views[viewCount++] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade], Kind::Shadow };
+			views[viewCount++] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade], Kind::Shadow,
+				{ .Base = shadowTexels * shadows.TexelSizes[cascade] } };
 		const auto localShadows = m_Lights.GetShadows(context.Slot);
 		for (std::uint32_t light = 0; light < localShadows.size(); ++light)
 			views[viewCount++] = { FirstLocalShadowView + light, planes[FirstLocalShadowView + light],
-				localShadows[light].PlaneCount, Kind::Shadow };
-		// The outlined meshes, within the camera's frustum (V8).
+				localShadows[light].PlaneCount, Kind::Shadow,
+				{ .Eye = localShadows[light].Position, .Slope = shadowTexels * localShadows[light].TexelPerMetre } };
+		// The outlined meshes, within the camera's frustum (V8), at the LODs the camera draws.
 		if (UsesOutlines())
-			views[viewCount++] = { OutlineCullView, planes[0], 6, Kind::Outline };
+			views[viewCount++] = { OutlineCullView, planes[0], 6, Kind::Outline, cameraTolerance };
 		// The meshes in the voxel copy's level being filled, as the camera would draw them (G1).
 		if (recording.Offsets->Voxelized)
-			views[viewCount++] = { VoxelCullView, recording.Offsets->VoxelPlanes, 6, Kind::Camera };
+			views[viewCount++] = { VoxelCullView, recording.Offsets->VoxelPlanes, 6, Kind::Camera,
+				{ .Base = voxelShare * VulkanVoxels::VoxelSize(recording.Offsets->Voxelized->Level) } };
 		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), viewCount));
 		if (m_Recording.Timed)
 			m_Scene.RecordReadback(commands, context.Slot);
@@ -1095,7 +1114,6 @@ namespace Raven
 			dependency.pImageMemoryBarriers = &barrier;
 			vk.PipelineBarrier2(commands, &dependency);
 		};
-		const auto& queue = *recording.Queue;
 		for (std::size_t index = 0; index < queue.Uploads.size(); ++index)
 		{
 			const auto& upload = queue.Uploads[index];
@@ -1307,7 +1325,7 @@ namespace Raven
 			// The shaded pipelines that read what this frame's uniform gives them (G8).
 			const auto variant = static_cast<std::size_t>(GetShadedVariant(recording.View));
 			const auto& filled = view == RenderView::Unlit ? *lit.Unlit : view == RenderView::Normals ? *lit.Normals :
-				overdraw ? *lit.Overdraw : *lit.Shaded[variant];
+				view == RenderView::Lods ? *lit.Lods : overdraw ? *lit.Overdraw : *lit.Shaded[variant];
 			// Shaded ranges draw with their material's pipeline (B0 contract 7); debug views draw every range
 			// with their own engine pipeline.
 			const bool materials = view == RenderView::Shaded || view == RenderView::Wireframe;
@@ -1324,7 +1342,8 @@ namespace Raven
 				if (key.Blend == DrawBlendCutout && overdraw && !UsesMaterialShader(key))
 					return lit.OverdrawCutout.get();
 				return &filled;
-			}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices());
+			}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices(),
+				view == RenderView::Lods ? RAVEN_LOD_VIEW : VulkanGpuScene::CameraView);
 			// The wireframe view draws the same commands again as lines over the shaded image (H3).
 			if (view == RenderView::Wireframe && lit.Lines)
 				m_Scene.RecordDraw(commands, context.Slot, VulkanGpuScene::CameraView, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
