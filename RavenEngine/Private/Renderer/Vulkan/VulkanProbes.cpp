@@ -48,9 +48,8 @@ namespace Raven
 			if (!atlases)
 				result.Buffers.push_back(LocalLightBuffers(1).front());
 			result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_RAY_BINDING, sizeof(Vec4), {} });
-			// The blend reads each probe's state word (G6).
-			if (atlases)
-				result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_STATE_BINDING, sizeof(std::uint32_t), {} });
+			// Each probe's state word: the blend keeps by it (G6), and the trace bounces light only after a first update.
+			result.Buffers.push_back({ RAVEN_PROBE_SET, RAVEN_PROBE_STATE_BINDING, sizeof(std::uint32_t), {} });
 			result.Images = UpdateImages(atlases);
 			result.PushConstantOffsets = { offsetof(Constants, Ranges), offsetof(Constants, Rotation),
 				offsetof(Constants, Settings) };
