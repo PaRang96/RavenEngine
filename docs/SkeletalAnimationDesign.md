@@ -304,5 +304,20 @@ Proposed budgets with (b): animation on the CPU ≤ 1.5 ms on slow frames for th
 | Whole frame | 139 ms; 98 ms before A3, drawing the bind pose | ≤ 16.6 ms |
 
   The recording time is the Mac driver's: each skinned part is an indirect command of its own (18,000 here), and KosmicKrisp walks them one by one on the CPU. Windows' drivers are expected to take them as one call; not measured. A6's shared poses, drawn as instances (AN-D (b), T5), cut all four; merging a unit's parts into one mesh cuts the draws ninefold. The skinning pass's own GPU time is not measured: the Mac's timestamps do not time compute passes, so it waits for Windows (A7).
+- **The 2,000 Knights on Windows (2026-12-25).** The laptop, Release, 2560 × 1440, high, GI on, every Knight on screen; medians, in ms. The rows after the first change one thing each in scratch copies of the scene.
+
+  | 2,000 of | Vertices, triangles each | Draws | FPS | GPU | Skinning | Shadows | Depth and scene | CPU preparation |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | The Knight as it is | 6,235, 5,800 | 18,031 | 28 | 23.4 | 5.3 | 5.2 | 8.3 | 8.5 |
+  | One mesh instead of nine | 5,328, 5,800 | 2,023 | 29 | 24.3–25.3 | 5.6 | 5.5 | 8.7–9.1 | 5.1–5.3 |
+  | The Knight, never animated: one shared pose, instanced | 6,235, 5,800 | 31 | 54 | 14.8 | 0 | 4.5 | 7.9 | 0.9 |
+  | One mesh, simplified | 1,571, 3,343 | 2,023 | 42 | 15.6 | 3.0 | 3.4 | 5.9 | 4.8 |
+  | One mesh, simplified further | 501, 1,456 | 2,023 | 64 | 8.7 | 1.6 | 0.8 | 2.1 | 4.3 |
+  | That mesh, never animated | 501, 1,456 | 23 | 89 | 6.9 | 0 | 1.4 | 3.2 | 1.5 |
+
+  - **Geometry is the cost.** 12.5 million skinned vertices a frame, drawn again by the depth, scene, shadow and voxel passes, for figures under about a hundred pixels tall. Skinning is as slow without reading the palettes (5.9), so their place in the upload ring is not the cause; writing only positions takes 3.2.
+  - **Pose sharing alone does not reach 60 FPS** with these meshes: the never-animated row is its best case. A6 needs simplified meshes for small characters, which T11 does not have. The simplified meshes here are crude vertex clusters made to measure cost, not to look right.
+  - **Slow frames** are 7 ms above typical ones: with every pose moving, GI's voxel refills go from 1.3–2.7 ms to 8.8.
+  - **The present mode matters.** These rows use Mailbox, where the driver holds the frame thread in the present call until the GPU is done, so CPU and GPU times add up. With Fifo, the default, they overlap: 32–35 FPS as it is, 77 with the most simplified mesh (12.7 typical, 15.0 slow).
 - **Not yet.** Picking and the editor's selection still use the bind pose (A5), as does the view of the skinned bounds (T14, A5).
 - **Next.** A4, blending.
