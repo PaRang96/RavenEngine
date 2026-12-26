@@ -32,7 +32,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sudo apt-get install -y ninja-build pkg-config libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev wayland-protocols
 
       # Headers, DXC and spirv-val for the shader build that RavenCore depends on.
       - uses: jakoch/install-vulkan-sdk-action@v1
