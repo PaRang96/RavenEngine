@@ -8,11 +8,13 @@
 #include <vulkan/vulkan.h>
 #include "Platform/Linux/LinuxKeyCodes.hpp"
 #include "Platform/Linux/XcbWindow.hpp"
+#include "Platform/Linux/WaylandWindow.hpp"
 
 #include <linux/input-event-codes.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -614,6 +616,8 @@ namespace Raven
 
 	std::unique_ptr<Window> Window::Create(const WindowDesc& desc)
 	{
+		if (std::getenv("WAYLAND_DISPLAY") && WaylandWindow::CanConnect())
+			return std::make_unique<WaylandWindow>(desc);
 		return std::make_unique<XcbWindow>(desc);
 	}
 }

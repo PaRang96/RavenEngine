@@ -28,6 +28,30 @@ namespace RavenTests
 		template <typename T>
 		using XcbReply = std::unique_ptr<T, FreeDeleter>;
 
+		class ScopedWaylandDisabled
+		{
+		public:
+			ScopedWaylandDisabled()
+			{
+				if (const char* value = std::getenv("WAYLAND_DISPLAY"))
+				{
+					m_HadValue = true;
+					m_Value = value;
+				}
+				unsetenv("WAYLAND_DISPLAY");
+			}
+
+			~ScopedWaylandDisabled()
+			{
+				if (m_HadValue)
+					setenv("WAYLAND_DISPLAY", m_Value.c_str(), 1);
+			}
+
+		private:
+			bool m_HadValue = false;
+			std::string m_Value;
+		};
+
 		xcb_atom_t InternAtom(xcb_connection_t* connection, const char* name)
 		{
 			const auto cookie = xcb_intern_atom(
@@ -156,7 +180,11 @@ namespace RavenTests
 			description.Height = 200;
 			description.Position = WindowPosition{ 37, 53 };
 			description.Borderless = true;
-			auto window = Window::Create(description);
+			std::unique_ptr<Window> window;
+			{
+				ScopedWaylandDisabled disableWayland;
+				window = Window::Create(description);
+			}
 			window->PollEvents();
 
 			InputRouter router(false);
