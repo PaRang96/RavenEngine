@@ -50,13 +50,40 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     find_package(Threads REQUIRED)
     pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-xkb xkbcommon xkbcommon-x11)
+    pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+    pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+    pkg_get_variable(WAYLAND_PROTOCOLS_DATA_DIR wayland-protocols pkgdatadir)
+    find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+    set(raven_wayland_protocol_dir "${WAYLAND_PROTOCOLS_DATA_DIR}/stable/xdg-shell")
+    set(raven_wayland_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/wayland")
+    file(MAKE_DIRECTORY "${raven_wayland_generated_dir}")
+    add_custom_command(
+        OUTPUT
+            "${raven_wayland_generated_dir}/xdg-shell-client-protocol.h"
+            "${raven_wayland_generated_dir}/xdg-shell-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header
+            "${raven_wayland_protocol_dir}/xdg-shell.xml"
+            "${raven_wayland_generated_dir}/xdg-shell-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code
+            "${raven_wayland_protocol_dir}/xdg-shell.xml"
+            "${raven_wayland_generated_dir}/xdg-shell-protocol.c"
+        DEPENDS "${raven_wayland_protocol_dir}/xdg-shell.xml"
+        VERBATIM
+    )
+    target_sources(RavenCore PRIVATE
+        "${raven_wayland_generated_dir}/xdg-shell-protocol.c")
+    set_source_files_properties(
+        "${raven_wayland_generated_dir}/xdg-shell-protocol.c"
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_include_directories(RavenCore PRIVATE "${raven_wayland_generated_dir}")
     set(raven_native_directory "Linux")
     # Linux text reports unwind frame records from the stopped threads' registers.
     target_compile_options(RavenCore PRIVATE -fno-omit-frame-pointer)
     target_compile_options(RavenEngine PRIVATE -fno-omit-frame-pointer)
     # Linux replaces the polling directory-watch fallback with its inotify backend.
     set(raven_platform_fallbacks FallbackClipboard)
-    target_link_libraries(RavenCore PRIVATE PkgConfig::XCB ${CMAKE_DL_LIBS} Threads::Threads)
+    target_link_libraries(RavenCore PRIVATE
+        PkgConfig::XCB PkgConfig::WAYLAND ${CMAKE_DL_LIBS} Threads::Threads)
 else()
     message(FATAL_ERROR "A window backend is not implemented for this platform yet")
 endif()
