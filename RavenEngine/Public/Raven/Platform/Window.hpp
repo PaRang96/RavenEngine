@@ -3,6 +3,7 @@
 #include "Raven/Core/Api.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -104,6 +105,10 @@ namespace Raven
 		// showed, and the next field must not receive it again.
 		virtual void CancelComposition() {}
 		virtual void SetCursorShape(CursorShape shape) { static_cast<void>(shape); }
+		// Called on the window thread when the system ends the user's session (shutdown, restart, sign-out) and may end
+		// the process as soon as the handler returns, so unsaved work is written inside it. It must not throw and has a
+		// few seconds. ShouldClose() is true afterwards. Only Windows calls it; a Mac's log-out closes the window instead.
+		virtual void SetSessionEndHandler(std::function<void()> handler) { static_cast<void>(handler); }
 
 		virtual VkSurfaceKHR CreateVulkanSurface(VkInstance instance) const = 0;
 

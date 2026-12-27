@@ -43,6 +43,7 @@ The M4 Windows input step adds three things to the shared contract in `Input.hpp
   - It persists across snapshots and is copied into the fixed gameplay step.
   - Windows refreshes it in each `PollEvents()` from the foreground window. Thread-local focus is not used: a window created behind another application is focused within its thread but receives no keys.
   - Losing focus still releases held keys and buttons through `HandleFocusLost()`.
+- **F10 and Alt on Windows** (2026-12-27): `Win32Window` refuses `SC_KEYMENU`, so F10, Alt alone and Alt with another key stay ordinary keys. Before, Windows opened the window menu for them, and its message loop stopped the frames until the next key or click. Alt+Space no longer opens that menu either; Alt+F4 and a right-click on the title bar work as before.
   - Backends that do not report focus leave it `true`, so an unported backend never looks unfocused.
 - **Key repeat:** native auto-repeat becomes an `InputTransition::Repeated` entry in `Events` (named `KeyTransition` and `KeyEvents` until M6C step C1), with the current modifiers.
   - `Pressed` still fires once per hold, so gameplay checks are unchanged.

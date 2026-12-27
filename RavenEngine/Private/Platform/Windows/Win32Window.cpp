@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <windowsx.h>
 
 namespace Raven
@@ -345,6 +346,11 @@ namespace Raven
 			ApplyCursor();
 	}
 
+	void Win32Window::SetSessionEndHandler(std::function<void()> handler)
+	{
+		m_SessionEnd = std::move(handler);
+	}
+
 	void Win32Window::ApplyCursor() const
 	{
 		SetCursor(m_Cursor == CursorShape::Hidden ? nullptr : LoadCursorW(nullptr, SystemCursor(m_Cursor)));
@@ -391,6 +397,22 @@ namespace Raven
 			case WM_DESTROY:
 				self->m_ShouldClose = true;
 				return 0;
+			case WM_ENDSESSION:
+				// Windows may end the process once this returns, before the frame loop could unwind. A cancelled
+				// shutdown sends FALSE.
+				if (wParam)
+				{
+					if (self->m_SessionEnd)
+						self->m_SessionEnd();
+					self->m_ShouldClose = true;
+				}
+				return 0;
+			case WM_SYSCOMMAND:
+				// F10, Alt alone and Alt with a letter or Space would open the window menu, whose own message loop
+				// stops the frames until the next key or click. The low four bits belong to Windows.
+				if ((wParam & 0xFFF0) == SC_KEYMENU)
+					return 0;
+				break;
 			case WM_SIZE:
 				self->UpdateFramebufferSize(handle, wParam == SIZE_MINIMIZED);
 				return 0;

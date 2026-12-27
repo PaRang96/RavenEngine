@@ -219,7 +219,8 @@ namespace Raven
 		struct SaveOnExit
 		{
 			std::optional<UserDataService>& Data;
-			~SaveOnExit()
+			~SaveOnExit() { Save(); }
+			void Save() noexcept
 			{
 				if (!Data)
 					return;
@@ -337,6 +338,22 @@ namespace Raven
 		if (!config.FrameTracePath.empty())
 			samples.reserve(32768);
 		GpuTimingPanel gpuTiming;
+
+		// The system may end the process without unwinding, so what the exits above save is written now.
+		window->SetSessionEndHandler([&]
+		{
+			Log(LogLevel::Info, "The system is ending the session: saving user data and unsaved edits");
+			if (editor)
+				editor->KeepEditsOnExit();
+			saveOnExit.Save();
+			saveSettingsOnExit.Save();
+		});
+		// The handler uses this function's locals, so it goes before they do.
+		struct DropSessionEndHandler
+		{
+			Window& Target;
+			~DropSessionEndHandler() { Target.SetSessionEndHandler({}); }
+		} dropSessionEndHandler{ *window };
 
 		DeterminismCheck determinism(config.DeterminismTicks);
 		while (!window->ShouldClose() && !determinism.IsFinished() && !(editor && editor->IsCheckFinished()))

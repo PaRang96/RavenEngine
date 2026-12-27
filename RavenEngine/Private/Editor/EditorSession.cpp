@@ -83,14 +83,7 @@ namespace Raven
 
 	EditorSession::~EditorSession()
 	{
-		try
-		{
-			KeepUnsavedEdits();
-		}
-		catch (const std::exception& error)
-		{
-			Log(LogLevel::Error, std::string("Cannot keep the unsaved edits in a recovery copy: ") + error.what());
-		}
+		KeepEditsOnExit();
 		if (!m_Play)
 			return;
 		try
@@ -101,6 +94,18 @@ namespace Raven
 		}
 		catch (...)
 		{
+		}
+	}
+
+	void EditorSession::KeepEditsOnExit() noexcept
+	{
+		try
+		{
+			KeepUnsavedEdits();
+		}
+		catch (const std::exception& error)
+		{
+			Log(LogLevel::Error, std::string("Cannot keep the unsaved edits in a recovery copy: ") + error.what());
 		}
 	}
 

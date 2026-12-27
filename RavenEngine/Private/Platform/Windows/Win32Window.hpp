@@ -26,6 +26,7 @@ namespace Raven
 		void SetTextInput(const TextInputArea* area) override;
 		void SetCursorShape(CursorShape shape) override;
 		void CancelComposition() override;
+		void SetSessionEndHandler(std::function<void()> handler) override;
 
 	private:
 		static LRESULT CALLBACK WindowProc(
@@ -52,5 +53,6 @@ namespace Raven
 		// The first half of a UTF-16 surrogate pair from WM_CHAR, until its second half arrives.
 		wchar_t m_HighSurrogate = 0;
 		CursorShape m_Cursor = CursorShape::Arrow;
+		std::function<void()> m_SessionEnd;
 	};
 }

@@ -42,6 +42,9 @@ namespace Raven
 		EditorSession(const EditorSession&) = delete;
 		EditorSession& operator=(const EditorSession&) = delete;
 
+		// What the destructor does for unsaved edits, for a process that may end without unwinding. A failure is logged.
+		void KeepEditsOnExit() noexcept;
+
 		// Before the game session's Prepare: F8 plays from editing, Shift+F8 plays a fresh copy, Ctrl+F8 stops. Clears
 		// the requests it takes, so the game session sees only the rest (F8 still pauses and resumes while playing).
 		// Restarting or changing the scene while editing would replace the edited world, so with unsaved edits it is
