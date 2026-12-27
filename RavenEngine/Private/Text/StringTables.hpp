@@ -36,7 +36,7 @@ namespace Raven::Text
 		StringTables& operator=(const StringTables&) = delete;
 
 		RAVEN_API const std::string& GetLanguage() const noexcept;
-		const std::string& GetSourceLanguage() const noexcept;
+		RAVEN_API const std::string& GetSourceLanguage() const noexcept;
 		// The source language and every language with a table, sorted.
 		RAVEN_API std::vector<std::string> GetLanguages() const;
 		// Throws std::invalid_argument for a malformed tag. Any well-formed tag is kept; text comes from the tables
@@ -46,7 +46,7 @@ namespace Raven::Text
 		RAVEN_API std::string PickLanguage(std::span<const std::string> preferred) const;
 		// Takes tables reloaded since the last call; returns true when any changed.
 		RAVEN_API bool Update();
-		std::string Format(const UI::UiText& text) const;
+		RAVEN_API std::string Format(const UI::UiText& text) const;
 
 	private:
 		struct Impl;
