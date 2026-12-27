@@ -348,7 +348,7 @@ namespace
 			const auto target = Position(scene().GetWorldTransform(entity));
 			const auto hit = session.Pick({ origin, Normalize(target - origin) }, 100.0f);
 			Check(hit && hit->Entity == entity, "A pickup could not be reached by mesh picking");
-			tick(std::array{ *hit, *hit });
+			tick(std::array<PickHit, 2>{ *hit, *hit });
 			Check(Read<Samples::PickupComponent>(scene(), entity).Collected, "Picked mesh did not collect");
 		};
 		const auto pick = [&](std::string_view id)
