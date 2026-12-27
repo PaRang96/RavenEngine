@@ -7,6 +7,7 @@
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Math/SimulationMath.hpp"
+#include "Raven/Scene/SceneCommands.hpp"
 
 #include <numbers>
 #include <utility>
