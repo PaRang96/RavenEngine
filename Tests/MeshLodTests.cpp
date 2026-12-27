@@ -220,7 +220,7 @@ namespace RavenTests
 		RAVEN_CHECK(ListModelParts(bytes, path) == std::vector<std::string>{ full });
 		const auto nodes = ReadModelNodes(bytes, path);
 		RAVEN_CHECK(std::count_if(nodes.begin(), nodes.end(), [](const ModelFileNode& node) { return node.Mesh; }) == 1);
-		for (const std::string part : { std::string(), full })
+		for (const std::string& part : { std::string(), full })
 		{
 			auto mesh = DecodeModelMesh(bytes, path, part);
 			RAVEN_CHECK(mesh.Indices.size() == fullTriangles * 3 && mesh.Lods.size() == 1 && mesh.LodIndices.size() == lodTriangles * 3);
