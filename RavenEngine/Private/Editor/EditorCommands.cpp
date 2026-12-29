@@ -35,6 +35,10 @@ namespace Raven
 		constexpr std::string_view ToolRotate = "ToolRotate";
 		constexpr std::string_view ToolScale = "ToolScale";
 		constexpr std::string_view ToolAxes = "ToolAxes";
+		// The clip preview (docs/CharactersDesign.md, CH5).
+		constexpr std::string_view PlayAnimation = "PlayAnimation";
+		constexpr std::string_view NextClip = "NextClip";
+		constexpr std::string_view PreviousClip = "PreviousClip";
 		// Saving (F8): the recovery offer's and the outside change's two choices each, for the notices of S7.
 		constexpr std::string_view Save = "Save";
 		constexpr std::string_view Recover = "Recover";
@@ -71,6 +75,9 @@ namespace Raven
 			{ "Tool.Rotate", "Rotate tool", EditorInput::Context, ToolRotate, Editing },
 			{ "Tool.Scale", "Scale tool", EditorInput::Context, ToolScale, Editing },
 			{ "Tool.Axes", "Switch between world and local axes", EditorInput::Context, ToolAxes, Editing },
+			{ "Animation.Play", "Play or stop the characters' clips", EditorInput::Context, PlayAnimation, Editing },
+			{ "Animation.NextClip", "Play the next clip", EditorInput::Context, NextClip, Editing },
+			{ "Animation.PreviousClip", "Play the previous clip", EditorInput::Context, PreviousClip, Editing },
 			{ "File.Save", "Save the scene", EditorInput::Context, Save, Editing },
 			{ "File.Recover", "Recover the unsaved edits", EditorInput::Context, Recover, Editing },
 			{ "File.DiscardRecovery", "Discard the recovery copy", EditorInput::Context, DiscardRecovery, Editing },
@@ -99,6 +106,9 @@ namespace Raven
 		constexpr InputBinding ToolRotateKeys[]{ { InputCode::FromKey(Key::E) } };
 		constexpr InputBinding ToolScaleKeys[]{ { InputCode::FromKey(Key::R) } };
 		constexpr InputBinding ToolAxesKeys[]{ { InputCode::FromKey(Key::X) } };
+		constexpr InputBinding PlayAnimationKeys[]{ { InputCode::FromKey(Key::Space) } };
+		constexpr InputBinding NextClipKeys[]{ { InputCode::FromKey(Key::Period) } };
+		constexpr InputBinding PreviousClipKeys[]{ { InputCode::FromKey(Key::Comma) } };
 		constexpr InputBinding SaveKeys[]{ { InputCode::FromKey(Key::S), ShortcutModifier } };
 		constexpr InputBinding RecoverKeys[]{ { InputCode::FromKey(Key::R), ShortcutModifier | Modifier::Shift } };
 		constexpr InputBinding DiscardRecoveryKeys[]{ { InputCode::FromKey(Key::D), ShortcutModifier | Modifier::Shift } };
@@ -123,6 +133,9 @@ namespace Raven
 			{ ToolRotate, ToolRotateKeys },
 			{ ToolScale, ToolScaleKeys },
 			{ ToolAxes, ToolAxesKeys },
+			{ PlayAnimation, PlayAnimationKeys },
+			{ NextClip, NextClipKeys },
+			{ PreviousClip, PreviousClipKeys },
 			{ Save, SaveKeys },
 			{ Recover, RecoverKeys },
 			{ DiscardRecovery, DiscardRecoveryKeys },
@@ -228,6 +241,11 @@ namespace Raven
 		if (command.Action == Recover || command.Action == DiscardRecovery || command.Action == KeepMine ||
 			command.Action == LoadFile)
 			return true;
+		auto& preview = m_Editor.GetAnimationPreview();
+		if (command.Action == PlayAnimation)
+			preview.Toggle();
+		else if (command.Action == NextClip || command.Action == PreviousClip)
+			preview.ChangeClip(command.Action == NextClip ? 1 : -1);
 		auto& viewport = m_Editor.GetViewport();
 		if (command.Action == Frame)
 			viewport.FrameSelection(m_Session);

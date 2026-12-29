@@ -53,6 +53,8 @@ namespace Raven
 		MeshBounds Bounds{};
 		// The renderer holds it; without that the next frame brings its matrices again.
 		bool Filled = false;
+		// Its palette's matrices, kept for picking the characters that show it.
+		std::vector<SkinMatrix> Pose;
 	};
 
 	// A mesh entity of a character that shows a shared skin this frame, by its place in SkinFrame::Shared, or one any
@@ -85,6 +87,8 @@ namespace Raven
 		// The shared skins, each at a place it keeps, and the meshes that show one or are carried.
 		std::vector<SharedSkin> Shared;
 		std::vector<SkinWearer> Wearers;
+		// Never the same for two frames; 0 before the first.
+		std::uint64_t Number = 0;
 		// Written by the renderer.
 		DrawnView View;
 	};

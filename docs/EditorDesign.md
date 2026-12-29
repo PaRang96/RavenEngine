@@ -645,6 +645,14 @@ Built on the Mac first, as F5 to F7 were; Windows builds it through the pull req
 
 **Open:** the Windows run, M10's notices for the two questions, saving while playing (the editor's keys are off while playing; the edited world does not change then), and measurement 5 (saving the 100k-entity scene) at F9.
 
+### Characters in the editor (2026-12-27)
+
+Built with [CharactersDesign.md](CharactersDesign.md#11-ch5-picking-the-pose-the-preview-and-the-views-built-2026-12-27), CH5.
+
+- **Clicks and F (frame the selection) use the pose on screen**, not the bind pose: `PickWorld::Pick` takes the drawn poses (`PosedSkins`).
+- **Three commands** play clips on the selected characters while editing: `Animation.Play` (Space), `Animation.NextClip` (full stop) and `Animation.PreviousClip` (comma). `AnimationPreview` lends the clip to the character only while the frame's poses are made, so the scene, its undo history and its file never see it. Play ends it.
+- **Not built:** a panel for a component's values, so a joint's name is not set in the editor.
+
 ### F9 — the exit check, the Mac part (2026-12-11)
 
 The exit checklist and the measurements of section 8, as far as the Mac can take them. The budgets are measured on Windows (planning decision 19), so the numbers below are the Mac's reference, not the record; the Windows run takes measurements 1 to 6 on the minimum-spec laptop and closes the milestone.
@@ -697,3 +705,21 @@ python scripts/Benchmark3D.py scale m9-50k --meshes 50000 --layout field --anima
 ```
 
 Then by hand: Korean through the IME in the `--ui-probe` fields (exit 5), Control+Z with a rebound key in a second game, and clicks at 150 % and 200 % display scale. The 50k case's options are V10's lit field; compare with its record for measurement 6. Measurement 1 stands from F4 unless the widget screen changed.
+
+### F9 — the Windows run (2026-12-27)
+
+Laptop, Release, 2560 × 1440, high, GI on, on the development build of the Characters work.
+
+| # | Measurement | Target | Windows |
+| --- | --- | --- | --- |
+| 2 | Edit mode, Overlook and Hall (three 10 s runs each) | 60 FPS | **151–163 and 123–126 FPS**; CPU preparation 0.35–0.57 ms on slow frames |
+| 3 | Play to first played frame, 100k scene | ≤ 1.0 s | 583 ms |
+| 4 | Undo or redo of a single-entity step | Within one frame | 0.02 ms, and 0.01 ms in the 100k scene |
+| 5 | Save of the 100k scene: time the frame is held | ≤ the capture | 69.2 ms, which is the capture |
+| 6 | The lit 50k field, every object moving | No regression against M8 | **Not met on this run:** 90–93 FPS and GPU 11.8–12.2 ms on slow frames are fine, but CPU preparation took 3.5–4.0 ms on typical and 4.1–5.0 ms on slow frames, against V10's 2.97–3.06 and a budget of 3.5 |
+
+`Test-Editor.py` passed every check. Measurement 1 stands from F4.
+
+**Measurement 6, looked into.** The engine from before the job-system change of the same day, run in turns with today's in one sitting, reads the same or slightly higher (typical 3.6–3.8 against 3.5–3.6 ms), so that change is not the cause. Held to 75 FPS, as GI's comparison of 2026-12-20 was, today's engine takes 3.0–3.1 ms typical and 3.7 on slow frames, against 2.8 and 3.15 then. The browser and chat were open this time and closed then. So slow frames are 0.2 ms over the budget with programs open, and one run on a quiet desktop has to show whether the 0.5 ms since then comes from those programs or from the milestones between.
+
+**Open:** that quiet run; the hand checks (Korean typing, Ctrl+Z with a rebound key in a second game, clicks at 150 % and 200 % scale); the owner's joint review.

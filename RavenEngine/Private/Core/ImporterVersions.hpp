@@ -21,6 +21,8 @@ namespace Raven::ImporterVersion
 	// Material files (docs/RenderingContentDesign.md, FD-18).
 	// 2: the physically based fields (docs/VisualQualityDesign.md, V2).
 	inline constexpr std::uint32_t Material = 2;
+	// Animation graphs (docs/CharactersDesign.md).
+	inline constexpr std::uint32_t AnimationGraph = 1;
 	inline constexpr std::uint32_t Project = 1;
 	inline constexpr std::uint32_t Hlsl = 1;
 	// String tables (docs/UIDesign.md; docs/EditorDesign.md, ED-D).

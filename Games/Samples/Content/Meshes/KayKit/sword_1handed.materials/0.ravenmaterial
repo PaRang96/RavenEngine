@@ -1,0 +1,9 @@
+raven-material 1
+id 3a2c4794-85ff-43ef-b5ea-3623b68940ec
+# glTF material "knight" of sword_1handed.gltf, written by the importer (docs/VisualQualityDesign.md, V2).
+base-color 1 1 1 1
+texture base-color 046866b7-a9c3-44b7-9420-be02d2cbdf74 repeat
+metallic 0
+roughness 0.5
+occlusion-strength 0
+lit

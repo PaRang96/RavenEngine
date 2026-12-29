@@ -157,6 +157,8 @@ namespace Raven
 				result.Data = DecodeAudio(bytes, path);
 			else if (extension == ".ravensound")
 				result.Data = ParseSoundEvent(bytes, path);
+			else if (extension == ".ravenanim")
+				result.Data = ParseAnimationGraph(bytes, path);
 			else if (extension == ".ravenmaterial")
 				result.Data = ParseMaterial(bytes, path);
 			else if (extension == ".hlsl" || extension == ".spv")
@@ -202,6 +204,7 @@ namespace Raven
 		Sky.swap(candidate.Sky);
 		Skeleton.swap(candidate.Skeleton);
 		Animation.swap(candidate.Animation);
+		Graph.swap(candidate.Graph);
 		Skin.swap(candidate.Skin);
 		++Revision;
 		std::swap(Record, candidate.Record);
@@ -376,11 +379,13 @@ namespace Raven
 			}
 			else if (record.Kind == AssetKind::Animation)
 				result->Animation = std::make_shared<const AnimationClip>(std::get<AnimationClip>(std::move(decoded->Data)));
+			else if (record.Kind == AssetKind::AnimationGraph)
+				result->Graph = std::make_shared<const AnimationGraph>(std::get<AnimationGraph>(std::move(decoded->Data)));
 			else
 				throw std::invalid_argument("Asset kind cannot be acquired by a scene");
 			result->BytesSize = decoded->Bytes.size();
 			result->BytesHash = decoded->BytesHash;
-			// Content watching covers textures, and with them audio clips, sound events (C8) and materials; models'
+			// Content watching covers textures, and with them audio clips, sound events (C8), materials and animation graphs; models'
 			// skeletons and clips follow their meshes.
 			const bool mesh = record.Kind == AssetKind::Mesh || record.Kind == AssetKind::Skeleton ||
 				record.Kind == AssetKind::Animation;
@@ -388,11 +393,14 @@ namespace Raven
 			const bool material = record.Kind == AssetKind::Material;
 			const bool shader = record.Kind == AssetKind::Shader;
 			const bool sky = record.Kind == AssetKind::Sky;
-			if ((mesh && WatchMeshes) || ((record.Kind == AssetKind::Texture || sound || material || shader || sky) && WatchTextures))
+			const bool graph = record.Kind == AssetKind::AnimationGraph;
+			if ((mesh && WatchMeshes) || ((record.Kind == AssetKind::Texture || sound || material || shader || sky || graph) &&
+				WatchTextures))
 			{
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
-					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky : ImporterVersion::Png, ReadAsset,
+					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky
+					: graph ? ImporterVersion::AnimationGraph : ImporterVersion::Png, ReadAsset,
 					[kind = record.Kind, part = record.Part, lods = record.Lods](std::span<const std::byte> bytes, const std::filesystem::path& path,
 						std::stop_token stop)
 					{
@@ -661,6 +669,12 @@ namespace Raven
 	{
 		static const std::shared_ptr<const AnimationClip> none;
 		return m_Asset ? m_Asset->Animation : none;
+	}
+
+	const std::shared_ptr<const AnimationGraph>& AssetLease::GetAnimationGraph() const noexcept
+	{
+		static const std::shared_ptr<const AnimationGraph> none;
+		return m_Asset ? m_Asset->Graph : none;
 	}
 
 	const std::shared_ptr<const ModelSkin>& AssetLease::GetSkin() const noexcept

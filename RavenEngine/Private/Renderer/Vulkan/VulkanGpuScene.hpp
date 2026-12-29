@@ -40,15 +40,28 @@ namespace Raven
 	//
 	// The world's buffers are shared; each view has its own visible list, indirect commands and sets
 	// (docs/VisualQualityDesign.md, T3). View 0 is the camera, which alone draws blended sprites and
-	// reports its visible count; shadow views follow.
+	// reports its visible count; shadow views follow. With occlusion culling the camera has a second, late list
+	// (docs/CrowdsDesign.md, section 21).
 	class VulkanGpuScene
 	{
 	public:
 		using MeshResolver = std::function<const VulkanMeshData*(MeshHandle)>;
 		static constexpr std::size_t FrameSlots = FramesInFlight;
 
-		VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
-			std::span<const std::uint32_t> cullWords);
+		// The compute programs, replaced together on a reload.
+		struct ComputeWords
+		{
+			std::span<const std::uint32_t> Scatter;
+			std::span<const std::uint32_t> Place;
+			std::span<const std::uint32_t> Cull;
+			// The camera's late list, the only program that writes the marks (CullLate.comp.hlsl).
+			std::span<const std::uint32_t> CullLate;
+			std::span<const std::uint32_t> Pyramid;
+		};
+
+		// The pyramid program reads the depth image through the bindless set, set 1 of the compute passes.
+		VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline, VkDescriptorSetLayout bindlessLayout,
+			const ComputeWords& words);
 		~VulkanGpuScene();
 
 		// Set 2 of the lit pipeline and set 0 of the culling passes.
@@ -67,6 +80,15 @@ namespace Raven
 			Outline = RAVEN_CULL_OUTLINE,
 			// The camera's meshes without those kept out of GI's voxel copy (docs/CrowdsDesign.md, CR4).
 			Voxels = RAVEN_CULL_VOXELS,
+		};
+		// The camera's culling phases with occlusion culling (RAVEN_OCCLUSION_*, docs/CrowdsDesign.md, section 21): every
+		// other view culls with Off. Early keeps what the camera drew in the previous frame; Late culls the rest of the
+		// frustum against the depth pyramid, after the early list's depth, and marks every object for the next frame.
+		enum class OcclusionPhase : std::uint32_t
+		{
+			Off = RAVEN_OCCLUSION_OFF,
+			Early = RAVEN_OCCLUSION_EARLY,
+			Late = RAVEN_OCCLUSION_LATE,
 		};
 		// Creates views up to count (never fewer than the camera's); their buffers follow the world.
 		void ReserveViews(std::uint32_t count);
@@ -94,15 +116,36 @@ namespace Raven
 			std::uint32_t PlaneCount = 0;
 			CullKind Kind = CullKind::Camera;
 			LodTolerance Tolerance;
+			// A late list is culled by RecordOcclusion; RecordPrepare only starts its commands from the templates.
+			OcclusionPhase Phase = OcclusionPhase::Off;
+			// The late list's: where the four rows of the matrix the depth was drawn with were pushed into the ring.
+			VkDeviceSize OcclusionOffset = 0;
 		};
+
+		// What the late list is culled against: the depth image's bindless element and size, and Slack, which the
+		// pyramid takes off every depth (DepthPyramid.comp.hlsl).
+		struct Occlusion
+		{
+			std::uint32_t Depth = 0;
+			VkExtent2D Extent{};
+			float Slack = 0.0f;
+			CullView Late;
+		};
+		// One side of a pyramid level for a depth image side of depth: half the level before, rounded up, from half the
+		// image at level 0. RavenPyramidSize (GpuScene.hlsli) is the shaders' copy.
+		static std::uint32_t PyramidLevelSize(std::uint32_t depth, std::uint32_t level) noexcept;
+		// The depth pyramid's texels for a depth image of extent, every level.
+		static std::uint64_t PyramidTexels(VkExtent2D extent) noexcept;
 
 		// What reloaded shaders must match (docs/HotReloadDesign.md, H2): the scene buffers as
 		// this class writes them, bound at the given set, and each compute pass's interface.
 		static std::vector<ShaderBufferLayout> GetBufferLayouts(std::uint32_t set);
 		static ShaderInterface GetScatterInterface();
+		static ShaderInterface GetPlaceInterface();
 		static ShaderInterface GetCullInterface();
-		// Replaces both compute pipelines; frames in flight keep the previous ones (R3).
-		void ReplacePipelines(std::span<const std::uint32_t> scatterWords, std::span<const std::uint32_t> cullWords);
+		static ShaderInterface GetPyramidInterface();
+		// Replaces the compute pipelines; frames in flight keep the previous ones (R3).
+		void ReplacePipelines(const ComputeWords& words);
 
 		// Plans this frame's upload and returns the ring bytes it needs. A null world draws nothing.
 		// The mesh table is resolved again only when the world's groups or meshRevision (bumped by
@@ -112,13 +155,19 @@ namespace Raven
 		VkDeviceSize Plan(RenderWorld::State* world, const MeshResolver& resolveMesh, std::uint64_t meshRevision,
 			const VulkanSkinning& skinning, const Mat4& view, const Mat4& viewProjection);
 		// Writes the planned records into the slot's ring after its Begin, and names the ring and
-		// buffers in the slot's set. The slot's previous frame has completed.
-		void Upload(std::size_t slot, VulkanUploadRing& ring, const VulkanSkinning& skinning);
+		// buffers in the slot's set. The slot's previous frame has completed. The depth pyramid is kept for a depth
+		// image of depthExtent; an empty one keeps none.
+		void Upload(std::size_t slot, VulkanUploadRing& ring, const VulkanSkinning& skinning, VkExtent2D depthExtent);
 		// Called as soon as the slot's ring Begin reports a new buffer, so the slot's sets are rewritten at its next
 		// Upload even if this frame ends before it. Slots are those of the frame renderer (FrameSlots).
 		void RingReplaced(std::size_t slot) noexcept { m_Slots[slot].RingStale = true; }
-		// Outside rendering: apply uploads, then cull every given view into its indirect commands.
+		// Outside rendering: apply uploads, then cull every given view into its indirect commands, but for a late list,
+		// whose commands only start from the templates.
 		void RecordPrepare(VkCommandBuffer commands, std::size_t slot, std::span<const CullView> views) const;
+		// Outside rendering, after the camera's early list has drawn its depth: builds the depth pyramid from it, then
+		// culls the late list (docs/CrowdsDesign.md, section 21).
+		void RecordOcclusion(VkCommandBuffer commands, std::size_t slot, VkDescriptorSet bindless,
+			const Occlusion& occlusion) const;
 		// Inside rendering, with the lit pipeline's bindless and frame sets: every pipeline range of view
 		// with the pipeline pipelineFor gives it, skipping ranges it gives none. Material shaders (B4) pick
 		// one per range; debug views draw the meshes with one. The vertex program is told pushedView, by default
@@ -130,13 +179,14 @@ namespace Raven
 		// The camera's visible blended sprites, back to front in one draw (B0 contract 4).
 		void RecordBlended(VkCommandBuffer commands, std::size_t slot, const VulkanColorPipeline& pipeline,
 			VkDescriptorSet textures, VkDescriptorSet frame, VkBuffer vertices, VkBuffer indices) const;
-		// After culling: copy the camera's commands for the visible-count readback.
-		void RecordReadback(VkCommandBuffer commands, std::size_t slot) const;
+		// After culling: copy the camera's commands for the visible-count readback, and the late list's when given.
+		void RecordReadback(VkCommandBuffer commands, std::size_t slot, std::optional<std::uint32_t> lateView) const;
 		// The frame was submitted: its upload is now part of the GPU state.
-		// readBack says whether the frame recorded RecordReadback, so ReadVisible has counts for it.
-		void Commit(std::size_t slot, bool readBack) noexcept;
-		// Visible meshes of the slot's previous submitted frame (sprites are not counted); read after the
-		// slot's wait.
+		// readBack says whether the frame recorded RecordReadback, so ReadVisible has counts for it, and lateReadBack
+		// whether that included a late list.
+		void Commit(std::size_t slot, bool readBack, bool lateReadBack) noexcept;
+		// Meshes drawn by the camera in the slot's previous submitted frame, both lists (sprites are not counted); read
+		// after the slot's wait.
 		std::uint32_t ReadVisible(std::size_t slot) const noexcept;
 		// Indirect commands: one for each LOD of each group's mesh, whether or not a view draws with it.
 		std::uint32_t GetDrawCount() const noexcept { return m_CommandCount; }
@@ -236,6 +286,8 @@ namespace Raven
 			bool RingStale = true;
 			std::shared_ptr<const VulkanBuffer> Readback;
 			std::uint32_t ReadbackGroups = 0;
+			// Whether the readback's second half holds the late list's commands.
+			bool ReadbackLate = false;
 			// Which of the read-back commands draw sprites.
 			std::vector<std::uint8_t> ReadbackSprites;
 			// Ring offsets of this frame's upload.
@@ -246,6 +298,10 @@ namespace Raven
 			VkDeviceSize MaterialOffset = 0;
 			VkDeviceSize ValuesOffset = 0;
 			VkDeviceSize BlendOffset = 0;
+			VkDeviceSize PlacementSlotOffset = 0;
+			VkDeviceSize PlacementOffset = 0;
+			VkDeviceSize MotionOffset = 0;
+			VkDeviceSize HeldOffset = 0;
 			VkBuffer Ring = VK_NULL_HANDLE;
 			// Whether the previous transforms are copied after this frame's upload rather than before it.
 			bool PreviousAfterUpload = true;
@@ -261,13 +317,19 @@ namespace Raven
 		};
 
 		struct ComputePipelines;
-		std::shared_ptr<const ComputePipelines> CreatePipelines(std::span<const std::uint32_t> scatterWords,
-			std::span<const std::uint32_t> cullWords) const;
+		std::shared_ptr<const ComputePipelines> CreatePipelines(const ComputeWords& words) const;
+		// Culls one view with the bound culling pipeline; depthExtent is the late list's depth image size.
+		void RecordCull(VkCommandBuffer commands, std::size_t slot, const CullView& view, VkExtent2D depthExtent) const;
 		void PlanBlended(const RenderWorld::State& world, const MeshResolver& resolveMesh, const Mat4& view,
 			const Mat4& viewProjection);
 		// Whether this frame records uploads and culling; a world without objects needs none.
 		bool Prepares() const noexcept { return m_World && (m_ObjectCount != 0 || m_CommandCount != 0); }
 		bool Reserve(Storage& storage, VkDeviceSize bytes, VkBufferUsageFlags usage);
+		// Upload's three parts: grow every buffer this frame needs (the pyramid for depthExtent's depth), push the
+		// frame's records to the ring, then rewrite the slot's sets that name a replaced buffer.
+		void ReserveBuffers(Slot& slot, const VulkanSkinning& skinning, VkExtent2D depthExtent);
+		void PushRecords(Slot& slot, VulkanUploadRing& ring) const;
+		void WriteSets(std::size_t slot);
 		// Rebuilds the command order, ranges and mesh table from the world's groups.
 		void PlanLayout(const RenderWorld::State& world, const MeshResolver& resolveMesh);
 		// The mesh table entry of a group whose commands start at `command`.
@@ -293,12 +355,21 @@ namespace Raven
 		// The skinned vertices' previous positions, as VulkanSkinning last handed them over.
 		std::shared_ptr<const VulkanBuffer> m_PreviousPositions;
 		VkBuffer m_SkinnedVertices = VK_NULL_HANDLE;
+		// Where objects that follow a moving entity are drawn, and the moving entities' two steps
+		// (docs/CrowdsDesign.md, section 18).
+		Storage m_Placements;
+		Storage m_Motions;
+		// The joints that held objects are drawn at this frame, uploaded whole.
+		Storage m_HeldJoints;
 		Storage m_Materials;
 		// The material shaders' parameter values (B0 contract 1).
 		Storage m_Values;
 		Storage m_Meshes;
 		// The command templates; copied over each view's commands every frame, since Cull accumulates.
 		Storage m_Templates;
+		// Occlusion culling's depth pyramid, and each object slot's mark for the camera's early list (section 21).
+		Storage m_Pyramid;
+		Storage m_Seen;
 		std::vector<ViewBuffers> m_Views;
 		// Counts buffer replacements (Reserve), so a view's sets are rewritten only after one (CQ2-RFRAME-03).
 		std::uint64_t m_BufferRevision = 1;
@@ -323,6 +394,14 @@ namespace Raven
 		bool m_UploadTemplates = false;
 		std::vector<std::uint32_t> m_DirtySlots;
 		std::vector<GpuObjectData> m_DirtyRecords;
+		// This frame's placements: all of them, or the changed ones; and whether the motions upload and Place runs.
+		bool m_AllPlacements = false;
+		std::vector<std::uint32_t> m_DirtyPlacementSlots;
+		std::vector<GpuObjectPlacement> m_DirtyPlacementRecords;
+		bool m_UploadMotions = false;
+		bool m_Places = false;
+		float m_Alpha = 1.0f;
+		std::uint64_t m_UploadedMotions = ~0ull;
 		std::uint32_t m_ObjectCount = 0;
 		std::uint32_t m_OutlineCount = 0;
 		std::uint32_t m_GroupSlots = 0;

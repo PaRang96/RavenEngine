@@ -190,6 +190,10 @@ Skeletal animation's A1 ([SkeletalAnimationDesign.md](SkeletalAnimationDesign.md
 - **Limits.** 256 joints, 4 weights a vertex, clips sampled at 30 Hz and at most 300 seconds long. Blend shapes and caches are skipped with a warning.
 - **Test characters.** `SamplesTool create-walker-model` writes the walker character (`Meshes/Walker.fbx`, `Walker.gltf`). The KayKit Knight (CC0, `Meshes/KayKit`, recorded in its README) is a real rigged character in both formats.
 
+## Animation graphs (2026-12-27)
+
+An `.ravenanim` file ([AnimationGuide.md](AnimationGuide.md)) is an `animation-graph` asset: text with its ID in its header, as materials have. It names clips by ID; a scene that uses a graph holds its clips too, and a player's package takes the files they live in. An edit replaces it while the game runs, and a clip it newly names starts to load. Its events and its movement are lines of the graph, so the model files stay as their tool made them.
+
 ## Sky photographs (2026-11-30)
 
 M8's V4 ([VisualQualityDesign.md](VisualQualityDesign.md#v4--sky-and-image-based-lighting-2026-11-30)) adds the `sky` asset kind: a Radiance HDR (`.hdr`) photograph of the whole sky, twice as wide as tall, with a sidecar like any file-backed asset (`kind sky`). A `LightingComponent` names one in `Sky`; the scene leases it like a texture.

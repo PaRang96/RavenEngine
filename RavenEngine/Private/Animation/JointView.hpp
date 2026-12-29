@@ -9,6 +9,7 @@
 
 namespace Raven
 {
+	class PosedSkins;
 	class PoseStore;
 	class Scene;
 	struct JointPose;
@@ -27,4 +28,6 @@ namespace Raven
 		std::vector<DebugLineVertex>& lines);
 	// Every character the pose store posed this frame (A2), placed by its entity in the scene.
 	RAVEN_API void AddJointLines(const Scene& scene, const PoseStore& poses, std::vector<DebugLineVertex>& lines);
+	// The box of every skinned mesh, which culling and shadows use for it.
+	RAVEN_API void AddSkinBounds(const Scene& scene, const PosedSkins& skins, std::vector<DebugLineVertex>& lines);
 }

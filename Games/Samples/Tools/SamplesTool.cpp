@@ -1,9 +1,10 @@
-// Generates the tool-made Samples scenes: Puzzle, Collection, Physics, the M8 showcase scenes, the benchmark grids and
+// Generates the tool-made Samples scenes: Puzzle, Collection, Physics, Characters, the M8 showcase scenes, the benchmark grids and
 // the Battle scene.
 // Run it without arguments for the commands; Usage() builds that list from the command and benchmark tables below.
 
 #include "Raven/Core/PathText.hpp"
 #include "CartModel.hpp"
+#include "CastModel.hpp"
 #include "WalkerModel.hpp"
 #include "SampleSceneBuilder.hpp"
 
@@ -12,9 +13,11 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <span>
 #include <iostream>
 #include <limits>
@@ -38,6 +41,12 @@ namespace
 	const AssetId WarmEveningGrade = AssetId::Parse("f4ccc541-bee3-4576-9b3b-2d0bee5ee699");
 	// The sample selection circle (Content/Textures/Decals, scripts/MakeDecalTexture.py, V8).
 	const AssetId SelectionRing = AssetId::Parse("6c3d60fe-a1e4-4c88-8045-c393a6a10656");
+	// The Knight's animation graph (Content/Animation, docs/CharactersDesign.md).
+	const AssetId KnightGraph = AssetId::Parse("3f0c7f52-6f0e-4a8b-9d53-0c1f3a7be9d4");
+	// Its sounds (Content/Sounds, scripts/MakeCharacterSounds.py).
+	const AssetId StepSound = AssetId::Parse("e2b7a9d6-3c41-4e58-a0f7-91c5d8b6f249");
+	const AssetId HitSound = AssetId::Parse("069198e1-778d-48d3-a290-06badfc4e67d");
+	const AssetId SwingSound = AssetId::Parse("74d3f1b8-a65e-4c92-8b1d-0f7e2c9a635a");
 	const AssetId Sphere = AssetId::Parse("79607ed4-7591-4672-b47b-7107b21ac4ac");
 	const AssetRef<AudioAsset> Win{ AssetId::Parse("ef451c5a-02db-4d81-89a1-ec2ea98ed719") };
 
@@ -910,6 +919,334 @@ namespace
 		return sun;
 	}
 
+	// How the Knight holds the sword and the shield: each on its hand's joint.
+	constexpr const char* KnightSwordJoint = "handslot.r";
+	constexpr const char* KnightShieldJoint = "handslot.l";
+	// The shield's middle is its plate, with the grip behind it. Here the hand is on the grip, and neither the elbow nor
+	// the helmet comes through the plate in any clip the Knight plays.
+	ECS::TransformComponent KnightShieldPlace()
+	{
+		return Pose({ -.1f, -.165f, .05f }, { 1, 1, 1 }, { 0, 0, -.26f });
+	}
+
+	// The sword's blade, from the guard to the tip. Only the game asks what it touches.
+	ECS::ColliderComponent Blade()
+	{
+		ECS::ColliderComponent blade;
+		blade.Size = { .157f, .05f, .565f };
+		blade.Offset = { 0, 0, .845f };
+		blade.Sensor = true;
+		return blade;
+	}
+
+	// Characters (docs/CharactersDesign.md): a Knight that walks a round by itself, up a ramp and off its end, two that
+	// practise on each other, and one the player walks. All play Content/Animation/Knight.ravenanim, with a sword and a
+	// shield on their hands' joints.
+	SceneFile CreateCharacters(const std::filesystem::path& contentRoot)
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		// Sequential IDs make the file the same on every run.
+		scene.UseSequentialIds();
+		const auto paint = Material(true);
+		ECS::ColliderComponent box;
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 60, 60, .2f }), { .16f, .2f, .13f, 1 }, paint);
+		scene.Physics("ground", box);
+		// The round crosses the platform from right to left: up the ramp, along the top, and off the far edge.
+		constexpr Vec3 center{ 0, 4, 0 };
+		constexpr float radius = 5.0f, height = 1.4f, run = 3.4f, width = 3.2f, thick = .3f;
+		const float slope = std::atan2(height, run), length = std::hypot(height, run);
+		constexpr Vec4 stone{ .3f, .28f, .25f, 1 };
+		scene.Mesh("platform", Cube, Pose({ -.6f, 8.7f, height / 2 }, { 2.4f, width, height }), stone, paint);
+		scene.Physics("platform", box);
+		// Its top edge meets the platform's.
+		scene.Mesh("ramp", Cube, Pose({ .6f + run / 2 - std::sin(slope) * thick / 2, 8.1f, height / 2 - std::cos(slope) * thick / 2 },
+			{ length, width + 1.2f, thick }, { 0, slope, 0 }), stone, paint);
+		scene.Physics("ramp", box);
+
+		const auto model = contentRoot / "Meshes/KayKit/Knight.glb";
+		const auto knight = ReadModel(model);
+		ECS::MoverComponent mover;
+		mover.Origin = ECS::MoverOrigin::Feet;
+		// One capsule, as wide as the helmet (1.22 m) and up to its top (2.4 m): the Knight walks with it, and it is all a
+		// sword can hit.
+		mover.Radius = .6f;
+		mover.HalfHeight = .6f;
+		mover.Layer = Samples::HitLayer;
+		const auto sword = ReadModel(contentRoot / "Meshes/KayKit/sword_1handed.gltf");
+		const auto shield = ReadModel(contentRoot / "Meshes/KayKit/shield_badge.gltf");
+		const auto add = [&](const std::string& name, Vec3 position, float heading, Vec4 tint,
+			Samples::CharacterComponent character)
+		{
+			character.StepSound.Id = StepSound;
+			character.SwingSound.Id = SwingSound;
+			character.HitSound.Id = HitSound;
+			scene.MergedModel(name, knight, Pose(position, { 1, 1, 1 }, { 0, 0, heading }), tint, paint);
+			scene.Model(name + "-sword", sword, Pose({}), { 1, 1, 1, 1 }, paint);
+			scene.Physics(name + "-sword", Blade());
+			scene.Attach(name + "-sword", name, KnightSwordJoint);
+			scene.Model(name + "-shield", shield, KnightShieldPlace(), { 1, 1, 1, 1 }, paint);
+			scene.Attach(name + "-shield", name, KnightShieldJoint);
+			scene.Character(name, KnightGraph, mover, character, name + "-sword");
+		};
+		Samples::CharacterComponent walks;
+		walks.Center = center;
+		walks.Radius = radius;
+		// Face to face, each stepping in for its blow while the other rests: turned a little, so each blade passes outside
+		// the other's shield the whole way.
+		constexpr float apart = 2.1f, stepsIn = .6f, turned = -.21f;
+		constexpr Vec3 left{ -1.9f - apart / 2, 4, 0 }, right{ -1.9f + apart / 2, 4, 0 };
+		Samples::CharacterComponent practises;
+		practises.Center = left;
+		practises.StepIn = { stepsIn, 0, 0 };
+		add("practises-left", left, HalfTurn / 2 + turned, { .8f, 1.0f, .72f, 1 }, practises);
+		practises.Center = right;
+		practises.StepIn = { -stepsIn, 0, 0 };
+		practises.Clock = 1.75f;
+		add("practises-right", right, -HalfTurn / 2 + turned, { 1.0f, .92f, .6f, 1 }, practises);
+		add("walks-alone", { center.X, center.Y - radius, 0 }, 0, { .68f, .8f, 1.0f, 1 }, walks);
+		Samples::CharacterComponent steered;
+		steered.Steered = true;
+		add("steered", { 1.2f, 2.2f, 0 }, 0, { 1.0f, .72f, .68f, 1 }, steered);
+
+		ECS::CameraComponent lens;
+		lens.FarPlane = 200.0f;
+		scene.Camera("main", Pose({ 0, -6.0f, 3.6f }, { 1, 1, 1 }, { -.26f, 0, 0 }), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
+	// For looking at how a character and what it holds fit together (docs/AnimationGuide.md): the Knight with sword and
+	// shield in two clips a page, four moments of each from left to right, seen from the front, its left side and behind.
+	struct SheetClip
+	{
+		const char* File;
+		const char* Name;
+		float Seconds;
+	};
+	constexpr SheetClip SheetClips[] = {
+		{ "General", "Idle_A", 1.067f }, { "MovementBasic", "Walking_A", 1.067f }, { "MovementBasic", "Running_A", 0.8f }, { "MovementBasic", "Jump_Idle", 1.067f },
+		{ "MovementBasic", "Jump_Land", 0.667f }, { "General", "Hit_A", 0.667f }, { "MovementAdvanced", "Dodge_Forward", 0.4f }, { "MovementAdvanced", "Dodge_Backward", 0.4f },
+		{ "MovementAdvanced", "Dodge_Left", 0.4f }, { "MovementAdvanced", "Dodge_Right", 0.4f }, { "CombatMelee", "Melee_1H_Attack_Slice_Diagonal", 1.0f },
+		{ "MovementAdvanced", "Walking_Backwards", 1.067f } };
+	SceneFile CreatePoseSheet(const std::filesystem::path& contentRoot, std::uint32_t page)
+	{
+		constexpr std::uint32_t moments = 4, clipsOnPage = 2;
+		constexpr float across = 2.4f, down = 3.4f;
+		if (page >= std::size(SheetClips) / clipsOnPage)
+			throw std::invalid_argument(std::format("The pose sheet has pages 0 to {}", std::size(SheetClips) / clipsOnPage - 1));
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		const auto folder = contentRoot / "Meshes/KayKit";
+		const auto knight = ReadModel(folder / "Knight.glb"), sword = ReadModel(folder / "sword_1handed.gltf"),
+			shield = ReadModel(folder / "shield_badge.gltf");
+		const auto paint = Material(true);
+		for (std::uint32_t column = 0; column < moments * clipsOnPage; ++column)
+		{
+			const auto& clip = SheetClips[page * clipsOnPage + column / moments];
+			const auto file = folder / (std::string("Rig_Medium_") + clip.File + ".glb");
+			const auto id = SampleSceneBuilder::FindClip(file, clip.Name);
+			for (int row = 0; row < 3; ++row)
+			{
+				const auto name = std::format("{}-{}-{}", clip.Name, column, row);
+				const float x = (static_cast<float>(column) - .5f * static_cast<float>(moments * clipsOnPage - 1)) * across;
+				scene.MergedModel(name, knight, Pose({ x, 0, static_cast<float>(1 - row) * down }, { 1, 1, 1 },
+					{ 0, 0, static_cast<float>(-row) * HalfTurn / 2 }), { 1, 1, 1, 1 }, paint);
+				scene.Hold(name, id, clip.Seconds * (static_cast<float>(column % moments) + .5f) / static_cast<float>(moments));
+				scene.Model(name + "-sword", sword, Pose({}), { 1, 1, 1, 1 }, paint);
+				scene.Attach(name + "-sword", name, KnightSwordJoint);
+				scene.Model(name + "-shield", shield, KnightShieldPlace(), { 1, 1, 1, 1 }, paint);
+				scene.Attach(name + "-shield", name, KnightShieldJoint);
+			}
+		}
+		ECS::CameraComponent lens;
+		lens.ProjectionMode = ECS::CameraProjectionMode::Orthographic;
+		lens.OrthographicHeight = 3 * down + .6f;
+		lens.FarPlane = 60.0f;
+		scene.Camera("main", Pose({ 0, -20, 1.2f }), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
+	// The scenes of CH6's measurements (docs/CharactersDesign.md), generated into benchmark reports by
+	// scripts/Benchmark3D.py `characters` and never tracked in Content. Their characters come from `create-cast-model`.
+	const AssetId CastGraph = AssetId::Parse("c2d4a8f0-6b13-4e97-8a5c-7f0e39d1b264");
+	constexpr const char* CastModelPath = "Meshes/Cast.gltf";
+
+	// The Knight's graph in small, for the clips of `create-cast-model`: a blend by speed, a swing of the upper body, a
+	// dodge and a flinch. The clips' IDs are new on every import, so the graph is written after it.
+	std::string CreateCastGraph(const std::filesystem::path& contentRoot)
+	{
+		const auto clip = [&](const char* name) { return SampleSceneBuilder::FindClip(contentRoot / CastModelPath, name).ToString(); };
+		return std::format(R"(raven-animation-graph 1
+id {}
+parameter speed 0 smooth 0.12
+flag airborne
+trigger attack wait 0.2
+trigger hit
+trigger dodge wait 0.1
+parameter ahead
+parameter side
+layer Body
+state Move
+  blend speed
+    0.0 clip {}
+    1.6 clip {}
+      event step 0.25
+      event step 0.75
+    4.0 clip {}
+      event step 0.17
+      event step 0.52
+state Dodge
+  clip {} once
+transition Move -> Dodge when dodge fade 0.05
+transition Dodge -> Move at end fade 0.15
+layer Arms mask Chest
+state Rest
+  empty
+state Swing
+  clip {} once
+    event blow 0.38
+transition Rest -> Swing when attack fade 0.1
+transition Swing -> Rest at end fade 0.25
+layer Flinch additive
+state Calm
+  empty
+state Hit
+  clip {} once
+transition Calm -> Hit when hit fade 0.05
+transition Hit -> Calm at end fade 0.2
+)", CastGraph.ToString(), clip("Idle"), clip("Walk"), clip("Run"), clip("Dodge"), clip("Slash"), clip("Flinch"));
+	}
+
+	// Characters on circles around one middle. All on a circle stand, walk and run at the same time, so none runs into
+	// the next.
+	struct CastRing
+	{
+		float Radius;
+		std::uint32_t Count;
+	};
+
+	// Decision 1's 50 characters, around `middle`, each with a sword and a shield.
+	constexpr CastRing CastRings[] = { { 2.5f, 8 }, { 4.0f, 16 }, { 5.5f, 26 } };
+	void AddCast(SampleSceneBuilder& scene, const std::filesystem::path& contentRoot, Vec3 middle)
+	{
+		const auto person = ReadModel(contentRoot / CastModelPath);
+		const auto sword = ReadModel(contentRoot / "Meshes/KayKit/sword_1handed.gltf");
+		const auto shield = ReadModel(contentRoot / "Meshes/KayKit/shield_badge.gltf");
+		const auto paint = Material(true);
+		ECS::MoverComponent mover;
+		mover.Origin = ECS::MoverOrigin::Feet;
+		mover.Radius = .3f;
+		mover.HalfHeight = .55f;
+		// Its capsule is what a sword can hit of it.
+		mover.Layer = Samples::HitLayer;
+		std::uint32_t number = 0;
+		for (const auto& ring : CastRings)
+		{
+			for (std::uint32_t place = 0; place < ring.Count; ++place)
+			{
+				const float angle = 2.0f * HalfTurn * static_cast<float>(place) / static_cast<float>(ring.Count);
+				const auto name = "cast-" + std::to_string(number++);
+				Samples::CharacterComponent character;
+				character.Center = middle;
+				character.Radius = ring.Radius;
+				// Each circle is elsewhere in its round.
+				character.Clock = ring.Radius;
+				const float shade = static_cast<float>(number % 5) * .12f;
+				scene.MergedModel(name, person, Pose(middle + Vec3{ std::cos(angle), std::sin(angle), 0 } * ring.Radius, { 1, 1, 1 },
+					{ 0, 0, std::remainder(angle + HalfTurn, 2.0f * HalfTurn) }), { .9f - shade, .62f, .45f + shade, 1 }, paint);
+				// The hand hangs, so what it holds points forward.
+				scene.Model(name + "-sword", sword, Pose({ 0, 0, -.09f }, { 1, 1, 1 }, { HalfTurn / 2, 0, 0 }), { 1, 1, 1, 1 }, paint);
+				scene.Physics(name + "-sword", Blade());
+				scene.Attach(name + "-sword", name, "Hand.R");
+				scene.Model(name + "-shield", shield, Pose({ 0, -.12f, -.09f }), { 1, 1, 1, 1 }, paint);
+				scene.Attach(name + "-shield", name, "Hand.L");
+				scene.Character(name, CastGraph, mover, character, name + "-sword");
+			}
+		}
+	}
+
+	// Decision 1's scene: 50 characters of 150 joints and 30,000 vertices near the camera, in daylight between pillars.
+	SceneFile CreateCast(const std::filesystem::path& contentRoot)
+	{
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		scene.UseSequentialIds();
+		const auto paint = Material(true);
+		constexpr Vec4 stone{ .5f, .47f, .42f, 1 };
+		ECS::ColliderComponent box;
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 60, 60, .2f }), { .4f, .42f, .36f, 1 }, paint);
+		scene.Physics("ground", box);
+		scene.Mesh("wall", Cube, Pose({ 0, 9.0f, 2.0f }, { 22, .5f, 4 }), stone, paint);
+		scene.Physics("wall", box);
+		for (int index = 0; index < 6; ++index)
+		{
+			const auto name = "pillar-" + std::to_string(index);
+			scene.Mesh(name, Cube, Pose({ index % 2 ? 7.5f : -7.5f, static_cast<float>(index / 2) * 5.0f - 3.0f, 2.0f }, { .8f, .8f, 4 }), stone, paint);
+			scene.Physics(name, box);
+		}
+		AddCast(scene, contentRoot, {});
+		ECS::CameraComponent lens;
+		lens.FarPlane = 200.0f;
+		scene.Camera("main", Pose({ 0, -9.0f, 3.2f }, { 1, 1, 1 }, { -.28f, 0, 0 }), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
+	// What graphs cost a crowd: 5,000 Knights that all play the Knight's graph, moved by the crowd backend and seen
+	// from above. They stand, walk, run, dodge and swing, each circle at another time. Without graphs, for comparison,
+	// they stand and play one clip.
+	SceneFile CreateGraphCrowd(const std::filesystem::path& contentRoot, bool graphs)
+	{
+		constexpr std::uint32_t units = 5000;
+		constexpr float spacing = 1.5f;
+		SampleSceneBuilder scene;
+		scene.OmitDemoExtras();
+		scene.UseSequentialIds();
+		ECS::ColliderComponent box;
+		scene.Mesh("ground", Cube, Pose({ 0, 0, -.1f }, { 260, 200, .2f }), { .45f, .5f, .38f, 1 }, Material(true));
+		scene.Physics("ground", box);
+		const auto knight = ReadModel(contentRoot / "Meshes/KayKit/Knight.glb");
+		const auto walk = SampleSceneBuilder::FindClip(contentRoot / "Meshes/KayKit/Rig_Medium_MovementBasic.glb", "Walking_A");
+		auto mover = Samples::BattleMover({}, 0);
+		// Fast enough to run.
+		mover.MaxSpeed = 4.0f;
+		std::uint32_t number = 0;
+		for (int circle = 2; number < units; ++circle)
+		{
+			const float radius = static_cast<float>(circle) * spacing;
+			const auto places = std::min(static_cast<std::uint32_t>(2.0f * HalfTurn * radius / spacing), units - number);
+			for (std::uint32_t place = 0; place < places; ++place)
+			{
+				const float angle = 2.0f * HalfTurn * static_cast<float>(place) / static_cast<float>(places);
+				const auto name = "unit-" + std::to_string(number++);
+				Samples::CharacterComponent character;
+				character.Radius = radius;
+				character.Clock = std::fmod(radius, 14.0f);
+				scene.MergedModel(name, knight, Pose(Vec3{ std::cos(angle), std::sin(angle), 0 } * radius, { 1, 1, 1 },
+					{ 0, 0, std::remainder(angle + HalfTurn, 2.0f * HalfTurn) }), { .68f, .8f, 1.0f, 1 }, Material(true));
+				if (graphs)
+					scene.Character(name, KnightGraph, mover, character, {}, false);
+				else
+					scene.Play(name, walk, radius);
+			}
+		}
+		ECS::CameraComponent lens;
+		lens.FarPlane = 400.0f;
+		scene.Camera("main", Pose({ 0, -85.0f, 62.5f }, { 1, 1, 1 }, { -.69f, 0, 0 }), lens, {});
+		auto sun = Daylight({ .5f, .6f, -.62f });
+		sun.Sky.Id = MiddaySky;
+		scene.Lighting("sun", sun);
+		return scene.Finish();
+	}
+
 	// The GI test room (docs/GlobalIlluminationDesign.md, G8, exit checklist item 3): two closed rooms in the midday sun
 	// sharing a 0.25 m wall, with every wall and the roof 0.25 m thick. The west room's only light is a deep orange lamp
 	// half a metre from the shared wall. The east room, where the camera stands, is lit only by a glowing green panel
@@ -983,7 +1320,22 @@ namespace
 
 	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate).
 	// Wide, the armies are twice as wide: 10,000 units, which is recorded and has no budget (CR9).
-	SceneFile CreateBattle(const std::filesystem::path& contentRoot, BattleView view, bool frozen, bool wide)
+	// With the cast, decision 1's 50 characters walk in front of the cameras near the fight (docs/CharactersDesign.md, CH6); the
+	// units whose place they take stay out.
+	// A model held on a joint of `unit`, merged into one mesh on one entity: the fewest entities for thousands of units, and
+	// one the battle's reinforcements copy with the unit's other meshes.
+	void Hold(SampleSceneBuilder& scene, const std::string& name, const std::string& unit, const ModelDescription& model,
+		const ECS::TransformComponent& place, const char* joint)
+	{
+		if (model.Merged.size() != 1)
+			throw std::runtime_error(name + ": a held model must merge into one mesh");
+		auto material = Material(true);
+		material.Material.Id = model.Merged.front().Material;
+		scene.Mesh(name, model.Merged.front().Mesh, place, { 1, 1, 1, 1 }, material);
+		scene.Attach(name, unit, joint);
+	}
+
+	SceneFile CreateBattle(const std::filesystem::path& contentRoot, BattleView view, bool frozen, bool wide, bool cast)
 	{
 		// Each army is 50 ranks deep and 50 files wide, in meters.
 		constexpr std::uint32_t ranks = 50;
@@ -995,13 +1347,18 @@ namespace
 		constexpr float startSpread = 1.0f;
 		// A company is a block of this many units a side, 100 in all.
 		constexpr std::uint32_t companySide = 10;
+		constexpr Vec3 castMiddle{ 0, -31.0f, 0 };
+		constexpr float castRoom = 7.0f;
 
 		const auto folder = contentRoot / "Meshes/KayKit";
-		const auto knight = ReadModel(folder / "Knight.fbx");
+		// glTF throughout: the sword's clips come only in glTF, whose root joint lies a quarter turn from the FBX files'.
+		const auto knight = ReadModel(folder / "Knight.glb");
 		const auto material = ModelMaterial(folder / "Knight.glb");
+		const auto sword = ReadModel(folder / "sword_1handed.gltf");
+		const auto shield = ReadModel(folder / "shield_badge.gltf");
 		Samples::BattleComponent battle;
 		const float spacing = battle.Spacing;
-		const auto moving = folder / "Rig_Medium_MovementBasic.fbx", general = folder / "Rig_Medium_General.fbx";
+		const auto moving = folder / "Rig_Medium_MovementBasic.glb", general = folder / "Rig_Medium_General.glb";
 		const auto find = [](auto& refs, const std::filesystem::path& file, std::initializer_list<const char*> names, std::size_t first)
 		{
 			for (const auto* name : names)
@@ -1012,8 +1369,9 @@ namespace
 		find(battle.Idles, general, { "Idle_A", "Idle_B" }, 0);
 		find(battle.Hits, general, { "Hit_A", "Hit_B" }, 0);
 		find(battle.Deaths, general, { "Death_A", "Death_B" }, 0);
-		// The pack's free tier has no sword clip and its Knight no weapon: the throw stands in for a blow.
-		battle.Attack.Id = SampleSceneBuilder::FindClip(general, "Throw");
+		// The Characters scene's swing and its moment, the blade right in front (Content/Animation/Knight.ravenanim).
+		battle.Attack.Id = SampleSceneBuilder::FindClip(folder / "Rig_Medium_CombatMelee.glb", "Melee_1H_Attack_Slice_Diagonal");
+		battle.BlowAt = .35f;
 		battle.RearWidth = static_cast<float>(files) * spacing;
 		if (wide)
 			// Back by what the armies gained, and high enough to see them whole.
@@ -1053,6 +1411,8 @@ namespace
 			const auto rank = index % (ranks * files) / files, file = index % files;
 			const float x = side * (halfGap + static_cast<float>(rank) * spacing) + random.Next(-disorder, disorder);
 			const float y = (static_cast<float>(file) - .5f * static_cast<float>(files - 1)) * spacing + random.Next(-disorder, disorder);
+			if (cast && std::hypot(x - castMiddle.X, y - castMiddle.Y) < castRoom)
+				continue;
 			const auto name = (west ? "west-" : "east-") + std::to_string(index % (ranks * files));
 			scene.MergedModel(name, knight, Pose({ x, y, 0 }, { 1, 1, 1 }, { 0, 0, -side * HalfTurn / 2 }),
 				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen);
@@ -1060,22 +1420,34 @@ namespace
 			if (frozen)
 				continue;
 			scene.Play(name, battle.Walks[index % battle.Walks.size()].Id, start);
+			Hold(scene, name + "-sword", name, sword, Pose({}), KnightSwordJoint);
+			Hold(scene, name + "-shield", name, shield, KnightShieldPlace(), KnightShieldJoint);
 			Samples::BattleUnitComponent unit;
 			unit.Army = west ? 0 : 1;
 			unit.Company = static_cast<std::uint16_t>(rank / companySide * (files / companySide) + file / companySide);
-			unit.Place = static_cast<std::uint16_t>(rank % companySide * companySide + file % companySide);
+			// Rank 0 is the front, toward the enemy; files count from the company's left, which is +Y facing east.
+			const auto companyFile = west ? companySide - 1 - file % companySide : file % companySide;
+			unit.Place = static_cast<std::uint16_t>(rank % companySide * companySide + companyFile);
+			unit.Wide = static_cast<std::uint16_t>(companySide);
+			unit.FacingX = -side;
+			unit.FacingY = 0.0f;
 			// Neighbouring seeds would start neighbours alike.
 			unit.Random = (index + 1) * 2654435761u;
 			unit.Health = battle.Health;
-			// Through the enemy, each in its own rank and file.
+			// Through the enemy, each company in its shape, 50 metres on from where its front rank starts.
+			const float frontX = side * (halfGap + static_cast<float>(rank / companySide * companySide) * spacing);
+			const float middleY = (static_cast<float>(file / companySide * companySide) + .5f * static_cast<float>(companySide - 1) -
+				.5f * static_cast<float>(files - 1)) * spacing;
 			ECS::MoverGoalComponent goal;
-			goal.Goal = { -side * 50.0f, 0, 0 };
-			goal.Offset = { x, y, 0 };
+			goal.Goal = { frontX - side * 50.0f, middleY, 0 };
+			goal.Offset = Samples::PlaceInCompany(battle, unit);
 			goal.KeepsApart = true;
 			scene.BattleUnit(name, unit, Samples::BattleMover(battle, unit.Army), goal);
 		}
 		if (!frozen)
 			scene.Battle("battle", battle);
+		if (cast)
+			AddCast(scene, contentRoot, castMiddle);
 		ECS::CameraComponent lens;
 		lens.FarPlane = 400.0f;
 		scene.Camera("main", Pose(view.Position, { 1, 1, 1 }, view.Rotation), lens, {});
@@ -1177,6 +1549,12 @@ namespace
 		{ "create-collection", "72c6c544-fcf5-44fd-8e87-09e507df67d8",
 			[](const std::filesystem::path&) { return CreateCollection(); } },
 		{ "create-physics", "e28e2f44-752b-4474-9ce4-0677d5177af2", CreatePhysics },
+		{ "create-characters", "a4d1c3be-57f2-4b0e-8c69-2f9e01b7d35a", CreateCharacters },
+		{ "create-cast", "9b7e2f54-3c08-4d6a-b1f7-50e8c4a2d913", CreateCast, "   (needs create-cast-model)" },
+		{ "create-graph-crowd", "27c5d9e1-84fa-4b32-9e60-d3a1f7b80c46",
+			[](const std::filesystem::path& contentRoot) { return CreateGraphCrowd(contentRoot, true); } },
+		{ "create-clip-crowd", "e1b86f02-5d7a-4c93-a4f8-6c09d2e7315b",
+			[](const std::filesystem::path& contentRoot) { return CreateGraphCrowd(contentRoot, false); } },
 		{ "create-overlook", "4a40e415-d516-4327-b91a-e9929d85f293", [](const std::filesystem::path&) { return CreateOverlook(); } },
 		{ "create-hall", "3c98e81c-66cb-472d-96a2-cf97d1bf1e36", [](const std::filesystem::path&) { return CreateHall(); } },
 		{ "create-test-room", "e86cdb2f-93c2-45f0-ad91-dc280b57c9d4", [](const std::filesystem::path&) { return CreateTestRoom(); } },
@@ -1192,9 +1570,12 @@ namespace
 		text += "  create-benchmark <output.ravenscene> <mesh-count> [scattered|contiguous|all] [wall|field] [lights] [shadowed]\n"
 			"      mesh counts: " + BenchmarkCounts() + "; lights only with the field layout\n"
 			"  create-sprite-benchmark <output.ravenscene> <sprite-count>   (0 or 10000)\n"
-			"  create-battle <output.ravenscene> <high|close|middle> [frozen] [wide]\n"
+			"  create-battle <output.ravenscene> <high|close|middle> [frozen] [wide] [cast]\n"
+			"  create-pose-sheet <output.ravenscene> <page>\n"
 			"  create-cart-model <output.fbx>\n"
-			"  create-walker-model <output.fbx|output.gltf>";
+			"  create-walker-model <output.fbx|output.gltf>\n"
+			"  create-cast-model <output.gltf>\n"
+			"  create-cast-graph <output.ravenanim>   (needs create-cast-model)";
 		return text;
 	}
 
@@ -1222,12 +1603,15 @@ namespace
 				std::numeric_limits<std::uint32_t>::max()));
 			return SaveScene(CreateSpriteBenchmark(size), size.Id, arguments[2]);
 		}
+		if (command == "create-pose-sheet" && arguments.size() == 4)
+			return SaveScene(CreatePoseSheet(ContentRootOf(arguments[2]), ParseCount(arguments[3], "The page", 99)),
+				"b7f3c2d8-19a4-4e65-8d70-c5e2a91b64f3", arguments[2]);
 		if (command == "create-battle" && arguments.size() >= 4 && std::ranges::all_of(arguments.subspan(4),
-			[](std::string_view option) { return option == "frozen" || option == "wide"; }))
+			[](std::string_view option) { return option == "frozen" || option == "wide" || option == "cast"; }))
 		{
 			const auto& view = FindBattleView(arguments[3]);
 			const auto has = [&](std::string_view option) { return std::ranges::contains(arguments.subspan(4), option); };
-			return SaveScene(CreateBattle(ContentRootOf(arguments[2]), view, has("frozen"), has("wide")), view.Id, arguments[2]);
+			return SaveScene(CreateBattle(ContentRootOf(arguments[2]), view, has("frozen"), has("wide"), has("cast")), view.Id, arguments[2]);
 		}
 		if (command == "create-cart-model" && arguments.size() == 3)
 		{
@@ -1244,6 +1628,14 @@ namespace
 			const auto text = output.extension() == ".gltf" ? Samples::CreateWalkerGltf() : Samples::CreateWalkerFbx();
 			Files::WriteAtomic(output, std::as_bytes(std::span(text.data(), text.size())));
 			std::cout << "Saved model " << arguments[2] << '\n';
+			return;
+		}
+		if ((command == "create-cast-model" || command == "create-cast-graph") && arguments.size() == 3)
+		{
+			// Between the two, `RavenSceneTool <Content> import-model Meshes/Cast.gltf` writes the sidecar the graph reads.
+			const auto text = command == "create-cast-model" ? Samples::CreateCastGltf() : CreateCastGraph(ContentRootOf(arguments[2]));
+			Files::WriteAtomic(arguments[2], std::as_bytes(std::span(text.data(), text.size())));
+			std::cout << "Saved " << arguments[2] << '\n';
 			return;
 		}
 		throw std::invalid_argument(Usage());

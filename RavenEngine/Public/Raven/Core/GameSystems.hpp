@@ -1,13 +1,16 @@
 #pragma once
 
+#include "Raven/Animation/AnimationQueries.hpp"
 #include "Raven/Assets/AssetRef.hpp"
 #include "Raven/Audio/Sound.hpp"
 #include "Raven/Core/Api.hpp"
+#include "Raven/Core/Parallel.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Core/SimulationRandom.hpp"
 #include "Raven/Input/InputMap.hpp"
 #include "Raven/Input/InputStream.hpp"
 #include "Raven/Physics/PhysicsQueries.hpp"
+#include "Raven/Renderer/CameraView.hpp"
 #include "Raven/Renderer/RendererConfig.hpp"
 #include "Raven/Renderer/ScreenMask.hpp"
 #include "Raven/Scene/SceneAccess.hpp"
@@ -55,6 +58,15 @@ namespace Raven
 	};
 
 	// Engine services a system may call during its update. Implemented by the engine.
+	// The camera view the latest presented frame was drawn with, and the view's size in pixels: for what a game
+	// draws over the view or selects in it, such as a box drawn with the mouse (WorldPointToScreen).
+	struct PresentedView
+	{
+		CameraView Camera;
+		std::uint32_t Width = 0;
+		std::uint32_t Height = 0;
+	};
+
 	class GameServices
 	{
 	public:
@@ -112,6 +124,9 @@ namespace Raven
 		// jump to another place or a cinematic's next shot, so temporal anti-aliasing starts again rather than
 		// blending the old view in for a frame or two. A new scene or another active camera is a cut on its own.
 		virtual void CutCamera() noexcept = 0;
+		// The view of the latest frame shown from the scene's camera; empty before the first, and after the scene
+		// changed until it shows one. Picks of that frame use the same view.
+		virtual std::optional<PresentedView> GetPresentedView() const noexcept = 0;
 		// Graphics settings for the game's settings menu (docs/VisualQualityDesign.md, T15, V10): the quality tier,
 		// the anti-aliasing, its sharpening and the render scale. A change applies from the next frame. Once a frame
 		// has been shown with it, it is saved in the player's profile, which the engine reads at start-up. If the GPU
@@ -169,6 +184,8 @@ namespace Raven
 		std::span<const PickHit> Picks;
 		// Collision queries, and during fixed steps the previous step's contacts (FD-32).
 		const PhysicsQueries& Physics;
+		// During fixed steps, the events the previous step's animations sent (docs/CharactersDesign.md, CH3).
+		const AnimationQueries& Animation;
 		// Create in a fixed step takes a seeded ID; in Control or Update a presentation ID, and the
 		// entity is tagged PresentationComponent (left out of the determinism check).
 		SceneCommands& Commands;
@@ -180,6 +197,9 @@ namespace Raven
 		// per frame. Fixed steps run a varying number of times per frame: they get an empty UI, and
 		// development builds report a declaration there once.
 		UI::Ui& Ui;
+		// The engine's shared workers, for View::EachInParallel and ParallelWork::For: what a body may touch is in
+		// Raven/Core/Parallel.hpp.
+		const ParallelWork& Parallel;
 	};
 
 	// A UI preview entry (docs/UIDesign.md, "Visual editing and preview", layer 1): one screen drawn

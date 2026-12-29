@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Animation/AnimationClip.hpp"
+#include "Animation/AnimationGraph.hpp"
 #include "Animation/ModelSkin.hpp"
 #include "Assets/FbxMesh.hpp"
 #include "Assets/SettledFileWatch.hpp"
@@ -32,7 +33,7 @@ namespace Raven
 		std::vector<std::filesystem::path> Inputs;
 		std::vector<std::vector<std::byte>> InputContents;
 		std::variant<ModelMesh, ImageData, PcmClip, SoundEvent, MaterialDefinition, MaterialShader, SkyImage, ModelSkeleton,
-			AnimationClip> Data;
+			AnimationClip, AnimationGraph> Data;
 	};
 
 	struct ManagedAsset
@@ -62,6 +63,7 @@ namespace Raven
 		// the clips compressed as they load (A2).
 		std::shared_ptr<const ModelSkeleton> Skeleton;
 		std::shared_ptr<const AnimationClip> Animation;
+		std::shared_ptr<const AnimationGraph> Graph;
 		// What a skinned mesh's vertices follow (A3); null for a static mesh. The renderer holds the vertices' weights.
 		std::shared_ptr<const ModelSkin> Skin;
 		// Bumped by every committed reload and by a background load's arrival, so holders of a lease can

@@ -5,6 +5,7 @@
 
 #include "../RavenEngine/Private/Physics/PhysicsWorld.hpp"
 #include "../RavenEngine/Private/Physics/PickWorld.hpp"
+#include "../RavenEngine/Private/Renderer/PosedSkins.hpp"
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
@@ -161,7 +162,7 @@ namespace RavenTests
 		// A static sensor still sees static bodies: it is kinematic inside Jolt.
 		auto trigger = Box({ 0.5f, 0.5f, 0.5f });
 		trigger.Sensor = true;
-		AddBody(scene, registry, "trigger", { 1.2f, 0.0f, 0.0f }, trigger, {});
+		const auto sensor = AddBody(scene, registry, "trigger", { 1.2f, 0.0f, 0.0f }, trigger, {});
 		bool sensed = false;
 		for (int step = 0; step < 3; ++step)
 		{
@@ -170,8 +171,14 @@ namespace RavenTests
 				sensed |= contact.Kind == ContactEventKind::Begin && contact.Sensor;
 		}
 		RAVEN_CHECK(sensed);
-		// Sensors are not hit by queries.
+		// Sensors are not hit by queries, unless an overlap asks for them.
 		RAVEN_CHECK(!world.CastRay({ 1.4f, 0.0f, 5.0f }, { 0.0f, 0.0f, -1.0f }, 4.5f));
+		PhysicsShape probe;
+		probe.Size = { 0.1f, 0.1f, 0.1f };
+		probe.Position = { 1.4f, 0.0f, 0.0f };
+		RAVEN_CHECK(world.Overlap(probe).empty());
+		const auto found = world.Overlap(probe, ECS::AllPhysicsLayers, QuerySensors::Include);
+		RAVEN_CHECK(found.size() == 1 && found[0] == sensor);
 
 		// Invalid values and placements are left out and logged, then join once fixed.
 		const auto broken = AddBody(scene, registry, "broken", { 5.0f, 0.0f, 0.0f }, Box({ -1.0f, 1.0f, 1.0f }), {});
@@ -384,6 +391,62 @@ namespace RavenTests
 			2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7 };
 	};
 
+	// A character is hit where its joints hold its mesh, in a pose of its own and in a crowd's, and no longer where the
+	// mesh is stored (docs/CharactersDesign.md, CH5).
+	void PosedPicking()
+	{
+		ECS::Registry registry;
+		Scene scene(registry);
+		PickWorld picking;
+		const auto id = AssetId::Generate();
+		const auto cube = std::make_shared<const CubeMesh>();
+		// Its upper half follows the second joint.
+		std::vector<SkinVertex> skin(cube->Vertices.size());
+		for (std::size_t index = 0; index < skin.size(); ++index)
+			skin[index] = { { static_cast<std::uint8_t>(cube->Vertices[index].Z > 0.0f ? 1 : 0) }, { 255 } };
+		const PickMeshResolver meshes = [&](AssetId) -> PickMesh { return { cube, cube->Vertices, cube->Indices, skin }; };
+		const auto entity = scene.CreateEntity("character");
+		ECS::TransformComponent transform;
+		transform.Position = { 0.0f, 10.0f, 0.0f };
+		transform.Scale = { 2.0f, 2.0f, 2.0f };
+		registry.Add(entity, transform);
+		ECS::StaticMeshComponent mesh;
+		mesh.Mesh.Id = id;
+		registry.Add(entity, mesh);
+		scene.UpdateWorldTransforms();
+		// The raised arm: the upper half goes up by 3, which stretches the cube to there.
+		const auto moved = [](float up) { return SkinMatrix{ { Vec4{ 1, 0, 0, 0 }, Vec4{ 0, 1, 0, 0 }, Vec4{ 0, 0, 1, up } } }; };
+		SkinFrame frame;
+		frame.Number = 1;
+		frame.Matrices = { moved(0.0f), moved(3.0f) };
+		const MeshBounds bounds{ { 0.0f, 0.0f, 1.5f }, { 0.5f, 0.5f, 2.0f } };
+		frame.Meshes.push_back({ entity, {}, 0, 2, bounds });
+		PosedSkins skins;
+		const Ray high{ { 0.0f, 0.0f, 6.0f }, { 0.0f, 1.0f, 0.0f } };
+		const auto pick = [&](const Ray& ray)
+		{
+			skins.Read(frame);
+			return picking.Pick(scene, registry, meshes, ray, 100.0f, {}, &skins);
+		};
+		RAVEN_CHECK(!picking.Pick(scene, registry, meshes, high, 100.0f));
+		auto hit = pick(high);
+		RAVEN_CHECK(hit && hit->Entity == entity && std::abs(hit->Distance - 9.0f) < 1e-3f && std::abs(hit->Normal.Y + 1.0f) < 1e-3f);
+		RAVEN_CHECK(!pick({ { 0.0f, 0.0f, 7.5f }, { 0.0f, 1.0f, 0.0f } }));
+		// The same pose as a crowd shows it, lifted off the ground whole.
+		frame.Number = 2;
+		frame.Meshes.clear();
+		frame.Shared.push_back({ 1, {}, 0, 8, 0, 0, { { 0.0f, 0.0f, 3.0f }, { 0.5f, 0.5f, 0.5f } }, true, { moved(3.0f), moved(3.0f) } });
+		frame.Wearers.push_back({ entity, 0 });
+		hit = pick(high);
+		RAVEN_CHECK(hit && hit->Entity == entity && std::abs(hit->Distance - 9.0f) < 1e-3f);
+		RAVEN_CHECK(!pick({ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } }));
+		// A mesh that no longer fits the pose is hit as it is stored.
+		frame.Number = 3;
+		frame.Shared[0].Pose.resize(1);
+		hit = pick({ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } });
+		RAVEN_CHECK(hit && hit->Entity == entity && std::abs(hit->Distance - 9.0f) < 1e-3f);
+	}
+
 	void Picking()
 	{
 		ECS::Registry registry;
@@ -536,6 +599,7 @@ int main()
 		RavenTests::FallRestAndEdit();
 		RavenTests::SensorsAndRejection();
 		RavenTests::Picking();
+		RavenTests::PosedPicking();
 		RavenTests::Movers();
 		RavenTests::Crowd();
 		RavenTests::KinematicStopsOnUnchangedWrite();

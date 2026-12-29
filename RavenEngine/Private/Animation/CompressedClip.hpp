@@ -36,12 +36,15 @@ namespace Raven
 		bool Empty() const noexcept { return Data == nullptr; }
 		std::uint32_t JointCount() const noexcept { return Joints; }
 		float Duration() const noexcept { return Length; }
+		// Its samples: 1/ClipSampleRate seconds apart, except the last, which is at Duration.
+		std::uint32_t FrameCount() const noexcept { return Frames; }
 		// The compressed data's size in bytes.
 		std::size_t ByteSize() const noexcept { return Size; }
 
 		// The pose at `time` seconds, clamped to the clip, one per joint into `poses`, which holds JointCount. Between
 		// two samples the pose is interpolated, as the raw samples would be. Safe to call from several threads at once.
-		RAVEN_API void Sample(float time, std::span<JointPose> poses) const;
+		// With `wanted`, one per joint, a joint whose value is 0 is left out of the work and of `poses`.
+		RAVEN_API void Sample(float time, std::span<JointPose> poses, std::span<const std::uint8_t> wanted = {}) const;
 
 	private:
 		struct AlignedDelete

@@ -61,7 +61,10 @@ raven_add_shader("Sprite.vert.hlsl" vs_6_0 VSMain)
 raven_add_shader("Sprite.frag.hlsl" ps_6_0 PSMain)
 # GPU-driven scene passes (docs/GpuDrivenDesign.md, G2/G5).
 raven_add_shader("Scatter.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("Place.comp.hlsl" cs_6_0 CSMain)
 raven_add_shader("Cull.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("CullLate.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("DepthPyramid.comp.hlsl" cs_6_0 CSMain)
 # Characters skinned once a frame (docs/SkeletalAnimationDesign.md, A3).
 raven_add_shader("Skinning.comp.hlsl" cs_6_0 CSMain)
 # Developer debug lines: the collider view (docs/GameServicesDesign.md, FD-32).

@@ -32,6 +32,12 @@ namespace Raven
 		std::int64_t WorldTransforms = 0;
 		// Sampling the characters' poses and their skins (docs/SkeletalAnimationDesign.md, T14).
 		std::int64_t Animation = 0;
+		// Moving the characters' clips and graphs by the frame's fixed steps, with the colliders on their joints
+		// (docs/CharactersDesign.md, CH6); part of Gameplay.
+		std::int64_t AnimationStep = 0;
+		// Time the shared workers spent running frame jobs during the frame, added up over every worker
+		// (docs/CrowdsDesign.md, section 19).
+		std::int64_t Jobs = 0;
 		std::int64_t RenderPrepare = 0;
 		std::int64_t RecordSubmit = 0;
 		std::int64_t FenceWait = 0;
@@ -43,7 +49,8 @@ namespace Raven
 		std::int64_t GpuFrame = 0;
 		// GPU time from that frame's first timestamp to its last.
 		double Gpu = std::numeric_limits<double>::quiet_NaN();
-		// GPU time of the scene upload and culling pass; NaN as in GpuPasses.
+		// GPU time of the scene upload and culling passes (Prepare, and Occlusion where the frame culls by occlusion); NaN
+		// as in GpuPasses.
 		double GpuCull = std::numeric_limits<double>::quiet_NaN();
 		// GPU time of each render-graph pass in order (docs/VisualQualityDesign.md, T2); the renderer logs the pass
 		// names once. A pass the driver gave no time for is NaN, and the next timed pass includes its time.

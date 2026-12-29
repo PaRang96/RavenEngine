@@ -94,6 +94,13 @@ namespace Raven
 			}
 		};
 
+		// Within a thousandth of a scale's own size.
+		bool NearlySame(Vec3 left, Vec3 right) noexcept
+		{
+			const auto near = [](float a, float b) { return std::abs(a - b) <= 1.0e-3f * std::abs(b); };
+			return near(left.X, right.X) && near(left.Y, right.Y) && near(left.Z, right.Z);
+		}
+
 		class LayerMask final : public JPH::ObjectLayerFilter
 		{
 		public:
@@ -285,6 +292,71 @@ namespace Raven
 			std::mutex m_Mutex;
 			std::vector<DebugLineVertex>* m_Target = nullptr;
 		};
+
+		// An arc around `center` from `from` toward `to`, two perpendicular radii: a quarter for each of `quarters`.
+		void DrawArc(LineRecorder& lines, JPH::RVec3Arg center, JPH::Vec3Arg from, JPH::Vec3Arg to, int quarters,
+			JPH::ColorArg color)
+		{
+			constexpr int StepsPerQuarter = 6;
+			JPH::RVec3 last = center + from;
+			for (int step = 1; step <= quarters * StepsPerQuarter; ++step)
+			{
+				const float angle = 0.5f * JPH::JPH_PI * static_cast<float>(step) / static_cast<float>(StepsPerQuarter);
+				const JPH::RVec3 next = center + from * JPH::Cos(angle) + to * JPH::Sin(angle);
+				lines.DrawLine(last, next, color);
+				last = next;
+			}
+		}
+
+		// A shape's outline, in as few lines as show its size and turn: a box's edges, a sphere's three circles, a
+		// capsule's two rings, four sides and rounded ends. Jolt would draw the triangles of the mesh it makes for each.
+		void DrawOutline(LineRecorder& lines, const JPH::Shape& shape, JPH::RMat44Arg place, JPH::ColorArg color)
+		{
+			const JPH::RVec3 center = place.GetTranslation();
+			const JPH::Vec3 x = place.GetAxisX(), y = place.GetAxisY(), z = place.GetAxisZ();
+			switch (shape.GetSubType())
+			{
+			case JPH::EShapeSubType::RotatedTranslated:
+			{
+				// Its center of mass is the inner shape's, which leaves the turn.
+				const auto& turned = static_cast<const JPH::RotatedTranslatedShape&>(shape);
+				DrawOutline(lines, *turned.GetInnerShape(), place * JPH::Mat44::sRotation(turned.GetRotation()), color);
+				break;
+			}
+			case JPH::EShapeSubType::Box:
+			{
+				const auto half = static_cast<const JPH::BoxShape&>(shape).GetHalfExtent();
+				lines.DrawWireBox(place, JPH::AABox(-half, half), color);
+				break;
+			}
+			case JPH::EShapeSubType::Sphere:
+			{
+				const float radius = static_cast<const JPH::SphereShape&>(shape).GetRadius();
+				DrawArc(lines, center, x * radius, y * radius, 4, color);
+				DrawArc(lines, center, y * radius, z * radius, 4, color);
+				DrawArc(lines, center, z * radius, x * radius, 4, color);
+				break;
+			}
+			case JPH::EShapeSubType::Capsule:
+			{
+				const auto& capsule = static_cast<const JPH::CapsuleShape&>(shape);
+				const float radius = capsule.GetRadius();
+				const JPH::Vec3 half = y * capsule.GetHalfHeightOfCylinder();
+				for (const float end : { 1.0f, -1.0f })
+				{
+					DrawArc(lines, center + half * end, x * radius, z * radius, 4, color);
+					DrawArc(lines, center + half * end, x * radius, y * (radius * end), 2, color);
+					DrawArc(lines, center + half * end, z * radius, y * (radius * end), 2, color);
+				}
+				for (const JPH::Vec3 side : { x, -x, z, -z })
+					lines.DrawLine(center + side * radius + half, center + side * radius - half, color);
+				break;
+			}
+			default:
+				shape.Draw(&lines, place, JPH::Vec3::sOne(), color, false, true);
+				break;
+			}
+		}
 #endif
 
 		struct PairHash
@@ -476,6 +548,10 @@ namespace Raven
 				UnitResults.emplace_back();
 			return UnitResults[UnitResultCount++];
 		}
+
+		// What touches `query` at `placed`, by persistent ID and without `leftOut`.
+		std::span<const ECS::Entity> Overlap(const JPH::Shape* query, const JPH::RMat44& placed, std::uint32_t layers, QuerySensors sensors,
+			ECS::Entity leftOut);
 	};
 
 	// Reads registry pools as RenderWorldSync does; every borrowed pool view is used within one Step,
@@ -917,6 +993,9 @@ namespace Raven
 			}
 			const auto motion = MotionOf(desired);
 			const auto& built = entry.Built;
+			// A turning parent or joint leaves rounding in the scale, which must not make a new shape on every step.
+			if (desired.Child && built.Child && NearlySame(desired.Place.Scale, built.Place.Scale))
+				desired.Place.Scale = built.Place.Scale;
 			const bool rebuild = entry.Body.IsInvalid() || motion != MotionOf(built) ||
 				desired.Collider.Sensor != built.Collider.Sensor || desired.Child != built.Child;
 			if (rebuild)
@@ -1317,11 +1396,21 @@ namespace Raven
 		if (!m_ColliderView || !world.Lines)
 			return;
 		world.Lines->SetTarget(lines);
-		JPH::BodyManager::DrawSettings settings;
-		settings.mDrawShapeWireframe = true;
-		// Static grey, kinematic green, dynamic yellow, sleeping red.
-		settings.mDrawShapeColor = JPH::BodyManager::EShapeColor::SleepColor;
-		world.System.DrawBodies(settings, world.Lines.get());
+		JPH::BodyIDVector bodies;
+		world.System.GetBodies(bodies);
+		for (const auto id : bodies)
+		{
+			const JPH::BodyLockRead lock(world.System.GetBodyLockInterface(), id);
+			if (!lock.Succeeded())
+				continue;
+			const auto& body = lock.GetBody();
+			if (!body.IsInBroadPhase())
+				continue;
+			// Sensors first: inside the engine they are kinematic.
+			const auto color = body.IsStatic() ? JPH::Color::sGrey : body.IsSensor() ? JPH::Color::sYellow :
+				!body.IsActive() ? JPH::Color::sRed : body.IsKinematic() ? JPH::Color::sGreen : JPH::Color::sOrange;
+			DrawOutline(*world.Lines, *body.GetShape(), body.GetCenterOfMassTransform(), color);
+		}
 		lines.insert(lines.end(), world.ContactLines.begin(), world.ContactLines.end());
 		world.Lines->SetTarget(world.ContactLines);
 #else
@@ -1413,20 +1502,44 @@ namespace Raven
 		return hit;
 	}
 
-	std::span<const ECS::Entity> PhysicsWorld::Overlap(const PhysicsShape& shape, std::uint32_t layers) const
+	std::span<const ECS::Entity> PhysicsWorld::Overlap(const PhysicsShape& shape, std::uint32_t layers,
+		QuerySensors sensors) const
 	{
-		auto& world = *m_Impl;
 		std::string problem;
-		if (!IsFinite(shape.Position) || !IsFinite(shape.Rotation) || !world.Source)
+		if (!IsFinite(shape.Position) || !IsFinite(shape.Rotation))
 			return {};
-		const auto query = MakeQueryShape(shape, problem);
-		if (!query)
+		return m_Impl->Overlap(MakeQueryShape(shape, problem).GetPtr(), QueryTransform(shape), layers, sensors, {});
+	}
+
+	std::span<const ECS::Entity> PhysicsWorld::Overlap(ECS::Entity collider, std::uint32_t layers,
+		QuerySensors sensors) const
+	{
+		const auto* scene = m_Impl->Source;
+		const auto* own = scene ? scene->FindComponent<ECS::ColliderComponent>(collider) : nullptr;
+		Placement place;
+		if (!own || !scene->FindComponent<ECS::TransformComponent>(collider) ||
+			!Decompose(scene->GetWorldTransform(collider), place))
+			return {};
+		std::string problem;
+		const auto shape = MakeShape(*own, place.Scale, { own->Offset.X * place.Scale.X, own->Offset.Y * place.Scale.Y,
+			own->Offset.Z * place.Scale.Z }, problem);
+		return m_Impl->Overlap(shape.GetPtr(), JPH::RMat44::sRotationTranslation(ToJolt(place.Rotation),
+			JPH::RVec3(ToJolt(place.Position))), layers, sensors, collider);
+	}
+
+	std::span<const ECS::Entity> PhysicsWorld::Impl::Overlap(const JPH::Shape* query, const JPH::RMat44& placed,
+		std::uint32_t layers, QuerySensors sensors, ECS::Entity leftOut)
+	{
+		auto& world = *this;
+		if (!query || !world.Source)
 			return {};
 		JPH::CollideShapeSettings settings;
 		JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
 		const LayerMask mask(layers);
-		const NoSensors bodies;
-		const auto transform = QueryTransform(shape) * JPH::Mat44::sTranslation(query->GetCenterOfMass());
+		const NoSensors solid;
+		const JPH::BodyFilter all;
+		const JPH::BodyFilter& bodies = sensors == QuerySensors::Include ? all : solid;
+		const auto transform = placed * JPH::Mat44::sTranslation(query->GetCenterOfMass());
 		world.System.GetNarrowPhaseQueryNoLock().CollideShape(query, JPH::Vec3::sOne(), transform, settings,
 			JPH::RVec3::sZero(), collector, {}, mask, bodies);
 		auto& ids = world.OverlapIds;
@@ -1450,7 +1563,7 @@ namespace Raven
 		for (const auto id : ids)
 		{
 			const auto entity = world.Source->Resolve(ECS::EntityRef{ id });
-			if (!entity.IsNull())
+			if (!entity.IsNull() && !(entity == leftOut))
 				result.push_back(entity);
 		}
 		return result;

@@ -125,5 +125,14 @@ struct RavenDecalData
 	float4 Picture;
 };
 
+// Where the camera sees a world position from: the camera itself, or for an orthographic camera, whose rays are
+// parallel, the point of its plane straight behind the position.
+float3 RavenSeenFrom(RavenFrameRecord frame, float3 position)
+{
+	if (asuint(frame.LocalLights.y) != 0u)
+		return frame.CameraPosition.xyz;
+	const float3 back = float3(frame.View[0].z, frame.View[1].z, frame.View[2].z);
+	return position - (dot(back, position) + frame.View[3].z) * back;
+}
 
 #endif

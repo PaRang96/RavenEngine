@@ -12,6 +12,20 @@
 
 namespace Raven
 {
+	// The way a clip moves its character over the ground (docs/CharactersDesign.md, CH3). Taken from the raw samples when
+	// the clip loads, so the fixed step reads two of them instead of a whole pose.
+	struct GroundPath
+	{
+		// The clip's joint that carries the movement: the first from the top that moves over the ground, which is the root
+		// joint of some rigs and the hips of others.
+		std::uint32_t Joint = 0;
+		// Where that joint is in the character's space at each sample, with Z at 0. Empty for a clip that stays in place.
+		std::vector<Vec3> Samples;
+		// A metre along the character's X and Y, in the space of the joint's parent.
+		Vec3 AlongX;
+		Vec3 AlongY;
+	};
+
 	// A clip as the runtime plays it (docs/SkeletalAnimationDesign.md, A2): compressed when it loads (T3), with the
 	// joints it was sampled over, so that a skeleton from any model file binds to it by joint name path (decided
 	// 2026-12-21, (a)).
@@ -22,6 +36,7 @@ namespace Raven
 		std::vector<std::string> Joints;
 		std::vector<JointPose> Rest;
 		CompressedClip Compressed;
+		GroundPath Path;
 	};
 
 	// Compresses `clip`, sampled over `skeleton`, its own file's. Throws as CompressedClip::Compress does.
@@ -37,7 +52,12 @@ namespace Raven
 	// order. A skeleton joint no clip joint names keeps its rest pose.
 	struct ClipBinding
 	{
+		static constexpr std::uint16_t NoTarget = 0xffff;
+
+		// NoTarget for a joint only part of a skeleton leaves out (JointChain).
 		std::vector<std::uint16_t> Targets;
+		// Per clip joint, 0 for one without a target, which is then not sampled; empty when all have one.
+		std::vector<std::uint8_t> Wanted;
 	};
 
 	// Matches the clip's joints to the skeleton's by name path. Refuses, with the reason, a clip that names a joint the
@@ -49,6 +69,13 @@ namespace Raven
 	// `scratch` holds one per clip joint.
 	RAVEN_API void SampleBound(const AnimationClip& clip, const ClipBinding& binding, float time,
 		std::span<JointPose> scratch, std::span<JointPose> poses);
+
+	// How far the clip has moved over the ground by `time` seconds (clamped to it), from its start.
+	RAVEN_API Vec3 GroundOffset(const AnimationClip& clip, float time) noexcept;
+
+	// Takes that movement out of the pose SampleBound gave at `time`, so the character stays where it began.
+	RAVEN_API void HoldInPlace(const AnimationClip& clip, const ClipBinding& binding, float time,
+		std::span<JointPose> poses) noexcept;
 
 	// Blends `to` into `from`, joint by joint: `weight` 0 keeps `from`, 1 gives `to`. Positions and scales blend
 	// linearly, rotations along the shorter arc.

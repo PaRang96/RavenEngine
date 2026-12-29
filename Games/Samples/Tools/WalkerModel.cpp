@@ -1,12 +1,12 @@
 #include "WalkerModel.hpp"
 
+#include "GltfWriter.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <format>
-#include <locale>
 #include <numbers>
 #include <sstream>
 #include <string>
@@ -219,14 +219,6 @@ namespace Samples
 			return body;
 		}
 
-		std::ostringstream ClassicStream()
-		{
-			std::ostringstream out;
-			out.imbue(std::locale::classic());
-			out.precision(10);
-			return out;
-		}
-
 		template<typename Value>
 		void WriteFbxArray(std::ostringstream& out, const char* name, const std::vector<Value>& values, const char* indent = "\t\t")
 		{
@@ -366,33 +358,6 @@ namespace Samples
 				}
 		}
 
-		// glTF's binary data, one buffer view per accessor.
-		struct GltfBuffer
-		{
-			std::vector<std::uint8_t> Bytes;
-			std::ostringstream Views = ClassicStream();
-			std::ostringstream Accessors = ClassicStream();
-			int Count = 0;
-
-			template<typename Value>
-			int Add(const std::vector<Value>& values, int componentType, const char* type, std::size_t count,
-				const std::string& extra = {})
-			{
-				while (Bytes.size() % 4 != 0)
-					Bytes.push_back(0);
-				const auto offset = Bytes.size();
-				Bytes.resize(offset + values.size() * sizeof(Value));
-				std::memcpy(Bytes.data() + offset, values.data(), values.size() * sizeof(Value));
-				Views << (Count ? "," : "") << "{\"buffer\":0,\"byteOffset\":" << offset << ",\"byteLength\":"
-					<< values.size() * sizeof(Value) << "}";
-				Accessors << (Count ? "," : "") << "{\"bufferView\":" << Count << ",\"componentType\":" << componentType
-					<< ",\"count\":" << count << ",\"type\":\"" << type << "\"" << extra << "}";
-				return Count++;
-			}
-		};
-
-		constexpr int GltfFloat = 5126, GltfUnsignedByte = 5121, GltfUnsignedShort = 5123;
-
 		std::array<double, 4> Quaternion(const Point& degrees)
 		{
 			const auto half = [](double angle) { return angle * Pi / 360; };
@@ -402,22 +367,6 @@ namespace Samples
 			// qz * qy * qx, the same rotation as Rz * Ry * Rx.
 			return { sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz, cx * cy * sz - sx * sy * cz,
 				cx * cy * cz + sx * sy * sz };
-		}
-
-		std::string Base64(const std::vector<std::uint8_t>& bytes)
-		{
-			constexpr char Alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-			std::string text;
-			for (std::size_t index = 0; index < bytes.size(); index += 3)
-			{
-				const std::uint32_t value = (bytes[index] << 16) | (index + 1 < bytes.size() ? bytes[index + 1] << 8 : 0) |
-					(index + 2 < bytes.size() ? bytes[index + 2] : 0);
-				text += Alphabet[(value >> 18) & 63];
-				text += Alphabet[(value >> 12) & 63];
-				text += index + 1 < bytes.size() ? Alphabet[(value >> 6) & 63] : '=';
-				text += index + 2 < bytes.size() ? Alphabet[value & 63] : '=';
-			}
-			return text;
 		}
 
 		// The body as one skinned primitive: positions in metres, four joints and weights per vertex, triangles.

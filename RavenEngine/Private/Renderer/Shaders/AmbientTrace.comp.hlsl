@@ -94,7 +94,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float3 dx = abs(left.z) < abs(right.z) ? -left : right;
 	const float3 dy = abs(up.z) < abs(down.z) ? -up : down;
 	float3 normal = normalize(cross(dy, dx));
-	const float3 viewDirection = normalize(-position);
+	// An orthographic camera's rays are parallel.
+	const float3 viewDirection = Ao.Settings.y != 0.0 ? normalize(-position) : float3(0.0, 0.0, 1.0);
 	if (dot(normal, viewDirection) < 0.0)
 		normal = -normal;
 

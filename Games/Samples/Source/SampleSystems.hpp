@@ -1,7 +1,7 @@
 #pragma once
 
-// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, BattleUnits, BattleArmies,
-// BattleCommand, Interaction, Rotators, Doors, FogOfWar),
+// The sample game's systems, one file per object (FreeFly, OrbitCamera, Demo, Patrol, Characters, BattleUnits, BattleArmies,
+// BattleFormation, BattleCommand, Interaction, Rotators, Doors, FogOfWar),
 // and the helpers they share. SamplesGame.cpp only registers.
 
 #include "SampleComponents.hpp"
@@ -34,6 +34,21 @@ namespace Samples
 	inline constexpr ActionId SwapMeshes{ SwapAction };
 	inline constexpr ActionId Restart{ RestartAction };
 	inline constexpr ActionId Continue{ ContinueAction };
+
+	// The Characters scene's Knight: active only while a scene has one (Characters.cpp).
+	inline constexpr std::string_view CharacterContext = "Samples.Character";
+	inline constexpr std::string_view CharacterXAction = "WalkX";
+	inline constexpr std::string_view CharacterYAction = "WalkY";
+	inline constexpr std::string_view CharacterRunAction = "Run";
+	inline constexpr std::string_view CharacterSwingAction = "Swing";
+	inline constexpr std::string_view CharacterDodgeAction = "Dodge";
+	inline constexpr std::string_view CharacterHitAction = "Hit";
+	inline constexpr ActionId CharacterX{ CharacterXAction };
+	inline constexpr ActionId CharacterY{ CharacterYAction };
+	inline constexpr ActionId CharacterRun{ CharacterRunAction };
+	inline constexpr ActionId CharacterSwing{ CharacterSwingAction };
+	inline constexpr ActionId CharacterDodge{ CharacterDodgeAction };
+	inline constexpr ActionId CharacterHit{ CharacterHitAction };
 
 	// The first drawable frame after a pause carries a zero delta; long stalls are capped.
 	inline float Delta(const SystemContext& context)
@@ -96,15 +111,17 @@ namespace Samples
 		state ^= state << 5;
 		return static_cast<float>(state >> 8) / 16777216.0f;
 	}
-	// Where a unit stands in its company, from the company's middle (BattleArmies.cpp).
-	Vec3 PlaceInCompany(const BattleComponent& battle, const BattleUnitComponent& unit);
 
 	// Fixed step.
 	void PatrolSystem(SystemContext& context);
+	void CharacterSystem(SystemContext& context);
+	void CharacterEventSystem(SystemContext& context);
 	void BattleOrderSystem(SystemContext& context);
 	void BattleUnitSystem(SystemContext& context);
+	void BattleFormationSystem(SystemContext& context);
 	void BattleReinforcementSystem(SystemContext& context);
 	// Control.
+	void CharacterControlSystem(SystemContext& context);
 	void BattleCommandSystem(SystemContext& context);
 	// Update.
 	void FreeFlySystem(SystemContext& context);

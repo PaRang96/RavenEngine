@@ -36,7 +36,9 @@ namespace Raven
 		// A TrueType or OpenType font (docs/UIDesign.md, AA2-MEDIA-05).
 		Font = 11,
 		// A high-dynamic-range sky photograph (.hdr) that lights a scene (docs/VisualQualityDesign.md, V4).
-		Sky = 12
+		Sky = 12,
+		// An animation graph (.ravenanim): a character's states, blends and transitions (docs/CharactersDesign.md).
+		AnimationGraph = 13
 	};
 
 	struct AssetRecord

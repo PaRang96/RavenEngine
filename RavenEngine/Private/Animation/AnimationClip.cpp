@@ -20,12 +20,64 @@ namespace Raven
 			const float dot = std::abs(a.X * b.X + a.Y * b.Y + a.Z * b.Z + a.W * b.W);
 			return 2.0f * std::acos(std::min(dot, 1.0f));
 		}
+
+		// Where `joint` is over the ground in each frame, below `parent`, the joints above it.
+		std::vector<Vec3> GroundSamples(const ModelClip& clip, std::size_t joints, std::size_t joint, const Mat4& parent)
+		{
+			std::vector<Vec3> samples;
+			samples.reserve(clip.FrameCount);
+			for (std::size_t frame = 0; frame < clip.FrameCount; ++frame)
+			{
+				const auto place = parent * JointPoseMatrix(clip.Poses[frame * joints + joint]);
+				samples.push_back({ place(0, 3), place(1, 3), 0.0f });
+			}
+			return samples;
+		}
+
+		GroundPath FindGroundPath(const ModelSkeleton& skeleton, const ModelClip& clip)
+		{
+			const auto count = skeleton.Joints.size();
+			if (count == 0 || clip.FrameCount < 2)
+				return {};
+			// Down from the top while each joint has one below it: past a fork it is a limb that moves, not the character.
+			auto parent = Mat4::Identity();
+			for (std::size_t joint = 0;;)
+			{
+				auto samples = GroundSamples(clip, count, joint, parent);
+				if (std::ranges::any_of(samples, [&](Vec3 at) { return Difference(at, samples.front()) > RestPositionTolerance; }))
+				{
+					// The rows of the parent's inverse are the cross products of its columns over their volume.
+					const auto column = [&parent](std::size_t index)
+					{
+						return Vec3{ parent(0, index), parent(1, index), parent(2, index) };
+					};
+					const Vec3 yz = Cross(column(1), column(2)), zx = Cross(column(2), column(0)), xy = Cross(column(0), column(1));
+					const float volume = Dot(column(0), yz);
+					if (volume == 0.0f)
+						return {};
+					return { static_cast<std::uint32_t>(joint), std::move(samples), Vec3{ yz.X, zx.X, xy.X } * (1.0f / volume),
+						Vec3{ yz.Y, zx.Y, xy.Y } * (1.0f / volume) };
+				}
+				std::size_t below = 0, only = 0;
+				for (std::size_t other = joint + 1; other < count; ++other)
+					if (skeleton.Joints[other].Parent == static_cast<std::int32_t>(joint))
+					{
+						++below;
+						only = other;
+					}
+				if (below != 1)
+					return {};
+				parent = parent * JointPoseMatrix(clip.Poses[joint]);
+				joint = only;
+			}
+		}
 	}
 
 	AnimationClip MakeAnimationClip(const ModelSkeleton& skeleton, const ModelClip& clip)
 	{
 		AnimationClip result;
 		result.Compressed = CompressedClip::Compress(skeleton, clip);
+		result.Path = FindGroundPath(skeleton, clip);
 		result.Name = clip.Name;
 		result.Joints.reserve(skeleton.Joints.size());
 		result.Rest.reserve(skeleton.Joints.size());
@@ -68,9 +120,36 @@ namespace Raven
 		std::span<JointPose> poses)
 	{
 		const auto count = clip.Compressed.JointCount();
-		clip.Compressed.Sample(time, scratch.first(count));
+		clip.Compressed.Sample(time, scratch.first(count), binding.Wanted);
 		for (std::uint32_t index = 0; index < count; ++index)
-			poses[binding.Targets[index]] = scratch[index];
+			if (binding.Targets[index] != ClipBinding::NoTarget)
+				poses[binding.Targets[index]] = scratch[index];
+	}
+
+	Vec3 GroundOffset(const AnimationClip& clip, float time) noexcept
+	{
+		const auto& samples = clip.Path.Samples;
+		if (samples.empty())
+			return {};
+		const float frame = std::max(time, 0.0f) * ClipSampleRate;
+		const auto last = samples.size() - 1;
+		if (!(frame < static_cast<float>(last)))
+			return samples[last] - samples.front();
+		const auto index = static_cast<std::size_t>(frame);
+		const float start = static_cast<float>(index);
+		// The last sample is at the clip's end, which may come sooner than a whole frame after the one before.
+		const float next = index + 1 == last ? clip.Compressed.Duration() * ClipSampleRate : start + 1.0f;
+		const float share = std::min((frame - start) / (next - start), 1.0f);
+		return samples[index] + (samples[index + 1] - samples[index]) * share - samples.front();
+	}
+
+	void HoldInPlace(const AnimationClip& clip, const ClipBinding& binding, float time, std::span<JointPose> poses) noexcept
+	{
+		if (clip.Path.Samples.empty() || binding.Targets[clip.Path.Joint] == ClipBinding::NoTarget)
+			return;
+		const auto moved = GroundOffset(clip, time);
+		auto& pose = poses[binding.Targets[clip.Path.Joint]];
+		pose.Position = pose.Position - clip.Path.AlongX * moved.X - clip.Path.AlongY * moved.Y;
 	}
 
 	void BlendPoses(std::span<JointPose> from, std::span<const JointPose> to, float weight) noexcept

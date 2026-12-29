@@ -324,8 +324,9 @@ namespace Raven::Physics
 			problem = "MaxSpeed must be zero or more and GravityScale finite";
 		else if (!(mover.MaxSlope > 0.0f) || !(mover.MaxSlope <= 0.5f * std::numbers::pi_v<float>))
 			problem = "MaxSlope must be above 0 and at most pi/2";
-		else if (!IsFinite(mover.DesiredVelocity) || !IsFinite(mover.Velocity) || !IsFinite(position))
-			problem = "DesiredVelocity, Velocity and Position must be finite";
+		else if (!IsFinite(mover.DesiredVelocity) || !IsFinite(mover.Velocity) || !IsFinite(mover.ClipVelocity) ||
+			!IsFinite(position))
+			problem = "DesiredVelocity, Velocity, ClipVelocity and Position must be finite";
 		return problem.empty();
 	}
 
@@ -547,7 +548,7 @@ namespace Raven::Physics
 			if (mover.GravityScale == 0.0f)
 			{
 				// Flying: all three axes steer.
-				velocity = ToJolt(Clamp(mover.DesiredVelocity, mover.MaxSpeed));
+				velocity = ToJolt(Clamp(mover.DesiredVelocity, mover.MaxSpeed) * (1.0f - mover.ClipShare) + mover.ClipVelocity);
 				settings.mStickToFloorStepDown = JPH::Vec3::sZero();
 			}
 			else
@@ -567,7 +568,7 @@ namespace Raven::Physics
 					velocity = up * vertical;
 				velocity += gravity * seconds;
 				const auto steer = Clamp({ mover.DesiredVelocity.X, mover.DesiredVelocity.Y, 0.0f }, mover.MaxSpeed);
-				velocity += ToJolt(steer);
+				velocity += ToJolt(steer * (1.0f - mover.ClipShare) + mover.ClipVelocity);
 				settings.mStickToFloorStepDown = JPH::Vec3(0.0f, 0.0f, -0.5f);
 			}
 			character.SetLinearVelocity(velocity);
@@ -610,12 +611,14 @@ namespace Raven::Physics
 					entry.Position = position;
 				}
 			if (!SameVector(velocity, entry.Mover.Velocity) || ground != entry.Mover.Ground ||
-				!SameVector(normal, entry.Mover.GroundNormal))
+				!SameVector(normal, entry.Mover.GroundNormal) || entry.Mover.ClipShare != 0.0f)
 				if (auto* mover = registry.TryGet<ECS::MoverComponent>(entry.Target))
 				{
 					mover->Velocity = entry.Mover.Velocity = velocity;
 					mover->Ground = entry.Mover.Ground = ground;
 					mover->GroundNormal = entry.Mover.GroundNormal = normal;
+					mover->ClipVelocity = entry.Mover.ClipVelocity = {};
+					mover->ClipShare = entry.Mover.ClipShare = 0.0f;
 				}
 		}
 	}

@@ -179,6 +179,14 @@ namespace Samples
 		animator->Time = time;
 	}
 
+	void SampleSceneBuilder::Hold(const std::string& name, AssetId clip, float time)
+	{
+		Play(name, clip, time);
+		auto* animator = m_Registry.TryGet<ECS::AnimatorComponent>(Find(name));
+		animator->Speed = 0.0f;
+		animator->Hero = true;
+	}
+
 	void SampleSceneBuilder::Camera(const std::string& name, const ECS::TransformComponent& spawn,
 		const ECS::CameraComponent& lens, Vec3 orbitTarget)
 	{
@@ -339,6 +347,33 @@ namespace Samples
 		const auto entity = Find(name);
 		m_Registry.Add(entity, mover);
 		m_Registry.Add(entity, patrol);
+	}
+
+	void SampleSceneBuilder::Character(const std::string& name, AssetId graph, const ECS::MoverComponent& mover,
+		const CharacterComponent& character, const std::string& sword, bool nearby)
+	{
+		const auto entity = Find(name);
+		if (!m_Registry.Has<ECS::AnimatorComponent>(entity))
+			throw std::runtime_error(name + " has no skeleton to play a graph on");
+		ECS::AnimationGraphComponent plays;
+		plays.Graph.Id = graph;
+		m_Registry.Add(entity, plays);
+		// Its upper body moves however small the window makes it.
+		m_Registry.TryGet<ECS::AnimatorComponent>(entity)->Hero = nearby;
+		m_Registry.Add(entity, mover);
+		auto own = character;
+		own.Sword = Ref(sword);
+		m_Registry.Add(entity, own);
+		m_HasAttempt = false;
+	}
+
+	void SampleSceneBuilder::Attach(const std::string& entity, const std::string& name, const std::string& joint)
+	{
+		ECS::JointAttachmentComponent attachment;
+		if (!SetJoint(attachment, joint))
+			throw std::runtime_error("The joint name \"" + joint + "\" is too long");
+		m_Registry.Add(Find(entity), attachment);
+		Parent(entity, name);
 	}
 
 	SceneFile SampleSceneBuilder::Finish()

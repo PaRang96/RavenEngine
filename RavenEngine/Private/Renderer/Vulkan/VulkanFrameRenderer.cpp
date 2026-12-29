@@ -394,9 +394,10 @@ namespace Raven
 
 		try
 		{
-			// The camera, each shadow cascade, each shadowed local light, the outlines and the voxel copy's level cull
-			// into their own commands (T3, V6b, V8, G1).
-			m_Scene.ReserveViews(VoxelCullView + 1);
+			// The camera, each shadow cascade, each shadowed local light, the outlines, the voxel copy's level and, with
+			// occlusion culling, the camera's late list cull into their own commands (T3, V6b, V8, G1; docs/CrowdsDesign.md,
+			// section 21).
+			m_Scene.ReserveViews(LateCameraView + 1);
 			m_OutputFormat = swapchain.GetFormat();
 			m_DepthFormat = SelectDepthFormat(physicalDevice);
 			m_Voxels.UseSceneFormats(SceneColorFormat, SceneMotionFormat, m_DepthFormat);
@@ -643,7 +644,19 @@ namespace Raven
 		VulkanRenderGraph::Attachment prepass{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
 		prepass.Clear.depthStencil = { 0.0f, 0 };
 		graph.AddPass({ "Depth", {}, prepass, false, {},
-			[this](const VulkanRenderGraph::PassContext& context) { RecordDepth(context); } });
+			[this](const VulkanRenderGraph::PassContext& context) { RecordDepth(context, VulkanGpuScene::CameraView); } });
+		// Occlusion culling (docs/CrowdsDesign.md, section 21): the depth pyramid from that depth and the late list's
+		// culling against it, then the late list's depth. A renderer without it has neither pass.
+		m_OcclusionPass.reset();
+		if (m_Quality.Occlusion)
+		{
+			m_OcclusionPass = graph.GetPassNames().size();
+			graph.AddPass({ "Occlusion", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
+				[this](const VulkanRenderGraph::PassContext& context) { RecordOcclusion(context); } });
+			VulkanRenderGraph::Attachment late{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
+			graph.AddPass({ "Late depth", {}, late, false, {},
+				[this](const VulkanRenderGraph::PassContext& context) { RecordDepth(context, LateCameraView); } });
+		}
 		// Ambient occlusion from the camera's depth, traced at half resolution and then blurred by depth (V7).
 		graph.AddPass({ "Ambient occlusion", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientTrace(context); }, { m_AmbientTraced } });
@@ -905,6 +918,106 @@ namespace Raven
 		m_Pipelines = {};
 	}
 
+	void VulkanFrameRenderer::PlanIndirectLight(const VulkanDrawQueue& queue, RenderView view, FrameUniformData& frameData,
+		std::optional<VulkanVoxels::Selection>& voxelized, VulkanProbes::Plan& probed)
+	{
+		// GI (docs/GlobalIlluminationDesign.md): the voxel copy's fill this frame, if any (G1), and the probe grids and
+		// the probes this frame updates (G2), placed around the view (G5b); the view's centre ray gives its forward
+		// direction for any projection.
+		if (!KeepsVoxels(view))
+			return;
+		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
+		const Mat4 clipToWorld = InverseMatrix(queue.UnjitteredViewProjection);
+		const auto unproject = [&](float depth)
+		{
+			const Vec4 point = clipToWorld * Vec4{ 0.0f, 0.0f, depth, 1.0f };
+			return Vec3{ point.X / point.W, point.Y / point.W, point.Z / point.W };
+		};
+		// Reverse-Z (T5): 1 is the near plane.
+		const Vec3 front = unproject(1.0f);
+		const Vec3 beyond = unproject(0.5f);
+		const Vec3 forward = TryNormalize(Vec3{ beyond.X - front.X, beyond.Y - front.Y, beyond.Z - front.Z })
+			.value_or(Vec3{ 0.0f, 0.0f, -1.0f });
+		const auto giView = PlaceGlobalIllumination(viewer, forward, unproject);
+		voxelized = m_Voxels.Select(giView, m_Quality.VoxelFillParts);
+		const auto levels = m_Voxels.GetLevels(voxelized);
+		std::copy(levels.begin(), levels.end(), std::begin(frameData.VoxelLevels));
+		const auto [cascades, updates] = GetProbeBudget(view);
+		probed = m_Probes.PlanFrame(giView, cascades, updates);
+		if (cascades != 0)
+		{
+			std::copy(probed.Placements.begin(), probed.Placements.end(), std::begin(frameData.ProbeCascades));
+			frameData.Probes = { std::bit_cast<float>(m_Probes.GetIrradianceElement()),
+				std::bit_cast<float>(m_Probes.GetDistanceElement()), 0.0f, 0.0f };
+		}
+	}
+
+	void VulkanFrameRenderer::ListLocalLights(const VulkanDrawQueue& queue, const Vec3& viewer, const VulkanProbes::Plan& probed,
+		FrameUniformData& frameData)
+	{
+		// The local lights and decals that reach the view (V6, V8), then the lights that reach only the probes (G4).
+		const auto reach = VulkanProbes::GetReach(probed);
+		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Decals, queue.Frame.View,
+			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows,
+			reach ? &*reach : nullptr);
+		frameData.Probes.Z = std::bit_cast<float>(listed.Reaching);
+		if (reach)
+			ForgetChangedLight(frameData, queue.LocalLights);
+		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
+		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
+		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
+		frameData.LocalLights.W = std::bit_cast<float>(m_Quality.SoftLocalShadows ? 1u : 0u);
+		if (listed.Count + listed.DecalCount != 0)
+		{
+			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
+			// reaches, fall into the first and last slices.
+			const float nearDepth = std::max(std::max(listed.NearDepth, frameData.ClusterProjection.Z), 0.01f);
+			const float farDepth = std::max(std::min(listed.FarDepth, frameData.ClusterProjection.W), nearDepth * 1.5f);
+			const float scale = static_cast<float>(ClusterSlices) / std::log2(farDepth / nearDepth);
+			frameData.Clusters.X = scale;
+			frameData.Clusters.Y = -std::log2(nearDepth) * scale;
+		}
+	}
+
+	void VulkanFrameRenderer::PushCullInputs(Frame& frame, const VulkanDrawQueue& queue, RenderView view, RingOffsets& offsets)
+	{
+		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
+		// The views' culling planes: the camera's frustum, then each cascade's caster volume. Each list fits the
+		// space Upload reserved for it.
+		static_assert(ViewFrustum::PlaneCount <= MaxShadowCullPlanes, "the camera's planes fit a cascade's reservation");
+		static_assert(std::tuple_size_v<decltype(VulkanLights::ShadowLight::Planes)> <= MaxShadowCullPlanes);
+		std::array<Vec4, ViewFrustum::PlaneCount> camera{};
+		const ViewFrustum cameraFrustum(queue.Frame.ViewProjection);
+		const auto& frustum = cameraFrustum.GetPlanes();
+		for (std::size_t plane = 0; plane < camera.size(); ++plane)
+			camera[plane] = { static_cast<float>(frustum[plane][0]), static_cast<float>(frustum[plane][1]),
+				static_cast<float>(frustum[plane][2]), static_cast<float>(frustum[plane][3]) };
+		offsets.CullPlanes[0] = frame.Ring.Push(std::as_bytes(std::span(camera)));
+		for (std::uint32_t cascade = 0; cascade < queue.Shadows.Count; ++cascade)
+			offsets.CullPlanes[1 + cascade] = frame.Ring.Push(std::as_bytes(std::span(queue.Shadows.CullPlanes[cascade])
+				.first(queue.Shadows.CullPlaneCounts[cascade])));
+		// Then each shadowed local light's reach (V6b).
+		for (std::size_t light = 0; light < localShadows.size(); ++light)
+			offsets.CullPlanes[FirstLocalShadowView + light] = frame.Ring.Push(std::as_bytes(
+				std::span(localShadows[light].Planes).first(localShadows[light].PlaneCount)));
+		// Then the box of the voxel copy's level this frame fills, if any (G1).
+		if (offsets.Voxelized)
+		{
+			const auto box = m_Voxels.GetCullPlanes(*offsets.Voxelized);
+			offsets.VoxelPlanes = frame.Ring.Push(std::as_bytes(std::span(box)));
+		}
+		// Then, where the frame culls by occlusion, the rows of the matrix the camera's depth is drawn with, jitter
+		// included, which the late list projects boxes through (docs/CrowdsDesign.md, section 21).
+		if (Occludes(view))
+		{
+			std::array<Vec4, 4> rows{};
+			const auto& matrix = queue.Frame.ViewProjection;
+			for (std::size_t row = 0; row < rows.size(); ++row)
+				rows[row] = { matrix(row, 0), matrix(row, 1), matrix(row, 2), matrix(row, 3) };
+			offsets.Occlusion = frame.Ring.Push(std::as_bytes(std::span(rows)));
+		}
+	}
+
 	VulkanFrameRenderer::RingOffsets VulkanFrameRenderer::Upload(Frame& frame, const VulkanDrawQueue& queue, RenderView view)
 	{
 		// Upload completes the frame uniform's per-slot fields: this slot's images, the debug view, the sky's maps,
@@ -918,49 +1031,10 @@ namespace Raven
 		frameData.Environment = { std::bit_cast<float>(maps.Specular), std::bit_cast<float>(maps.Diffuse),
 			std::bit_cast<float>(maps.Table), std::bit_cast<float>(VulkanEnvironment::SpecularLevels) };
 		const Vec3 viewer{ queue.Frame.CameraPosition.X, queue.Frame.CameraPosition.Y, queue.Frame.CameraPosition.Z };
-		// GI (docs/GlobalIlluminationDesign.md): the voxel copy's fill this frame, if any (G1), and the probe grids and
-		// the probes this frame updates (G2), placed around the view (G5b); the view's centre ray gives its forward
-		// direction for any projection.
 		std::optional<VulkanVoxels::Selection> voxelized;
 		VulkanProbes::Plan probed;
-		if (KeepsVoxels(view))
-		{
-			const Mat4 clipToWorld = InverseMatrix(queue.UnjitteredViewProjection);
-			const auto unproject = [&](float depth)
-			{
-				const Vec4 point = clipToWorld * Vec4{ 0.0f, 0.0f, depth, 1.0f };
-				return Vec3{ point.X / point.W, point.Y / point.W, point.Z / point.W };
-			};
-			// Reverse-Z (T5): 1 is the near plane.
-			const Vec3 front = unproject(1.0f);
-			const Vec3 beyond = unproject(0.5f);
-			const Vec3 forward = TryNormalize(Vec3{ beyond.X - front.X, beyond.Y - front.Y, beyond.Z - front.Z })
-				.value_or(Vec3{ 0.0f, 0.0f, -1.0f });
-			const auto giView = PlaceGlobalIllumination(viewer, forward, unproject);
-			voxelized = m_Voxels.Select(giView, m_Quality.VoxelFillParts);
-			const auto levels = m_Voxels.GetLevels(voxelized);
-			std::copy(levels.begin(), levels.end(), std::begin(frameData.VoxelLevels));
-			const auto [cascades, updates] = GetProbeBudget(view);
-			probed = m_Probes.PlanFrame(giView, cascades, updates);
-			if (cascades != 0)
-			{
-				std::copy(probed.Placements.begin(), probed.Placements.end(), std::begin(frameData.ProbeCascades));
-				frameData.Probes = { std::bit_cast<float>(m_Probes.GetIrradianceElement()),
-					std::bit_cast<float>(m_Probes.GetDistanceElement()), 0.0f, 0.0f };
-			}
-		}
-		// The local lights and decals that reach the view (V6, V8), then the lights that reach only the probes (G4).
-		const auto reach = VulkanProbes::GetReach(probed);
-		const auto listed = m_Lights.Upload(m_FrameIndex, queue.LocalLights, queue.Decals, queue.Frame.View,
-			queue.UnjitteredViewProjection, viewer, m_Quality.ShadowedLights, LocalShadowTilesPerRow * m_LocalShadowRows,
-			reach ? &*reach : nullptr);
-		frameData.Probes.Z = std::bit_cast<float>(listed.Reaching);
-		if (reach)
-			ForgetChangedLight(frameData, queue.LocalLights);
-		m_LightCounts[m_FrameIndex] = listed.Count + listed.DecalCount;
-		frameData.LocalLights.X = std::bit_cast<float>(listed.Count);
-		frameData.LocalLights.Z = std::bit_cast<float>(listed.DecalCount);
-		frameData.LocalLights.W = std::bit_cast<float>(m_Quality.SoftLocalShadows ? 1u : 0u);
+		PlanIndirectLight(queue, view, frameData, voxelized, probed);
+		ListLocalLights(queue, viewer, probed, frameData);
 		// Ambient occlusion where the view has the depth prepass it is traced from (V7).
 		const auto ambientExtent = m_Graph->GetExtent(m_AmbientBlurred);
 		frameData.AmbientOcclusion = { std::bit_cast<float>(UsesDepthPrepass(view) ?
@@ -973,22 +1047,11 @@ namespace Raven
 		frameData.Reflections.X = std::bit_cast<float>(Reflects(view) ?
 			m_Graph->GetBindlessElement(m_Reflections, m_FrameIndex) : 0u);
 		frameData.Reflections.Y = static_cast<float>(m_Quality.ReflectionScale);
-		if (listed.Count + listed.DecalCount != 0)
-		{
-			// The depth slices cover only the depths the lights and decals reach: nearer and farther pixels, which none
-			// reaches, fall into the first and last slices.
-			const float nearDepth = std::max(std::max(listed.NearDepth, frameData.ClusterProjection.Z), 0.01f);
-			const float farDepth = std::max(std::min(listed.FarDepth, frameData.ClusterProjection.W), nearDepth * 1.5f);
-			const float scale = static_cast<float>(ClusterSlices) / std::log2(farDepth / nearDepth);
-			frameData.Clusters.X = scale;
-			frameData.Clusters.Y = -std::log2(nearDepth) * scale;
-		}
 		frameData.LocalShadows = { std::bit_cast<float>(m_Graph->GetBindlessElement(m_LocalShadowAtlas, m_FrameIndex)),
 			std::bit_cast<float>(LocalShadowTilesPerRow), 1.0f / static_cast<float>(LocalShadowTile * LocalShadowTilesPerRow),
 			1.0f / static_cast<float>(LocalShadowTile * m_LocalShadowRows) };
 		// The scene's depth, which Visible outlines are tested against (V8).
 		frameData.Outline.X = std::bit_cast<float>(m_Graph->GetBindlessElement(m_SceneDepth, m_FrameIndex));
-		const auto localShadows = m_Lights.GetShadows(m_FrameIndex);
 		const auto uniform = std::as_bytes(std::span(&frameData, 1));
 		const auto lines = std::as_bytes(queue.DebugLines);
 		const auto linesOnTop = std::as_bytes(queue.DebugLinesOnTop);
@@ -1001,6 +1064,8 @@ namespace Raven
 		required += (1 + MaxShadowCascades) * VulkanUploadRing::Align(MaxShadowCullPlanes * sizeof(Vec4));
 		required += MaxShadowedLights * VulkanUploadRing::Align(sizeof(VulkanLights::ShadowLight::Planes));
 		required += VulkanUploadRing::Align(sizeof(std::array<Vec4, 6>));
+		// The occlusion matrix's rows (PushCullInputs).
+		required += VulkanUploadRing::Align(sizeof(std::array<Vec4, 4>));
 		if (frame.Ring.Begin(m_DeviceOwner, m_Timeline, required))
 		{
 			// The GPU scene's sets for this slot name the ring too.
@@ -1027,32 +1092,9 @@ namespace Raven
 		offsets.Uploads.clear();
 		for (const auto& upload : queue.Uploads)
 			offsets.Uploads.push_back(frame.Ring.Push(upload.Pixels));
-		// The views' culling planes: the camera's frustum, then each cascade's caster volume. Each list fits the
-		// space Upload reserved for it.
-		static_assert(ViewFrustum::PlaneCount <= MaxShadowCullPlanes, "the camera's planes fit a cascade's reservation");
-		static_assert(std::tuple_size_v<decltype(VulkanLights::ShadowLight::Planes)> <= MaxShadowCullPlanes);
-		std::array<Vec4, ViewFrustum::PlaneCount> camera{};
-		const ViewFrustum cameraFrustum(queue.Frame.ViewProjection);
-		const auto& frustum = cameraFrustum.GetPlanes();
-		for (std::size_t plane = 0; plane < camera.size(); ++plane)
-			camera[plane] = { static_cast<float>(frustum[plane][0]), static_cast<float>(frustum[plane][1]),
-				static_cast<float>(frustum[plane][2]), static_cast<float>(frustum[plane][3]) };
-		offsets.CullPlanes[0] = frame.Ring.Push(std::as_bytes(std::span(camera)));
-		for (std::uint32_t cascade = 0; cascade < queue.Shadows.Count; ++cascade)
-			offsets.CullPlanes[1 + cascade] = frame.Ring.Push(std::as_bytes(std::span(queue.Shadows.CullPlanes[cascade])
-				.first(queue.Shadows.CullPlaneCounts[cascade])));
-		// Then each shadowed local light's reach (V6b).
-		for (std::size_t light = 0; light < localShadows.size(); ++light)
-			offsets.CullPlanes[FirstLocalShadowView + light] = frame.Ring.Push(std::as_bytes(
-				std::span(localShadows[light].Planes).first(localShadows[light].PlaneCount)));
-		// Then the box of the voxel copy's level this frame fills, if any (G1).
-		if (offsets.Voxelized)
-		{
-			const auto box = m_Voxels.GetCullPlanes(*offsets.Voxelized);
-			offsets.VoxelPlanes = frame.Ring.Push(std::as_bytes(std::span(box)));
-		}
+		PushCullInputs(frame, queue, view, offsets);
 		m_Skinning.Upload(m_FrameIndex, frame.Ring);
-		m_Scene.Upload(m_FrameIndex, frame.Ring, m_Skinning);
+		m_Scene.Upload(m_FrameIndex, frame.Ring, m_Skinning, m_Quality.Occlusion ? m_RenderExtent : VkExtent2D{});
 		return offsets;
 	}
 
@@ -1066,27 +1108,35 @@ namespace Raven
 		return { { eye.X, eye.Y, eye.Z }, perspective ? 0.0f : error, perspective ? error : 0.0f };
 	}
 
-	void VulkanFrameRenderer::RecordPrepare(const VulkanRenderGraph::PassContext& context) const
+	VulkanGpuScene::CullView VulkanFrameRenderer::CameraCull(std::uint32_t view, VulkanGpuScene::OcclusionPhase phase) const
 	{
-		const auto commands = context.Commands;
+		const auto& offsets = *m_Recording.Offsets;
+		return { view, offsets.CullPlanes[0], static_cast<std::uint32_t>(ViewFrustum::PlaneCount),
+			VulkanGpuScene::CullKind::Camera, CameraTolerance(*m_Recording.Queue), phase, offsets.Occlusion.value_or(0) };
+	}
+
+	std::uint32_t VulkanFrameRenderer::GatherCullViews(std::size_t slot, CullViews& views) const
+	{
 		const auto& recording = m_Recording;
-		// GPU-driven lit meshes: apply this frame's uploads and cull into indirect commands for the camera and
-		// each shadow cascade (G5, T8), then copy the camera's commands for the visible-count readback.
 		const auto& shadows = recording.Queue->Shadows;
 		const auto& planes = recording.Offsets->CullPlanes;
 		using Kind = VulkanGpuScene::CullKind;
-		std::array<VulkanGpuScene::CullView, VoxelCullView + 1> views{};
 		std::uint32_t viewCount = 0;
 		const auto& queue = *recording.Queue;
 		const auto cameraTolerance = CameraTolerance(queue);
 		// A simpler LOD may stray this far in the other views, unless every mesh draws in full (CR2).
 		const float shadowTexels = m_Quality.LodError > 0.0f ? ShadowLodError : 0.0f;
 		const float voxelShare = m_Quality.LodError > 0.0f ? VoxelLodError : 0.0f;
-		views[viewCount++] = { VulkanGpuScene::CameraView, planes[0], 6, Kind::Camera, cameraTolerance };
+		// With occlusion culling, the camera's early list, then its late list after the early list's depth (section 21).
+		using Phase = VulkanGpuScene::OcclusionPhase;
+		const bool occludes = recording.Offsets->Occlusion.has_value();
+		views[viewCount++] = CameraCull(VulkanGpuScene::CameraView, occludes ? Phase::Early : Phase::Off);
+		if (occludes)
+			views[viewCount++] = CameraCull(LateCameraView, Phase::Late);
 		for (std::uint32_t cascade = 0; cascade < shadows.Count; ++cascade)
 			views[viewCount++] = { 1 + cascade, planes[1 + cascade], shadows.CullPlaneCounts[cascade], Kind::Shadow,
 				{ .Base = shadowTexels * shadows.TexelSizes[cascade], .SmallestSize = SmallestCasterTexels / ShadowLodError } };
-		const auto localShadows = m_Lights.GetShadows(context.Slot);
+		const auto localShadows = m_Lights.GetShadows(slot);
 		for (std::uint32_t light = 0; light < localShadows.size(); ++light)
 			views[viewCount++] = { FirstLocalShadowView + light, planes[FirstLocalShadowView + light],
 				localShadows[light].PlaneCount, Kind::Shadow,
@@ -1099,9 +1149,22 @@ namespace Raven
 		if (recording.Offsets->Voxelized)
 			views[viewCount++] = { VoxelCullView, recording.Offsets->VoxelPlanes, 6, Kind::Voxels,
 				{ .Base = voxelShare * VulkanVoxels::VoxelSize(recording.Offsets->Voxelized->Level) } };
+		return viewCount;
+	}
+
+	void VulkanFrameRenderer::RecordPrepare(const VulkanRenderGraph::PassContext& context) const
+	{
+		const auto commands = context.Commands;
+		const auto& recording = m_Recording;
+		const auto& queue = *recording.Queue;
+		// GPU-driven lit meshes: apply this frame's uploads and cull into indirect commands for every view, then,
+		// without occlusion culling, copy the camera's commands for the visible-count readback (with it,
+		// RecordOcclusion copies both of the camera's lists after the late one).
+		CullViews views{};
+		const auto viewCount = GatherCullViews(context.Slot, views);
 		m_Scene.RecordPrepare(commands, context.Slot, std::span(views.data(), viewCount));
-		if (m_Recording.Timed)
-			m_Scene.RecordReadback(commands, context.Slot);
+		if (recording.Timed && !recording.Offsets->Occlusion)
+			m_Scene.RecordReadback(commands, context.Slot, std::nullopt);
 
 		// Texture regions for this frame, such as new glyphs, copied from the ring. Earlier frames that
 		// sampled these images were submitted to the same queue, so the barrier orders after them.
@@ -1226,16 +1289,16 @@ namespace Raven
 		}
 	}
 
-	void VulkanFrameRenderer::RecordDepth(const VulkanRenderGraph::PassContext& context) const
+	void VulkanFrameRenderer::RecordDepth(const VulkanRenderGraph::PassContext& context, std::uint32_t list) const
 	{
 		const auto& recording = m_Recording;
-		if (!UsesDepthPrepass(recording.View))
+		if (!UsesDepthPrepass(recording.View) || (list != VulkanGpuScene::CameraView && !recording.Offsets->Occlusion))
 			return;
 		const auto& meshes = *recording.Meshes;
 		const auto& lit = *m_Pipelines.Lit;
 		// Every opaque mesh range, with its material's own vertex program where it moves vertices. Material shaders
 		// draw cut-out materials opaque, as in the scene pass; the engine's cut-out ranges skip the prepass.
-		m_Scene.RecordDraw(context.Commands, context.Slot, VulkanGpuScene::CameraView,
+		m_Scene.RecordDraw(context.Commands, context.Slot, list,
 			[&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
 			{
 				if (key.Kind != DrawKindMesh)
@@ -1245,7 +1308,33 @@ namespace Raven
 					return recording.View == RenderView::Overdraw ? lit.Depth.get() :
 						MaterialEntry(m_MaterialDepths, key, lit.Depth.get());
 				return key.Blend == DrawBlendCutout ? nullptr : lit.Depth.get();
-			}, recording.Bindless, recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices());
+			}, recording.Bindless, recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices(), VulkanGpuScene::CameraView);
+	}
+
+	void VulkanFrameRenderer::RecordOcclusion(const VulkanRenderGraph::PassContext& context) const
+	{
+		const auto& recording = m_Recording;
+		if (!recording.Offsets->Occlusion)
+			return;
+		// A 16-bit depth is rounded to its nearest step, which may bring a surface nearer than it is.
+		const float slack = m_DepthFormat == VK_FORMAT_D16_UNORM ? 1.0f / 65535.0f : 0.0f;
+		m_Scene.RecordOcclusion(context.Commands, context.Slot, recording.Bindless,
+			{ m_Graph->GetBindlessElement(m_SceneDepth, context.Slot), m_RenderExtent, slack,
+				CameraCull(LateCameraView, VulkanGpuScene::OcclusionPhase::Late) });
+		if (recording.Timed)
+			m_Scene.RecordReadback(context.Commands, context.Slot, LateCameraView);
+	}
+
+	void VulkanFrameRenderer::RecordCameraLists(const VulkanRenderGraph::PassContext& context,
+		const VulkanGpuScene::PipelineFor& pipelineFor, std::uint32_t pushedView) const
+	{
+		const auto& recording = m_Recording;
+		const auto& meshes = *recording.Meshes;
+		m_Scene.RecordDraw(context.Commands, context.Slot, VulkanGpuScene::CameraView, pipelineFor, recording.Bindless,
+			recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices(), pushedView);
+		if (recording.Offsets->Occlusion)
+			m_Scene.RecordDraw(context.Commands, context.Slot, LateCameraView, pipelineFor, recording.Bindless,
+				recording.Slot->FrameSet, meshes.GetVertices(), meshes.GetIndices(), pushedView);
 	}
 
 	// Every outlined mesh range, with its material's own vertex program where it moves vertices (V8). The pass's images
@@ -1330,7 +1419,8 @@ namespace Raven
 			// Shaded ranges draw with their material's pipeline (B0 contract 7); debug views draw every range
 			// with their own engine pipeline.
 			const bool materials = view == RenderView::Shaded || view == RenderView::Wireframe;
-			m_Scene.RecordDraw(commands, context.Slot, VulkanGpuScene::CameraView, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
+			// Both of the camera's lists, where the frame culls by occlusion (docs/CrowdsDesign.md, section 21).
+			RecordCameraLists(context, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
 			{
 				if (key.Kind != DrawKindMesh)
 					return nullptr;
@@ -1343,25 +1433,24 @@ namespace Raven
 				if (key.Blend == DrawBlendCutout && overdraw && !UsesMaterialShader(key))
 					return lit.OverdrawCutout.get();
 				return &filled;
-			}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices(),
-				view == RenderView::Lods ? RAVEN_LOD_VIEW : VulkanGpuScene::CameraView);
+			}, view == RenderView::Lods ? RAVEN_LOD_VIEW : VulkanGpuScene::CameraView);
 			// The wireframe view draws the same commands again as lines over the shaded image (H3).
 			if (view == RenderView::Wireframe && lit.Lines)
-				m_Scene.RecordDraw(commands, context.Slot, VulkanGpuScene::CameraView, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
+				RecordCameraLists(context, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
 				{
 					return key.Kind == DrawKindMesh ? lit.Lines.get() : nullptr;
-				}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices());
+				}, VulkanGpuScene::CameraView);
 			// Opaque and cut-out sprites after the meshes, then the blended ones back to front, in every view as
 			// before (B0 contract 4).
 			const auto& sprites = *m_Pipelines.Sprites;
-			m_Scene.RecordDraw(commands, context.Slot, VulkanGpuScene::CameraView, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
+			RecordCameraLists(context, [&](const DrawPipelineKey& key) -> const VulkanColorPipeline*
 			{
 				if (key.Kind != DrawKindSprite)
 					return nullptr;
 				if (overdraw)
 					return key.Blend == DrawBlendCutout ? sprites.OverdrawCutout.get() : sprites.OverdrawOpaque.get();
 				return key.Blend == DrawBlendCutout ? sprites.Cutout.get() : sprites.Opaque.get();
-			}, recording.Bindless, frameSet, meshes.GetVertices(), meshes.GetIndices());
+			}, VulkanGpuScene::CameraView);
 			// The sky where nothing opaque is, before the blended sprites that may lie in front of it (V4). The overdraw
 			// view counts surfaces only, with no developer lines, and the views of values show surfaces' values: no sky.
 			if (!overdraw && !ShowsValues(recording.View))
@@ -1656,13 +1745,15 @@ namespace Raven
 			m_MeasuredEv100 = measured;
 		if (metrics)
 		{
-			// An earlier timed frame reports every pass (BuildGraph checked that each has a column); Prepare is the
-			// upload and culling time.
+			// An earlier timed frame reports every pass (BuildGraph checked that each has a column); Prepare's and
+			// Occlusion's are the upload and culling time.
 			if (const auto time = m_Graph->ReadTimings(metrics->GpuPasses))
 			{
 				metrics->GpuFrame = time->Frame;
 				metrics->Gpu = time->Nanoseconds;
 				metrics->GpuCull = metrics->GpuPasses[m_PreparePass];
+				if (m_OcclusionPass && !std::isnan(metrics->GpuPasses[*m_OcclusionPass]))
+					metrics->GpuCull += metrics->GpuPasses[*m_OcclusionPass];
 			}
 			// Culled on the GPU; the slot's last submitted frame reports its visible count.
 			metrics->VisibleMeshes = m_Scene.ReadVisible(m_FrameIndex);
@@ -1725,7 +1816,7 @@ namespace Raven
 		m_Timeline.MarkSubmitted();
 		frame.Submitted = value;
 		m_Skinning.Commit();
-		m_Scene.Commit(m_FrameIndex, timed);
+		m_Scene.Commit(m_FrameIndex, timed, offsets.Occlusion.has_value());
 		if (offsets.Voxelized)
 			m_Voxels.Submitted(*offsets.Voxelized);
 		if (offsets.Probed.Updates != 0)

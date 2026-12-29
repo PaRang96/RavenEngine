@@ -3,6 +3,7 @@
 
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/DecalComponent.hpp"
+#include "Raven/Components/JointAttachmentComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/FogComponent.hpp"
@@ -11,6 +12,7 @@
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
+#include "Raven/Components/AnimationGraphComponent.hpp"
 #include "Raven/Components/AnimatorComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
@@ -55,7 +57,9 @@ namespace Raven
 				registry.Register<ECS::InterpolateComponent>() && registry.Register<ECS::PresentationComponent>() &&
 				registry.Register<ECS::ColliderComponent>() &&
 				registry.Register<ECS::RigidBodyComponent>() &&
-				registry.Register<ECS::MoverComponent>() && registry.Register<ECS::MoverGoalComponent>() && registry.Register<ECS::AnimatorComponent>();
+				registry.Register<ECS::MoverComponent>() && registry.Register<ECS::MoverGoalComponent>() &&
+				registry.Register<ECS::AnimatorComponent>() && registry.Register<ECS::AnimationGraphComponent>() &&
+				registry.Register<ECS::JointAttachmentComponent>() && registry.Register<ECS::JointPlaceComponent>();
 			if (!registered)
 				throw std::logic_error("An engine component conflicts with a registered layout");
 		}
@@ -67,6 +71,22 @@ namespace Raven
 					if (!std::isfinite(value))
 						return false;
 			return true;
+		}
+
+		// Without its place and scale, for axes that a scale must not bend.
+		Mat4 RotationOf(const Mat4& matrix)
+		{
+			Mat4 result = Mat4::Identity();
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				const auto column = TryNormalize({ matrix(0, axis), matrix(1, axis), matrix(2, axis) });
+				if (!column)
+					return Mat4::Identity();
+				result(0, axis) = column->X;
+				result(1, axis) = column->Y;
+				result(2, axis) = column->Z;
+			}
+			return result;
 		}
 
 		bool HasCollapsedAxis(const Mat4& matrix)
@@ -233,6 +253,7 @@ namespace Raven
 			throw;
 		}
 		m_Registry.SetOwner(entity, m_SceneId);
+		++m_HierarchyRevision;
 		auto& node = m_Nodes[index];
 		node = Node{};
 		node.Entity = entity;
@@ -255,6 +276,11 @@ namespace Raven
 	{
 		// Live slots are unique within a registry. Equality also checks generation and registry.
 		return ECS::Detail::EntityAccess::Index(entity);
+	}
+
+	Mat4 Scene::ComposeLocal(const Mat4& parent, const ECS::TransformComponent& local)
+	{
+		return AppendLocalTransform(parent, local);
 	}
 
 	const Scene::Node* Scene::FindNode(ECS::Entity entity) const noexcept
@@ -349,6 +375,8 @@ namespace Raven
 	{
 		auto& node = m_Nodes[child];
 		auto& owner = m_Nodes[parent];
+		++m_HierarchyRevision;
+		NoteRelinked(node.Entity);
 		node.Parent = owner.Entity;
 		m_World[child].Parent = parent;
 		node.PreviousSibling = NoNode;
@@ -358,11 +386,32 @@ namespace Raven
 		owner.FirstChild = child;
 	}
 
+	void Scene::NoteRelinked(ECS::Entity entity) noexcept
+	{
+		if (m_Relinked.size() >= RelinkedKept)
+		{
+			m_RelinkedBase += m_Relinked.size();
+			m_Relinked.clear();
+		}
+		try
+		{
+			m_Relinked.push_back(entity);
+		}
+		catch (...)
+		{
+			// Out of memory: this one is counted but not kept, so readers from before it walk everything.
+			m_RelinkedBase += m_Relinked.size() + 1;
+			m_Relinked.clear();
+		}
+	}
+
 	void Scene::Unlink(std::uint32_t child) noexcept
 	{
 		auto& node = m_Nodes[child];
 		if (!node.Parent.IsNull())
 		{
+			++m_HierarchyRevision;
+			NoteRelinked(node.Entity);
 			// A released parent has already reset its node, so there is no list to fix.
 			const auto parent = ECS::Detail::EntityAccess::Index(node.Parent);
 			if (parent < m_Nodes.size() && m_Nodes[parent].Entity == node.Parent)
@@ -420,6 +469,7 @@ namespace Raven
 	void Scene::Release(std::uint32_t index) noexcept
 	{
 		auto& node = m_Nodes[index];
+		++m_HierarchyRevision;
 		Unlink(index);
 		RemoveFromDepth(index);
 		const auto last = m_Entities.back();
@@ -516,6 +566,7 @@ namespace Raven
 			const auto parent = node->Parent;
 			if (parent.IsNull())
 				break;
+			const auto* place = m_Registry.TryGet<const ECS::JointPlaceComponent>(node->Entity);
 			// A destroyed or transform-less ancestor ends the chain: the part below it is
 			// composed as a detached root, as UpdateWorldTransforms does.
 			const auto* owner = FindNode(parent);
@@ -524,6 +575,8 @@ namespace Raven
 				ReportDetachedRoot(entity);
 				break;
 			}
+			if (place)
+				result = (rotationOnly ? RotationOf(place->Joint) : place->Joint) * result;
 			node = owner;
 		}
 		return result;
@@ -542,6 +595,17 @@ namespace Raven
 		return ComposeTransform(entity, false);
 	}
 
+	Mat4 Scene::GetParentSpace(ECS::Entity entity) const
+	{
+		RequireOwned(entity);
+		const auto parent = GetParent(entity);
+		if (parent.IsNull())
+			return Mat4::Identity();
+		const auto world = GetWorldTransform(parent);
+		const auto* place = m_Registry.TryGet<const ECS::JointPlaceComponent>(entity);
+		return place ? world * place->Joint : world;
+	}
+
 	void Scene::UpdateWorldTransforms(JobSystem* workers)
 	{
 		if (m_Registry.IsIterating())
@@ -555,6 +619,8 @@ namespace Raven
 		constexpr auto NoIndex = ECS::Detail::PoolView::NoIndex;
 		const auto& worldInfo = ECS::ComponentTraits<ECS::WorldTransformComponent>::Info;
 		const auto transforms = m_Registry.GetPool(ECS::ComponentTraits<ECS::TransformComponent>::Info);
+		const auto places = m_Registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info);
+		const bool anyPlaces = places.Count != 0;
 		auto worlds = m_Registry.GetPool(worldInfo);
 		const auto findWorld = [&worlds](ECS::Entity entity)
 		{
@@ -602,7 +668,13 @@ namespace Raven
 					const auto parent = slot.Parent;
 					const bool parentChanged = parent != NoNode && (m_World[parent].Flags & WorldChanged) != 0;
 					slot.Flags = WorldPresent;
-					if (!full && !forced && world != NoIndex && !parentChanged && transforms.Ticks[local] <= since)
+					// Where the joint of a character is that holds the entity.
+					auto place = anyPlaces && parent != NoNode ? places.Find(entity) : NoIndex;
+					if (place != NoIndex && !(places.Entities[place] == entity))
+						place = NoIndex;
+					const bool placeChanged = place != NoIndex && places.Ticks[place] > since;
+					if (!full && !forced && world != NoIndex && !parentChanged && !placeChanged &&
+						transforms.Ticks[local] <= since)
 						continue;
 
 					// A parent without a world (destroyed or transform-less) leaves this entity as a
@@ -613,7 +685,11 @@ namespace Raven
 						if (const auto parentDense = findWorld(m_World[parent].Entity); parentDense == NoIndex)
 							followUp.Detached.push_back(index);
 						else
+						{
 							parentWorld = worlds.At<ECS::WorldTransformComponent>(parentDense).World;
+							if (place != NoIndex)
+								parentWorld = parentWorld * places.At<ECS::JointPlaceComponent>(place).Joint;
+						}
 					}
 					const auto value = AppendLocalTransform(parentWorld, transforms.At<ECS::TransformComponent>(local));
 					slot.Flags = WorldPresent | WorldChanged;
@@ -670,7 +746,7 @@ namespace Raven
 
 		// Depth buckets put every parent before its children, so the runs of one depth never read
 		// each other's results.
-		constexpr std::size_t RunLength = 1024;
+		constexpr std::size_t RunLength = 256;
 		std::vector<FollowUp> followUps;
 		for (const auto& bucket : m_Depths)
 		{

@@ -58,6 +58,36 @@ struct RavenMeshData
 	float4 LodErrors;
 };
 
+// Where an object is drawn while an entity at or above it moves between two fixed steps (docs/CrowdsDesign.md,
+// section 18); mirrors GpuObjectPlacement. Place.comp.hlsl writes the object's rows as its motion, blended by the
+// frame, times Offset.
+struct RavenPlacement
+{
+	float4 Offset[3];
+	// The motion it follows, or RAVEN_NO_MOTION.
+	uint Motion;
+	// RAVEN_PLACEMENT_* bits (Raven/Limits.hlsli).
+	uint Flags;
+	// The held joint between the motion and Offset, or RAVEN_NO_MOTION for none.
+	uint Joint;
+	uint Padding;
+};
+
+// A joint something is held at, in its holder's model: a column-major matrix (Mat4).
+struct RavenHeldJoint
+{
+	float4 Columns[4];
+};
+
+// A moving entity's world at the start and the end of the latest step; mirrors GpuMotion.
+struct RavenMotion
+{
+	float4 From[3];
+	float4 To[3];
+};
+
+#define RAVEN_NO_MOTION 0xffffffffu
+
 // VkDrawIndexedIndirectCommand.
 struct RavenDrawCommand
 {
@@ -85,5 +115,34 @@ struct RavenDrawCommand
 #define RAVEN_SCENE_PREVIOUS_POSITIONS 9
 // The skinned vertices (SkinnedVertex.hlsli).
 #define RAVEN_SCENE_SKINNED_VERTICES 10
+// The placements (RavenPlacement), and the same buffer as bytes for Scatter to write; the motions (RavenMotion).
+#define RAVEN_SCENE_PLACEMENTS 11
+#define RAVEN_SCENE_PLACEMENT_BYTES 12
+#define RAVEN_SCENE_MOTIONS 13
+// The held joints (RavenHeldJoint) of this frame's pose.
+#define RAVEN_SCENE_HELD_JOINTS 14
+// The depth pyramid (DepthPyramid.comp.hlsl): float texels, level after level, each row after row; and each object
+// slot's mark, nonzero where the camera drew it in the previous frame (docs/CrowdsDesign.md, section 21).
+#define RAVEN_SCENE_PYRAMID 15
+#define RAVEN_SCENE_SEEN 16
+
+// The texels of a depth pyramid level for a depth image of depthSize: the first level is half its size, rounded up,
+// and each later one half the one before. VulkanGpuScene::PyramidLevelSize is the C++ copy.
+uint2 RavenPyramidSize(uint2 depthSize, uint level)
+{
+	return (depthSize + (2u << level) - 1u) >> (level + 1u);
+}
+
+// Where a level starts in the pyramid.
+uint RavenPyramidOffset(uint2 depthSize, uint level)
+{
+	uint offset = 0;
+	for (uint before = 0; before < level; ++before)
+	{
+		const uint2 size = RavenPyramidSize(depthSize, before);
+		offset += size.x * size.y;
+	}
+	return offset;
+}
 
 #endif

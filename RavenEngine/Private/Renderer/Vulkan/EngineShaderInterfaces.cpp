@@ -274,8 +274,15 @@ namespace Raven
 		case ShaderProgram::Scatter:
 			CheckShaderInterface(words, VulkanGpuScene::GetScatterInterface());
 			break;
+		case ShaderProgram::Place:
+			CheckShaderInterface(words, VulkanGpuScene::GetPlaceInterface());
+			break;
 		case ShaderProgram::Cull:
+		case ShaderProgram::CullLate:
 			CheckShaderInterface(words, VulkanGpuScene::GetCullInterface());
+			break;
+		case ShaderProgram::DepthPyramid:
+			CheckShaderInterface(words, VulkanGpuScene::GetPyramidInterface());
 			break;
 		case ShaderProgram::Skinning:
 			CheckShaderInterface(words, VulkanSkinning::GetInterface());

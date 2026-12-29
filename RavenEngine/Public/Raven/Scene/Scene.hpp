@@ -63,6 +63,9 @@ namespace Raven
 		RAVEN_API void UseSimulationIds(bool simulation) noexcept;
 		RAVEN_API bool IsUsingSimulationIds() const noexcept;
 		RAVEN_API ECS::Entity GetParent(ECS::Entity entity) const;
+		// Changes whenever an entity joins or leaves the scene or gets another parent, so that what was found by walking
+		// the hierarchy is walked again only after it changed.
+		std::uint64_t GetHierarchyRevision() const noexcept { return m_HierarchyRevision; }
 		// Reparent/detach preserves local TRS. A null parent detaches to the scene root. Writes
 		// ParentComponent (FD-07), so it is rejected while a view iterates. Costs the moved subtree.
 		RAVEN_API void SetParent(ECS::Entity entity, ECS::Entity parent = {});
@@ -70,6 +73,9 @@ namespace Raven
 		// Costs the destroyed subtree, not the scene.
 		RAVEN_API void DestroyEntity(ECS::Entity entity);
 		RAVEN_API Mat4 GetWorldTransform(ECS::Entity entity) const;
+		// The space an entity's TransformComponent places it in: its parent's world, on the joint that holds it if one does
+		// (JointAttachmentComponent), or the world itself.
+		RAVEN_API Mat4 GetParentSpace(ECS::Entity entity) const;
 
 		// Host PostUpdate (docs/ECSDesign.md, D7). Refreshes WorldTransformComponent for owned
 		// entities whose Transform changed since the previous call, whose ancestry changed, or
@@ -117,7 +123,10 @@ namespace Raven
 		friend class SceneCommands;
 		friend class SceneSerializer;
 		friend class RenderWorld;
+		friend class RenderWorldSync;
 		friend class SkinnedMeshes;
+		// Places held entities on the drawn pose without a world pass (docs/CrowdsDesign.md, section 14).
+		friend class Attachments;
 		struct EntityHash
 		{
 			std::size_t operator()(ECS::Entity entity) const noexcept;
@@ -147,11 +156,14 @@ namespace Raven
 			std::uint32_t EntityPosition = 0;
 		};
 		const Node* FindNode(ECS::Entity entity) const noexcept;
+		// The world of an entity with transform `local` under `parent`, as UpdateWorldTransforms composes it.
+		static Mat4 ComposeLocal(const Mat4& parent, const ECS::TransformComponent& local);
 		void RequireOwned(ECS::Entity entity) const;
 		ECS::Entity Adopt(ECS::Entity entity, std::string_view label, std::uint64_t id);
 		std::uint64_t NextId();
 		void Link(std::uint32_t child, std::uint32_t parent) noexcept;
 		void Unlink(std::uint32_t child) noexcept;
+		void NoteRelinked(ECS::Entity entity) noexcept;
 		void SetSubtreeDepth(std::uint32_t root, std::uint32_t depth);
 		void RemoveFromDepth(std::uint32_t index) noexcept;
 		void Release(std::uint32_t index) noexcept;
@@ -167,6 +179,12 @@ namespace Raven
 		// Kept between calls, so spawning and despawning leaves allocate nothing for their walks.
 		std::vector<std::pair<std::uint32_t, std::uint32_t>> m_DepthWalk;
 		std::vector<std::uint32_t> m_RemoveWalk;
+		// Who was linked to or unlinked from a parent, numbered by a count that only grows from m_RelinkedBase, so what
+		// walks the hierarchy (the render world's roots) walks again only below them. The latest RelinkedKept are kept;
+		// a reader from further back walks everything.
+		static constexpr std::size_t RelinkedKept = 65536;
+		std::vector<ECS::Entity> m_Relinked;
+		std::uint64_t m_RelinkedBase = 0;
 		std::uint64_t m_IdState = 0;
 		std::uint64_t m_PresentationIdState = 0;
 		bool m_SimulationIds = false;
@@ -193,6 +211,7 @@ namespace Raven
 		std::vector<WorldSlot> m_World;
 		bool m_WorldFull = true;
 		std::uint32_t m_WorldTick = 0;
+		std::uint64_t m_HierarchyRevision = 0;
 		// What the scene file held that this build cannot load, written back by every capture (FD-11;
 		// docs/EditorDesign.md, T7): the file's own asset ID, sections of component types that are not
 		// registered, and section kinds the reader does not know. Null when there is none.

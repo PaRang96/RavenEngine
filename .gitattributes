@@ -31,6 +31,7 @@ CMakePresets.json text eol=lf
 *.ravenproject text eol=lf
 *.ravenmaterial text eol=lf
 *.ravensound text eol=lf
+*.ravenanim text eol=lf
 *.ravenasset text eol=lf
 
 # Engine assets are binary; Git should not normalize their contents.
@@ -48,6 +49,8 @@ CMakePresets.json text eol=lf
 *.spv binary
 *.fbx binary
 *.glb binary
+*.gltf binary
+*.bin binary
 *.blend binary
 *.wav binary
 *.ogg binary

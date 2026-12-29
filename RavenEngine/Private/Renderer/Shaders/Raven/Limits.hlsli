@@ -48,6 +48,17 @@
 #define RAVEN_CULL_OUTLINE 2
 #define RAVEN_CULL_VOXELS 3
 
+// The camera's culling phases with occlusion culling (docs/CrowdsDesign.md, section 21): none; the early list, what the
+// camera drew in the previous frame; the late list, the rest of the frustum that the depth pyramid does not hide.
+#define RAVEN_OCCLUSION_OFF 0
+#define RAVEN_OCCLUSION_EARLY 1
+#define RAVEN_OCCLUSION_LATE 2
+// The depth pyramid's levels, the first half the depth's size, and those one dispatch builds (DepthPyramid.comp.hlsl):
+// 16 x 16 threads reduce a tile of 32 x 32 texels five times.
+#define RAVEN_PYRAMID_LEVELS 10
+#define RAVEN_PYRAMID_LEVELS_PER_DISPATCH 5
+#define RAVEN_PYRAMID_GROUP 16
+
 // LocalLightComponent's shapes, pinned to ECS::LocalLightShape.
 #define RAVEN_LIGHT_POINT 0
 #define RAVEN_LIGHT_SPHERE 1
@@ -160,6 +171,12 @@
 #define RAVEN_OBJECT_SHADOW_ONLY 8
 #define RAVEN_OBJECT_SKINNED 32
 #define RAVEN_OBJECT_NO_BOUNCE 64
+// A placement (GpuScene.hlsli) of a sprite, whose record keeps its texture rectangle where a mesh's normal matrix goes
+// (docs/CrowdsDesign.md, section 18).
+#define RAVEN_PLACEMENT_SPRITE 1
+// What Scatter.comp.hlsl writes: object records or placements.
+#define RAVEN_SCATTER_OBJECTS 0
+#define RAVEN_SCATTER_PLACEMENTS 1
 // In a mesh entry's Skin (GpuScene.hlsli): the skin is one its objects share (docs/CrowdsDesign.md, CR3).
 #define RAVEN_SHARED_SKIN 0x80000000u
 // A skinned mesh's Flags (Skinning.comp.hlsl): its copy holds nothing yet, and it is a shared skin, whose earlier positions

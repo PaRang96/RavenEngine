@@ -1,5 +1,6 @@
 // The free-flight camera: WASD moves, Q and E sink and rise, Shift moves eight times as fast (an RTS camera's pan),
-// the right mouse button looks, the wheel zooms.
+// the right mouse button looks, the wheel zooms. In a battle the middle button looks, since the right one gives orders
+// (BattleCommand.cpp).
 
 #include "SampleSystems.hpp"
 
@@ -25,7 +26,8 @@ namespace Samples
 		const Vec3 movement{ MovementAxis(input, Key::D, Key::A), MovementAxis(input, Key::W, Key::S),
 			MovementAxis(input, Key::E, Key::Q) };
 		const bool move = movement.X != 0.0f || movement.Y != 0.0f || movement.Z != 0.0f;
-		const ButtonState look = input.GetMouseButtonState(MouseButton::Right);
+		const auto* battle = scene.Single<const BattleComponent>();
+		const ButtonState look = input.GetMouseButtonState(battle ? MouseButton::Middle : MouseButton::Right);
 		const bool turn = look.Down && !look.Pressed && input.HasCursorPosition &&
 			(input.CursorDeltaX != 0 || input.CursorDeltaY != 0);
 		if (turn)

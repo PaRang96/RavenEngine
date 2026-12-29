@@ -201,6 +201,26 @@ namespace Raven
 		return true;
 	}
 
+	// The inverse of an affine transform. False, leaving `result` unspecified, where TryNormalMatrix is.
+	inline bool TryInverseAffine(const Mat4& matrix, Mat4& result) noexcept
+	{
+		Mat4 inverseTranspose;
+		if (!TryNormalMatrix(matrix, inverseTranspose))
+			return false;
+		result = Mat4::Identity();
+		for (std::size_t row = 0; row < 3; ++row)
+		{
+			float moved = 0.0f;
+			for (std::size_t column = 0; column < 3; ++column)
+			{
+				result(row, column) = inverseTranspose(column, row);
+				moved += result(row, column) * matrix(column, 3);
+			}
+			result(row, 3) = -moved;
+		}
+		return true;
+	}
+
 	// Throwing form for authored-data validation.
 	inline Mat4 NormalMatrix(const Mat4& model)
 	{

@@ -5,6 +5,7 @@
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Api.hpp"
+#include "Raven/ECS/Registry.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Renderer/SkinFrame.hpp"
 
@@ -45,7 +46,7 @@ namespace Raven
 		// call wrote (the render world's own), since a mesh whose matrices did not change is not marked moved.
 		// A mesh naming joints its character's skeleton lacks is left out, and so draws in its bind pose; that is
 		// logged once while the pair is in use.
-		RAVEN_API void Update(const Scene& scene, const ECS::Registry& registry, const PoseStore& poses,
+		RAVEN_API void Update(const Scene& scene, ECS::Registry& registry, const PoseStore& poses,
 			SkinFrame& frame, JobSystem* workers);
 
 		// PoseTiers::Hold for the next frame. A crowd whose poses do not fit moves in larger steps, so fewer poses are in
@@ -148,10 +149,17 @@ namespace Raven
 			bool Failed = false;
 		};
 
+		// The pools a frame's walks read, looked up once: a walk meets every node below every character.
+		struct Pools
+		{
+			ECS::Detail::PoolView Meshes;
+			ECS::Detail::PoolView Transforms;
+			ECS::Detail::PoolView Animators;
+			ECS::Detail::PoolView Places;
+		};
 		// Lists the skinned meshes the characters wear.
-		void Gather(const Scene& scene, const ECS::Registry& registry, std::span<const PoseStore::Posed> characters,
-			Run& run) const;
-		void AddMesh(const Scene& scene, const ECS::Registry& registry, const PoseStore::Posed& posed, ECS::Entity entity,
+		void Gather(const Scene& scene, const Pools& pools, std::span<const PoseStore::Posed> characters, Run& run) const;
+		void AddMesh(const Scene& scene, const Pools& pools, const PoseStore::Posed& posed, ECS::Entity entity,
 			const AssetLease& lease, Run& run) const;
 		const Binding& Bind(const SkeletonPointer& skeleton, const SkinPointer& skin);
 		// Binds a run's new pairs and leaves out the meshes that cannot be bound.

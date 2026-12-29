@@ -23,7 +23,7 @@ namespace Raven::Physics
 		using Pool = ECS::Detail::PoolView;
 
 		// Units, and unit searches, one worker takes at a time.
-		constexpr std::uint32_t Chunk = 512;
+		constexpr std::uint32_t Chunk = 64;
 		constexpr std::uint32_t SearchChunk = 64;
 		// The cells units find their neighbours in, unless units are so wide that they reach further, and the wider ones
 		// of the searches, which look over metres.
@@ -58,6 +58,10 @@ namespace Raven::Physics
 		constexpr float SlowWithin = 0.6f;
 		// An arrived unit pushed further than this walks back.
 		constexpr float ReturnBeyond = 0.75f;
+		// A unit this near its place makes way for its own side's units with further to walk by more than ArriveWithin: one
+		// that has arrived for any that has not, and one that walks back after a push for one passing through a standing
+		// block, which would otherwise be met by those it pushed aside (docs/CrowdsDesign.md, section 20).
+		constexpr float YieldWithin = 2.0f;
 		// Each unit looks again whether the straight way to its place is open once in this many steps.
 		constexpr std::uint32_t LookEvery = 16;
 		// How far from a goal in an obstacle the ground it stands for may be, and how far a unit inside an obstacle
@@ -97,8 +101,9 @@ namespace Raven::Physics
 				return "a mover needs a positive, finite Radius and a HalfHeight of zero or more";
 			if (!(mover.MaxSpeed >= 0.0f) || !std::isfinite(mover.MaxSpeed) || !std::isfinite(mover.GravityScale))
 				return "MaxSpeed must be zero or more and GravityScale finite";
-			if (!IsFinite(mover.DesiredVelocity) || !IsFinite(mover.Velocity) || !IsFinite(position))
-				return "DesiredVelocity, Velocity and Position must be finite";
+			if (!IsFinite(mover.DesiredVelocity) || !IsFinite(mover.Velocity) || !IsFinite(mover.ClipVelocity) ||
+				!IsFinite(position))
+				return "DesiredVelocity, Velocity, ClipVelocity and Position must be finite";
 			return nullptr;
 		}
 
@@ -284,7 +289,7 @@ namespace Raven::Physics
 		const auto& goal = pools.Goals.At<const ECS::MoverGoalComponent>(goalIndex);
 		if (!goal.Active || !IsFinite(goal.Goal) || !IsFinite(goal.Offset))
 			return;
-		body.Yields = goal.Arrived;
+		body.Remaining = goal.Arrived ? 0.0f : goal.Remaining < 0.0f ? std::numeric_limits<float>::infinity() : goal.Remaining;
 		plan.Goal = goalIndex;
 		plan.Direct = goal.Direct;
 		plan.KeepsApart = goal.KeepsApart;
@@ -438,6 +443,12 @@ namespace Raven::Physics
 		};
 		std::array<Neighbour, MostNear> near;
 		std::size_t nearCount = 0;
+		// Whether `nearer` makes way for `further`: one of its side near its place for one with clearly further to walk.
+		const auto makesWay = [](const Body& nearer, const Body& further)
+		{
+			return nearer.Layers == further.Layers && nearer.Remaining <= YieldWithin &&
+				nearer.Remaining + ArriveWithin < further.Remaining;
+		};
 		const auto units = static_cast<std::uint32_t>(m_Members.size());
 		const auto cellX = m_Near.Cell(own.X), cellY = m_Near.Cell(own.Y);
 		for (std::int32_t y = cellY - 1; y <= cellY + 1; ++y)
@@ -466,12 +477,13 @@ namespace Raven::Physics
 						dy = std::sin(angle) * side;
 						distance = 0.0f;
 					}
-					const bool yields = other.Yields && !own.Yields && other.Layers == own.Layers;
+					const bool yields = makesWay(other, own);
 					const float overlap = touch - distance;
 					if (overlap > Slack)
 					{
-						// One of the two may give way all of it: a unit to a character, and one that has arrived to one that walks.
-						const float share = other.Index >= units || (own.Yields && !other.Yields && other.Layers == own.Layers) ? 1.0f :
+						// One of the two may give way all of it: a unit to a character, and one at or near its place to one of its
+						// side with further to walk.
+						const float share = other.Index >= units || makesWay(own, other) ? 1.0f :
 							yields ? 0.0f : 0.5f;
 						motion.PushX += dx * (overlap - Slack) * share;
 						motion.PushY += dy * (overlap - Slack) * share;
@@ -479,8 +491,13 @@ namespace Raven::Physics
 					if (stands)
 						return;
 					const float close = std::min(1.0f, (touch + Comfort - distance) / Comfort);
-					asideX += dx * close;
-					asideY += dy * close;
+					// No gap from one that makes way: it is walked into and pushed aside, else a unit slowing over its last
+					// part could stand off its place for good, held off by one that stands just inside its own.
+					if (!yields)
+					{
+						asideX += dx * close;
+						asideY += dy * close;
+					}
 					if ((!onItsWay || (plan.KeepsApart && !yields && other.Layers == own.Layers)) && nearCount < near.size())
 						near[nearCount++] = { dx, dy,
 							std::max(0.0f, (1.0f - close) * maxSpeed - (other.VelocityX * dx + other.VelocityY * dy)) };
@@ -616,6 +633,11 @@ namespace Raven::Physics
 		const bool stands = motion.WantX == 0.0f && motion.WantY == 0.0f;
 		MindOthers(unit, mover.MaxSpeed, motion);
 		motion.Accelerate(stands, seconds);
+		if (mover.ClipShare > 0.0f)
+		{
+			motion.Velocity.X = motion.Velocity.X * (1.0f - mover.ClipShare) + mover.ClipVelocity.X;
+			motion.Velocity.Y = motion.Velocity.Y * (1.0f - mover.ClipShare) + mover.ClipVelocity.Y;
+		}
 		Walk(grid, own, seconds, motion);
 		Settle(grid, own, mover.Ground == ECS::MoverGround::OnGround, mover.GravityScale, seconds, motion);
 
@@ -631,12 +653,15 @@ namespace Raven::Physics
 			transform.Position = position;
 			pools.Transforms.Ticks[plan.Transform] = pools.Tick;
 		}
-		if (!SameVector(mover.Velocity, motion.Velocity) || mover.Ground != motion.Ground || !SameVector(mover.GroundNormal, motion.GroundNormal))
+		if (!SameVector(mover.Velocity, motion.Velocity) || mover.Ground != motion.Ground ||
+			!SameVector(mover.GroundNormal, motion.GroundNormal) || mover.ClipShare != 0.0f)
 		{
 			auto& written = pools.Movers.At<ECS::MoverComponent>(plan.Mover);
 			written.Velocity = motion.Velocity;
 			written.Ground = motion.Ground;
 			written.GroundNormal = motion.GroundNormal;
+			written.ClipVelocity = {};
+			written.ClipShare = 0.0f;
 			pools.Movers.Ticks[plan.Mover] = pools.Tick;
 		}
 	}

@@ -39,7 +39,7 @@ namespace Raven
 	enum class ShaderProgram : std::uint8_t
 	{
 		LitVertex, LitFragment, UnlitFragment, NormalsFragment, WireframeFragment, LodsFragment,
-		SpriteVertex, SpriteFragment, Scatter, Cull, Skinning, DebugLineVertex, DebugLineFragment, OverlayVertex,
+		SpriteVertex, SpriteFragment, Scatter, Place, Cull, CullLate, DepthPyramid, Skinning, DebugLineVertex, DebugLineFragment, OverlayVertex,
 		OverlayFragment, ToneMapVertex, ToneMapFragment, ShadowVertex, ShadowFragment, DepthRange, TemporalFragment, SmaaEdgesFragment, SmaaWeightsFragment, SmaaBlendFragment,
 		EnvironmentSkyFragment, EnvironmentSpecularFragment, EnvironmentDiffuseFragment, EnvironmentTableFragment, SkyFragment,
 		ExposureHistogram, LightClusters, AmbientTrace, AmbientBlur, BloomDown, BloomUp, OutlineFragment, OutlineEdges,

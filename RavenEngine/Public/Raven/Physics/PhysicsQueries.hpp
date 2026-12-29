@@ -89,10 +89,18 @@ namespace Raven
 		}
 	};
 
+	// Whether an overlap also finds sensors.
+	enum class QuerySensors : std::uint8_t
+	{
+		Skip,
+		// The shapes a character can be hit on are sensors, so they push nobody (docs/Physics.md).
+		Include,
+	};
+
 	// Collision queries and contact events of the scene's physics world, reached through
 	// SystemContext::Physics. Queries see the world after the latest fixed step; changes game code
-	// made since then reach it at the next step. Sensors are not hit by queries. Results are
-	// borrowed for the current system call.
+	// made since then reach it at the next step. Queries skip sensors, unless an overlap asks for
+	// them. Results are borrowed for the current system call.
 	class PhysicsQueries
 	{
 	public:
@@ -104,7 +112,11 @@ namespace Raven
 			std::uint32_t layers = ECS::AllPhysicsLayers) const = 0;
 		// Entities whose colliders overlap the shape, ordered by persistent ID.
 		virtual std::span<const ECS::Entity> Overlap(const PhysicsShape& shape,
-			std::uint32_t layers = ECS::AllPhysicsLayers) const = 0;
+			std::uint32_t layers = ECS::AllPhysicsLayers, QuerySensors sensors = QuerySensors::Skip) const = 0;
+		// The same for the shape of an entity's own ColliderComponent, where the entity is now, without that entity: what a
+		// sword touches at the moment of its blow. Make it a sensor, so it touches nothing in between.
+		virtual std::span<const ECS::Entity> Overlap(ECS::Entity collider,
+			std::uint32_t layers = ECS::AllPhysicsLayers, QuerySensors sensors = QuerySensors::Skip) const = 0;
 		// During a fixed step: the contacts that began or ended in the previous physics step, ordered
 		// by entity pair. Empty in the Control and Update phases.
 		virtual std::span<const ContactEvent> GetContacts() const noexcept = 0;

@@ -119,6 +119,28 @@ namespace Samples
 		RAVEN_COMPONENT(Samples::PatrolComponent, Center, Radius, Speed, Angle);
 	};
 
+	// The physics layer of what a sword can hit of a Knight: the capsule it walks with.
+	inline constexpr std::uint8_t HitLayer = 2;
+
+	// A Knight of the Characters scene (docs/CharactersDesign.md): it plays an animation graph.
+	struct CharacterComponent : Raven::ECS::Component
+	{
+		// Walked by the player; the others go around Center at Radius, or stand with Radius 0.
+		bool Steered = false;
+		Raven::Vec3 Center{};
+		float Radius = 0.0f;
+		// Stands at Center and steps this far in for each of its swings, then back; none for the others.
+		Raven::Vec3 StepIn{};
+		// Seconds into its round of standing, walking and running.
+		float Clock = 0.0f;
+		Raven::AssetRef<Raven::SoundAsset> StepSound;
+		Raven::AssetRef<Raven::SoundAsset> SwingSound;
+		Raven::AssetRef<Raven::SoundAsset> HitSound;
+		// The entity with the sword's collider, on a joint of the hand.
+		Raven::ECS::EntityRef Sword;
+		RAVEN_COMPONENT(Samples::CharacterComponent, Steered, Center, Radius, StepIn, Clock, StepSound, SwingSound, HitSound, Sword);
+	};
+
 	// The Battle scene's rules and its clips, one per scene (docs/CrowdsDesign.md, CR7 and CR8).
 	struct BattleComponent : Raven::ECS::Component
 	{
@@ -161,15 +183,35 @@ namespace Samples
 		Fallen = 3,
 	};
 
+	// What a company does once at its place (docs/CrowdsDesign.md, section 19).
+	enum class BattleStance : std::uint8_t
+	{
+		// Holds its ground: each unit fights the enemies near its own place and goes back to it.
+		Guard = 0,
+		// Goes after the enemy wherever it is, as ordered onto an enemy.
+		Chase = 1,
+	};
+
 	// A unit of the Battle scene.
 	struct BattleUnitComponent : Raven::ECS::Component
 	{
+		static constexpr std::uint16_t NoPlace = 0xffff;
+
 		// 0 west, 1 east; units of an army are on the physics layer army + 1.
 		std::uint8_t Army = 0;
 		BattleState State = BattleState::Ready;
-		// A block of units that is selected and sent together, and the unit's place in it.
+		// A block of units that is selected and sent together, and the unit's place in it: rank by rank, the front rank
+		// first, each from its left file. NoPlace until the company gives it one (a reinforcement).
 		std::uint16_t Company = 0;
 		std::uint16_t Place = 0;
+		// The company's shape and where it faces, the same for all its units (docs/CrowdsDesign.md, section 19): files
+		// across, and the direction of its front.
+		std::uint16_t Wide = 10;
+		float FacingX = 1.0f;
+		float FacingY = 0.0f;
+		BattleStance Stance = BattleStance::Guard;
+		// On its way to its place since the last order: it fights what it meets. Once there it holds it.
+		bool Marching = true;
 		// Its own random numbers, which also spread the units' searches over the steps.
 		std::uint32_t Random = 1;
 		float Health = 100.0f;
@@ -177,7 +219,8 @@ namespace Samples
 		float Timer = 0.0f;
 		// The enemy it fights. Not stored in files: a loaded unit looks for one again.
 		Raven::ECS::Entity Target;
-		RAVEN_COMPONENT(Samples::BattleUnitComponent, Army, State, Company, Place, Random, Health, Timer, Target);
+		RAVEN_COMPONENT(Samples::BattleUnitComponent, Army, State, Company, Place, Wide, FacingX, FacingY, Stance, Marching, Random,
+			Health, Timer, Target);
 	};
 
 	// How a unit moves, for the scene's generator and for reinforcements alike: as wide as a Knight, whose helmet is
@@ -193,22 +236,39 @@ namespace Samples
 		return mover;
 	}
 
-	// The player sends a company somewhere: a record of the input stream (FD-47).
+	// Where a unit stands in its company, from the middle of the company's front rank: back by rank, across by file, the
+	// first file on the left (docs/CrowdsDesign.md, section 19).
+	inline Raven::Vec3 PlaceInCompany(const BattleComponent& battle, const BattleUnitComponent& unit)
+	{
+		const std::uint16_t wide = unit.Wide > 0 ? unit.Wide : std::uint16_t{ 1 };
+		const float rank = static_cast<float>(unit.Place / wide);
+		const float file = static_cast<float>(unit.Place % wide) - 0.5f * static_cast<float>(wide - 1);
+		const Raven::Vec3 forward{ unit.FacingX, unit.FacingY, 0.0f }, left{ -unit.FacingY, unit.FacingX, 0.0f };
+		return forward * (-rank * battle.Spacing) + left * (-file * battle.Spacing);
+	}
+
+	// The player sends a company somewhere: a record of the input stream (FD-47). One for each company of an order.
 	struct BattleOrderComponent : Raven::ECS::Component
 	{
 		std::uint8_t Army = 0;
 		std::uint16_t Company = 0;
+		// The middle of its front rank, the files across, and where it faces.
 		Raven::Vec3 Goal{};
-		RAVEN_COMPONENT(Samples::BattleOrderComponent, Army, Company, Goal);
+		std::uint16_t Wide = 10;
+		float FacingX = 1.0f;
+		float FacingY = 0.0f;
+		BattleStance Stance = BattleStance::Guard;
+		RAVEN_COMPONENT(Samples::BattleOrderComponent, Army, Company, Goal, Wide, FacingX, FacingY, Stance);
 	};
 
-	// The company the player has selected, one per scene. View state, never read by the fight.
+	// The companies the player has selected, one per scene, all of one army. View state, never read by the fight.
 	struct BattleSelectionComponent : Raven::ECS::Component
 	{
 		bool Any = false;
 		std::uint8_t Army = 0;
-		std::uint16_t Company = 0;
-		RAVEN_COMPONENT(Samples::BattleSelectionComponent, Any, Army, Company);
+		// A bit for each company.
+		std::uint64_t Companies = 0;
+		RAVEN_COMPONENT(Samples::BattleSelectionComponent, Any, Army, Companies);
 	};
 
 	// One per scene: Overlook's fog of war (docs/VisualQualityDesign.md, V8, the screen mask). A square of ground, cut

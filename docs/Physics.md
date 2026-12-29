@@ -31,7 +31,8 @@ Raven simulates collision and rigid bodies with [Jolt Physics](../ThirdParty/Jol
 - **Queries:**
   - `CastRay` and `CastShape` return the closest hit: entity, point, normal and distance.
   - `Overlap` returns the entities whose colliders overlap a shape, ordered by persistent ID. Each result stays valid until the calling system returns, also after further queries.
-  - Each takes a layer mask. Sensors are never hit.
+  - `Overlap` also takes an entity in place of a shape: what the entity's own collider touches where it is now, without the entity itself. A sword asks this at the moment of its blow ([AnimationGuide.md](AnimationGuide.md#a-sword-in-the-hand)).
+  - Each takes a layer mask. Queries skip sensors; an overlap finds them too with `QuerySensors::Include`, for a trigger volume or a hit shape that must push nobody.
   - Queries see the world after the latest fixed step; edits made since then reach it at the next step.
 - **Contact events:**
   - `GetContacts()` returns, during a fixed step, the contacts that began or ended in the previous physics step. The list is ordered by entity pair, and A is the entity with the smaller persistent ID.
@@ -48,7 +49,7 @@ These are actions of the `Engine.Developer` context ([InputProcessing.md](InputP
 
 | Key | Action |
 | --- | --- |
-| F10 | Collider view: shapes in wireframe (static grey, kinematic green, dynamic yellow, sleeping red) and the contact manifolds of the latest step. Lines are depth-tested against the scene. |
+| F10 | Collider view: each shape by its outline (a box's edges, a sphere's three circles, a capsule's two rings, four sides and rounded ends; static grey, kinematic green, sensor yellow, dynamic orange, sleeping red) and the contact manifolds of the latest step. Lines are depth-tested against the scene. |
 | F9 | While paused with F8: run one fixed step (game systems, then physics). |
 | Shift+F8 | Restart play: reload the scene from its file and resume. |
 
@@ -85,6 +86,7 @@ Jolt's capacities are fixed when the host starts. The project file sets them wit
   - X and Y steer, limited to `MaxSpeed`.
   - A positive `DesiredVelocity.Z` jumps when the mover stands on walkable ground.
   - On walkable ground the mover follows the ground's velocity, so it rides moving platforms.
+- **The animation graph, for one step:** `ClipVelocity` and `ClipShare`, when a clip moves the character ([AnimationGuide.md](AnimationGuide.md#movement-from-the-clip)). They take the place of the game's X and Y by that share, and `MaxSpeed` does not limit them.
 - **Without gravity** (`GravityScale` 0): all three axes steer.
 - **What Jolt handles:** sliding along walls, walking up slopes up to `MaxSlope`, stepping up 0.4 m, sticking to the floor when walking down, and pushing dynamic bodies.
 - **Game edits:** writing the transform teleports the mover; writing `Velocity` sets its momentum (a knockback, for example).
@@ -108,15 +110,15 @@ Jolt's capacities are fixed when the host starts. The project file sets them wit
 
 `Origin` = `Feet` puts the entity at the capsule's lowest point, where most models have theirs. Both backends honour it.
 
-**Sending units somewhere:** `MoverGoalComponent { Goal, Offset, Active }`. Units of one group share one `Goal` and have their own `Offset`; they share one path search around obstacles, whatever their number. While `Active`, it takes the place of `DesiredVelocity`. With `KeepsApart`, units wait behind their own side instead of squeezing through it, as ranks do; leave it off for groups that must pass through each other or a narrow gap, or they jam. The engine writes `Arrived` and `Remaining` (`NoWay` when there is none). At most 64 different goals at once have paths; units beyond them walk straight, and the log says so.
+**Sending units somewhere:** `MoverGoalComponent { Goal, Offset, Active }`. Units of one group share one `Goal` and have their own `Offset`; they share one path search around obstacles, whatever their number. While `Active`, it takes the place of `DesiredVelocity`. With `KeepsApart`, units wait behind their own side instead of squeezing through it, as ranks do; leave it off for groups that must pass through each other or a narrow gap, or they jam. A unit within 2 m of its place makes way for its own side's units with further to walk ([CrowdsDesign.md, section 20](CrowdsDesign.md#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29)). The engine writes `Arrived` and `Remaining` (`NoWay` when there is none). At most 64 different goals at once have paths; units beyond them walk straight, and the log says so.
 
 **Finding units:** `SystemContext::Physics` answers many questions in one call, on the workers: `FindNearestUnits` and `FindUnitsInRange`; `GetGroundHeight` reads the grid. Give each army its own `Layer`, and a search's `Layers` finds only enemies.
 
-**Repeatable:** units are handled in persistent-ID order and a worker writes only its own unit, so the result does not depend on the threads. Game rules must do their part: a view's order is not the same on every run, so sort by persistent ID whatever changes the result (`Games/Samples/Source/BattleUnits.cpp` sorts its blows).
+**Repeatable:** units are handled in persistent-ID order and a worker writes only its own unit, so the result does not depend on the threads. Game rules must do their part: a view's order is not the same on every run, so sort by persistent ID whatever changes the result (`Games/Samples/Source/BattleUnits.cpp` sorts its blows, and its orders match units to places in that order). The Battle with formations repeats exactly over 3,600 steps (`scripts/Benchmark3D.py battle --repeat-check`, [CrowdsDesign.md, section 20](CrowdsDesign.md#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29)).
 
 ## Picking
 
-Left clicks are picked on Jolt (FD-34) by a `PickWorld` (`Private/Physics/PickWorld.*`), owned by the host next to the physics world. Hits reach game systems as `SystemContext::Picks`.
+Presses and releases of the left and right mouse buttons are picked on Jolt (FD-34) by a `PickWorld` (`Private/Physics/PickWorld.*`), owned by the host next to the physics world. Hits reach game systems as `SystemContext::Picks`, in order, each with its button, whether it is a release, and its pixel in the view; a game tells a click from a drag by how far a press and its release are apart, and reads the view they were picked in from `GameServices::GetPresentedView` ([CrowdsDesign.md, section 19](CrowdsDesign.md#19-the-budget-rule-the-balance-row-and-formations-2026-12-28)). A press or release that hits nothing brings no pick.
 - **Separate system:** it is a separate Jolt system that is only queried, never simulated, so renderables never use the simulation's body limit or appear in physics queries.
 - **One body per renderable:** every entity with a `StaticMeshComponent` and a world transform has a static body.
 - **Crowd units** have none: the ray is tested against their capsules, and a hit names the unit itself, not its mesh child.
@@ -126,7 +128,8 @@ Left clicks are picked on Jolt (FD-34) by a `PickWorld` (`Private/Physics/PickWo
   - A non-unit or mirrored scale wraps it per entity.
   - A reloaded mesh rebuilds its shape, and a shape no entity uses is released.
 - **Matches the frame:**
-  - Bodies are brought up to date only when a pick runs, from the world transforms of the frame being drawn, so interpolated entities are picked where they appear.
+  - Bodies are brought up to date only when a pick runs, from the world transforms of the frame being drawn.
+  - Interpolated entities are picked where the latest fixed step put them: since the GPU blends them between their last two steps ([CrowdsDesign.md, section 18](CrowdsDesign.md#18-blending-on-the-gpu-held-gear-from-its-character-and-parallel-game-systems-2026-12-28)), what is drawn can be up to one step behind, a few centimetres for a walking unit. Crowd units are tested against their capsules at the same place.
   - Both triangle faces count.
   - Only meshes the scene already leases can be hit; picking never loads an asset.
 - **Capacity:** it starts at 1024 bodies and grows by rebuilding when the scene has more renderables.

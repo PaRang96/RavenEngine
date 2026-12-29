@@ -7,6 +7,7 @@
 #include "Raven/Physics/PhysicsQueries.hpp"
 
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -102,8 +103,9 @@ namespace Raven::Physics
 			// Units come first, in persistent-ID order, then characters.
 			std::uint32_t Index = 0;
 			std::uint32_t Bucket = 0;
-			// Has arrived at its goal, so it makes way for its own side's units that still walk, and walks back.
-			bool Yields = false;
+			// Metres still to walk to its place: 0 once there, infinite without a goal or a way. Near its place, a unit makes
+			// way for its own side's units with clearly further to walk (MindOthers), and walks back.
+			float Remaining = std::numeric_limits<float>::infinity();
 		};
 
 		// Who is near whom: units sorted by the cell they are in, in persistent-ID order within one. Cells are found by

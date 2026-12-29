@@ -5,13 +5,25 @@
 // Every character is the KayKit Knight playing a clip from the pack's own clip file at its own time; the second
 // row has half of them in a crossfade, and the last poses their skins (A3): the palette matrices and bounds of every
 // part they wear. Clips are bound beforehand, as they are while a scene runs.
+//
+// The last rows are animation graphs (docs/CharactersDesign.md, section 6): the rules of 5,000 units on the fixed step,
+// and the poses of 50 heroes with every layer of the sample Knight's graph in a fade, the most it ever samples.
 
+#include "Animation/AnimationGraph.hpp"
 #include "Animation/Animators.hpp"
+#include "Animation/GraphStates.hpp"
 #include "Animation/JointView.hpp"
 #include "Animation/ModelSkin.hpp"
 #include "Core/JobSystem.hpp"
+#include "Raven/Assets/Model.hpp"
+#include "Raven/Components/AnimationGraphComponent.hpp"
+#include "Raven/Components/AnimatorComponent.hpp"
+#include "Raven/Components/PhysicsComponents.hpp"
+#include "Raven/Components/TransformComponent.hpp"
+#include "Raven/ECS/Registry.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -30,9 +42,9 @@ namespace
 	constexpr std::uint32_t Characters = 2000;
 	constexpr int Frames = 600;
 
-	std::shared_ptr<const AnimationClip> LoadClip(const char* name)
+	std::shared_ptr<const AnimationClip> LoadClip(const char* name, const char* file = Clips)
 	{
-		const std::filesystem::path path = Clips;
+		const std::filesystem::path path = file;
 		const auto bytes = ReadModelBytes(path);
 		return std::make_shared<const AnimationClip>(MakeAnimationClip(ReadModelSkeleton(bytes, path),
 			DecodeModelClip(bytes, path, name)));
@@ -85,6 +97,98 @@ namespace
 		}
 		std::printf("%zu skinned parts and %zu palette matrices a character\n", skins.size(), matrices);
 		Print(label, times);
+	}
+
+	// The sample Knight's graph with its clips, which come from several files.
+	struct KnightGraph
+	{
+		static constexpr const char* Path = "Games/Samples/Content/Animation/Knight.ravenanim";
+		static constexpr const char* Files[]{ Clips, "Games/Samples/Content/Meshes/KayKit/Rig_Medium_General.glb",
+			"Games/Samples/Content/Meshes/KayKit/Rig_Medium_MovementAdvanced.glb",
+			"Games/Samples/Content/Meshes/KayKit/Rig_Medium_CombatMelee.glb" };
+
+		AnimationGraph Graph = ParseAnimationGraph(ReadModelBytes(Path), Path);
+		std::vector<std::shared_ptr<const AnimationClip>> Held;
+		GraphClips Play;
+
+		KnightGraph()
+		{
+			Play.Graph = &Graph;
+			Held.resize(Graph.Clips.size());
+			for (const char* file : Files)
+				for (const auto& clip : ReadModel(file).Clips)
+					if (const auto found = std::ranges::find(Graph.Clips, clip.Id); found != Graph.Clips.end())
+						Held[static_cast<std::size_t>(found - Graph.Clips.begin())] = LoadClip(clip.Name.c_str(), file);
+			for (const auto& clip : Held)
+			{
+				if (!clip)
+					throw std::runtime_error("A clip of the Knight's graph is in none of the files");
+				Play.Clips.push_back(clip.get());
+			}
+		}
+	};
+
+	// StepGraph for every unit, gathered and split among the workers as StepAnimators does it.
+	void MeasureRules(const KnightGraph& knight, JobSystem& workers)
+	{
+		constexpr std::uint32_t Units = 5000, Chunk = 128;
+		ECS::Registry registry;
+		for (std::uint32_t unit = 0; unit < Units; ++unit)
+		{
+			const auto entity = registry.Create();
+			registry.Add(entity, ECS::AnimatorComponent{});
+			registry.Add(entity, ECS::AnimationGraphComponent{});
+			registry.Add(entity, ECS::MoverComponent{});
+			registry.Add(entity, ECS::TransformComponent{});
+		}
+		struct Unit
+		{
+			ECS::AnimationGraphComponent* States;
+			ECS::AnimatorComponent* Animator;
+			ECS::Entity Entity;
+		};
+		std::vector<Unit> units;
+		std::atomic<std::uint64_t> events = 0;
+		std::vector<double> times;
+		for (int frame = 0; frame < Frames; ++frame)
+		{
+			std::uint32_t unit = 0;
+			registry.View<ECS::AnimationGraphComponent>().Each([&](ECS::Entity, ECS::AnimationGraphComponent& graph)
+			{
+				// Each changes its speed, is hit, swings and dodges about once a second, as in a fight.
+				const auto turn = (static_cast<std::uint32_t>(frame) + unit * 7) % 60;
+				if (turn == 0)
+					Set(graph, "speed", static_cast<float>((static_cast<std::uint32_t>(frame) + unit) % 5));
+				if (turn == 20)
+					Fire(graph, "attack");
+				if (turn == 40)
+					Fire(graph, "hit");
+				if (turn == 50)
+					Fire(graph, "dodge");
+				++unit;
+			});
+			const auto start = std::chrono::steady_clock::now();
+			units.clear();
+			registry.View<ECS::AnimationGraphComponent, ECS::AnimatorComponent>().Each(
+				[&](ECS::Entity entity, ECS::AnimationGraphComponent& graph, ECS::AnimatorComponent& animator)
+				{ units.push_back({ &graph, &animator, entity }); });
+			workers.ParallelFor((Units + Chunk - 1) / Chunk, [&](std::uint32_t chunk) noexcept
+			{
+				std::uint64_t sent = 0;
+				for (auto index = chunk * Chunk; index < std::min(Units, (chunk + 1) * Chunk); ++index)
+				{
+					const auto result = StepGraph(knight.Play, *units[index].States, *units[index].Animator, 1.0f / 60.0f);
+					sent += result.EventCount;
+					if (result.Share > 0.0f)
+						registry.TryGet<ECS::MoverComponent>(units[index].Entity)->ClipVelocity = result.Velocity *
+							registry.TryGet<const ECS::TransformComponent>(units[index].Entity)->Scale.X;
+				}
+				events.fetch_add(sent, std::memory_order_relaxed);
+			});
+			times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		}
+		Print("graph rules of 5,000 units, on the workers", times);
+		std::printf("%.0f events a step\n", static_cast<double>(events) / Frames);
 	}
 
 	void Measure(const char* label, PoseStore& store, std::vector<PoseRequest> requests, JobSystem* workers)
@@ -145,6 +249,45 @@ int main()
 		Measure("half in a crossfade, on the workers", store, fading, &workers);
 		Measure("one clip each, on one thread", store, plain, nullptr);
 		MeasureSkins("skins of every part, on the workers", *skeleton, workers);
+
+		const KnightGraph knight;
+		MeasureRules(knight, workers);
+		constexpr std::uint32_t Heroes = 50;
+		std::vector<std::string> missing;
+		GraphBinding on{ {}, BindMasks(knight.Graph, *skeleton, missing) };
+		for (const auto& clip : knight.Held)
+			on.Clips.push_back(store.Bind(skeleton, clip));
+		std::vector<ECS::AnimationGraphComponent> states(Heroes);
+		std::vector<PoseRequest> requests;
+		for (std::uint32_t hero = 0; hero < Heroes; ++hero)
+		{
+			auto& state = states[hero];
+			ECS::AnimatorComponent animator;
+			const auto step = [&] { StepGraph(knight.Play, state, animator, 1.0f / 60.0f); };
+			Set(state, "speed", 0.8f + 0.05f * static_cast<float>(hero));
+			for (std::uint32_t warm = 0; warm < 30 + hero; ++warm)
+				step();
+			// Left halfway into a fall, a swing and a hit.
+			Set(state, "airborne", true);
+			Fire(state, "attack");
+			Fire(state, "hit");
+			step();
+			step();
+			PoseRequest request;
+			request.Skeleton = &skeleton;
+			request.Graph = &knight.Play;
+			request.GraphOn = &on;
+			request.States = &state;
+			requests.push_back(request);
+		}
+		std::vector<double> times;
+		for (int frame = 0; frame < Frames; ++frame)
+		{
+			const auto start = std::chrono::steady_clock::now();
+			store.Pose(requests, &workers);
+			times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		}
+		Print("poses of 50 heroes, every layer in a fade", times);
 		return 0;
 	}
 	catch (const std::exception& error)

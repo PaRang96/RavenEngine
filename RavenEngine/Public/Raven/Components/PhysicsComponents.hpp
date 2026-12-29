@@ -146,9 +146,13 @@ namespace Raven::ECS
 		Vec3 Velocity{};
 		MoverGround Ground = MoverGround::InAir;
 		Vec3 GroundNormal{};
+		// For the next step only: how fast the entity's animation graph moves it over the ground (`movement` in the graph's
+		// file), and how much of the steering that takes the place of, 0 to 1. MaxSpeed does not limit it.
+		Vec3 ClipVelocity{};
+		float ClipShare = 0.0f;
 
 		RAVEN_COMPONENT(Raven::ECS::MoverComponent, DesiredVelocity, MaxSpeed, GravityScale, Radius, HalfHeight,
-			MaxSlope, Layer, Backend, Origin, Velocity, Ground, GroundNormal);
+			MaxSlope, Layer, Backend, Origin, Velocity, Ground, GroundNormal, ClipVelocity, ClipShare);
 		RAVEN_COMPONENT_DISPLAY(
 			Field("DesiredVelocity").Label("Desired velocity").Unit("m/s"),
 			Field("MaxSpeed").Label("Maximum speed").Unit("m/s").Range(0.0, 1'000.0),
@@ -161,7 +165,9 @@ namespace Raven::ECS
 			Field("Origin").Choices("Center, Feet"),
 			Field("Velocity").Unit("m/s").ReadOnly(),
 			Field("Ground").Choices("On ground, On steep ground, Not supported, In air").ReadOnly(),
-			Field("GroundNormal").Label("Ground normal").Direction().ReadOnly());
+			Field("GroundNormal").Label("Ground normal").Direction().ReadOnly(),
+			Field("ClipVelocity").Label("Clip velocity").Unit("m/s").ReadOnly(),
+			Field("ClipShare").Label("Clip share").ReadOnly());
 	};
 
 	// Sends a mover of the crowd backend somewhere, around obstacles, at its MaxSpeed (docs/CrowdsDesign.md, CR6). While

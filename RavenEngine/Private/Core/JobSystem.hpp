@@ -42,6 +42,9 @@ namespace Raven
 		JobSystem& operator=(const JobSystem&) = delete;
 
 		std::uint32_t GetWorkerCount() const noexcept { return static_cast<std::uint32_t>(m_Workers.size()); }
+		// Nanoseconds the workers have spent running frame jobs since the pool started, for the frame trace's balance of
+		// work between the threads and the GPU (docs/CrowdsDesign.md, section 19). The calling thread's share is not in it.
+		std::int64_t GetFrameJobTime() const noexcept { return m_FrameJobTime.load(std::memory_order_relaxed); }
 
 		// Queues function(context, index). Completion is the caller's to track.
 		RAVEN_API void Submit(Function function, void* context, std::uint32_t index = 0,
@@ -49,55 +52,24 @@ namespace Raven
 		// Runs one queued frame job on the calling thread; false when there was none.
 		RAVEN_API bool RunOne() noexcept;
 
-		// Runs body(index) for every index below count, on the workers and the calling thread, and
-		// returns when all have finished. The body must not throw.
+		// Runs body(index) for every index below count, on the calling thread and the workers that join in time, and
+		// returns when all have finished. The caller never waits for a worker that has not started, so a short loop
+		// costs little more than running it alone. The body must not throw.
 		template <typename Body>
 		void ParallelFor(std::uint32_t count, const Body& body)
 		{
 			static_assert(std::is_nothrow_invocable_v<const Body&, std::uint32_t>, "ParallelFor bodies must be noexcept");
-			if (count == 0)
-				return;
-			if (count == 1 || m_Workers.empty())
+			if (count <= 1 || m_Workers.empty())
 			{
 				for (std::uint32_t index = 0; index < count; ++index)
 					body(index);
 				return;
 			}
-			// The batch lives on this stack frame. The last finisher wakes the waiter and then sets Done, its
-			// last touch of the batch, so the frame does not end while the wake-up is still running.
-			struct Batch
-			{
-				const Body* Run;
-				std::atomic<std::uint32_t> Remaining;
-				std::atomic<bool> Done{ false };
-			} batch{ &body, count };
-			const Function run = [](void* context, std::uint32_t index) noexcept
-			{
-				auto& work = *static_cast<Batch*>(context);
-				(*work.Run)(index);
-				if (work.Remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
-				{
-					work.Remaining.notify_all();
-					work.Done.store(true, std::memory_order_release);
-				}
-			};
-			// The calling thread takes index 0 itself; the rest go to the queue. A queue that cannot grow
-			// (out of memory) takes none of them back, and this thread runs them all.
-			try
-			{
-				SubmitRange(run, &batch, 1, count);
-			}
-			catch (...)
-			{
-				for (std::uint32_t index = 0; index < count; ++index)
-					body(index);
-				return;
-			}
-			run(&batch, 0);
-			Wait(batch.Remaining);
-			// The finisher is between its wake-up and Done for a few instructions at most.
-			while (!batch.Done.load(std::memory_order_acquire))
-				std::this_thread::yield();
+			Loop loop;
+			loop.Body = &body;
+			loop.Run = [](const void* context, std::uint32_t index) noexcept { (*static_cast<const Body*>(context))(index); };
+			loop.Count = count;
+			RunLoop(loop);
 		}
 
 		// Returns once counter reaches zero, running queued frame jobs meanwhile.
@@ -111,8 +83,26 @@ namespace Raven
 			std::uint32_t Index = 0;
 		};
 
-		// Queues every index in [first, last) as a frame job, or none of them when it throws.
-		RAVEN_API void SubmitRange(Function function, void* context, std::uint32_t first, std::uint32_t last);
+		// One ParallelFor, on its caller's stack. Every thread in it takes the next index until none is left.
+		struct Loop
+		{
+			const void* Body = nullptr;
+			void (*Run)(const void* body, std::uint32_t index) noexcept = nullptr;
+			std::uint32_t Count = 0;
+			std::atomic<std::uint32_t> Next{ 0 };
+			// Queued or running helpers. The last one to finish sets Done, its last touch of the loop.
+			std::atomic<std::uint32_t> Helpers{ 0 };
+			std::atomic<bool> Done{ false };
+
+			void Drain() noexcept
+			{
+				for (auto index = Next.fetch_add(1, std::memory_order_relaxed); index < Count;
+					index = Next.fetch_add(1, std::memory_order_relaxed))
+					Run(Body, index);
+			}
+		};
+
+		RAVEN_API void RunLoop(Loop& loop) noexcept;
 		void Work(std::stop_token stop);
 		bool TakeLocked(Item& item, bool background) noexcept;
 
@@ -125,6 +115,7 @@ namespace Raven
 		// Frame jobs waiting in the queue, readable without the lock by spinning workers and helpers.
 		std::atomic<std::uint32_t> m_FrameQueued{ 0 };
 		std::uint32_t m_BackgroundLimit = 1;
+		std::atomic<std::int64_t> m_FrameJobTime{ 0 };
 		// Declared last: workers stop and join before the queues they read are destroyed.
 		std::vector<std::jthread> m_Workers;
 	};

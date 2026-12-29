@@ -170,7 +170,7 @@ The Registry gains a general, opt-in journal of structural events. It serves the
 
 **Sprites (Q5):** moved to M6 and done in M6B's B5 ([RenderingContentDesign.md](RenderingContentDesign.md#b5--sprites-on-the-gpu-path-2026-11-27)). They move once, getting the bindless switch, GPU culling and the textured shader port together, with a single 2D verification. Until then, sprites keep per-texture descriptors and 2D performance is unchanged.
 
-**Hi-Z occlusion (Q6):** built only if the 100k measurement misses its GPU-time target. The culling pass leaves room for it as one extra test.
+**Hi-Z occlusion (Q6):** built only if the 100k measurement misses its GPU-time target. The culling pass leaves room for it as one extra test. *Built 2026-12-29 for the Crowds Battle instead ([CrowdsDesign.md, section 21](CrowdsDesign.md#21-occlusion-culling-2026-12-29)).*
 
 **Out of scope for M3:**
 - multithreaded recording
@@ -279,5 +279,5 @@ Measured on the minimum-spec laptop, Release, 2560 × 1440 on the 165 Hz panel, 
 | Q3 | Shader interface for bindless materials | **A** (2026-11-22): bindless lit materials behind `Raven/Material.hlsli`, with the header as a reload dependency and raw declarations as an advanced path. The per-texture fallback is hidden by the header. |
 | Q4 | Indirect command layout | **A** (2026-11-22): one fixed-count command per mesh on every device, laid out for later compaction, which is added only if measured. |
 | Q5 | Sprites in M3? | **B** (2026-11-22): untouched in M3 and moved to M6 in one pass. The decision applied the no-throwaway rule. |
-| Q6 | Hi-Z occlusion | **A** (2026-11-22): only if the 100k measurement misses on GPU time. |
+| Q6 | Hi-Z occlusion | **A** (2026-11-22): only if the 100k measurement misses on GPU time. *2026-12-29, owner: built for the Crowds Battle, whose close view missed on depth and scene ([CrowdsDesign.md, section 20](CrowdsDesign.md#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29)). Built the same day as two camera lists around a depth pyramid; that row fell from 5.80 to 3.75 ms on slow frames ([section 21](CrowdsDesign.md#21-occlusion-culling-2026-12-29)).* |
 | Q7 | Public API | **A** (2026-11-23): lit meshes come only from the render world. `DrawFrame` keeps textured, transparent and debug spans. Objects carry a pass field, so transparent objects and sprites can join in M6. |

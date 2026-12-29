@@ -2,8 +2,10 @@
 
 #include "SampleComponents.hpp"
 
+#include "Raven/Components/AnimationGraphComponent.hpp"
 #include "Raven/Components/CameraComponent.hpp"
 #include "Raven/Components/FogComponent.hpp"
+#include "Raven/Components/JointAttachmentComponent.hpp"
 #include "Raven/Components/LightingComponent.hpp"
 #include "Raven/Components/LocalLightComponent.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
@@ -70,6 +72,8 @@ namespace Samples
 		void Play(const std::string& name, const std::filesystem::path& file, const std::string& clip);
 		// The same for a clip already found (FindClip), starting `time` seconds into it.
 		void Play(const std::string& name, Raven::AssetId clip, float time = 0.0f);
+		// Stands still, `time` seconds into the clip.
+		void Hold(const std::string& name, Raven::AssetId clip, float time);
 		static Raven::AssetId FindClip(const std::filesystem::path& file, const std::string& clip);
 		// The active camera, orbiting target in the orbit demo and returning to spawn on reset.
 		void Camera(const std::string& name, const Raven::ECS::TransformComponent& spawn,
@@ -109,6 +113,13 @@ namespace Samples
 			const Raven::ECS::SpriteComponent& sprite);
 		// A mover walking a circle (FD-47) on an existing entity.
 		void Patrol(const std::string& name, const Raven::ECS::MoverComponent& mover, const PatrolComponent& patrol);
+		// An existing character that plays an animation graph and moves (Source/Characters.cpp).
+		// `sword` is the entity its blows are asked at. `nearby` draws its whole graph at any size on screen.
+		void Character(const std::string& name, Raven::AssetId graph, const Raven::ECS::MoverComponent& mover,
+			const CharacterComponent& character, const std::string& sword, bool nearby = true);
+
+		// Puts an existing entity on a joint of the character `name` (docs/CharactersDesign.md, CH4).
+		void Attach(const std::string& entity, const std::string& name, const std::string& joint);
 
 		// Adds the derived gameplay state and the transparency demo sprites, and captures the scene.
 		Raven::SceneFile Finish();

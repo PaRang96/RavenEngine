@@ -1,0 +1,8 @@
+raven-material 1
+id 53d29be4-ade7-4a62-bb2b-50f2affcc6aa
+# glTF material "Character_Material" of Rig_Medium_CombatMelee.glb, written by the importer (docs/VisualQualityDesign.md, V2).
+base-color 0.2 0.2 0.2 1
+metallic 0
+roughness 0.3
+occlusion-strength 0
+lit

@@ -13,7 +13,8 @@ namespace Raven
 	public:
 		std::optional<PhysicsHit> CastRay(Vec3, Vec3, float, std::uint32_t) const override { return std::nullopt; }
 		std::optional<PhysicsHit> CastShape(const PhysicsShape&, Vec3, float, std::uint32_t) const override { return std::nullopt; }
-		std::span<const ECS::Entity> Overlap(const PhysicsShape&, std::uint32_t) const override { return {}; }
+		std::span<const ECS::Entity> Overlap(const PhysicsShape&, std::uint32_t, QuerySensors) const override { return {}; }
+		std::span<const ECS::Entity> Overlap(ECS::Entity, std::uint32_t, QuerySensors) const override { return {}; }
 		std::span<const ContactEvent> GetContacts() const noexcept override { return {}; }
 		// One miss for each search, as callers count on. Empty ones, so sharing the lists between calls shows nothing.
 		std::span<const UnitHit> FindNearestUnits(std::span<const UnitSearch> searches) const override

@@ -25,6 +25,7 @@ namespace Raven
 	struct MaterialShader;
 	struct ModelSkeleton;
 	struct AnimationClip;
+	struct AnimationGraph;
 	struct ModelSkin;
 
 	// Host-owned lease. It must die before the renderer; it is never retained in ECS data.
@@ -56,6 +57,8 @@ namespace Raven
 		// before they load (docs/SkeletalAnimationDesign.md, T1, A2).
 		RAVEN_API const std::shared_ptr<const ModelSkeleton>& GetSkeleton() const noexcept;
 		RAVEN_API const std::shared_ptr<const AnimationClip>& GetAnimation() const noexcept;
+		// An animation graph asset's parsed contents; null for other kinds and before it loads.
+		RAVEN_API const std::shared_ptr<const AnimationGraph>& GetAnimationGraph() const noexcept;
 		// The joints a skinned mesh's vertices follow (A3); null for a static mesh and other kinds.
 		RAVEN_API const std::shared_ptr<const ModelSkin>& GetSkin() const noexcept;
 		// Changes with every reload committed to the asset, and when a background load arrives; holders

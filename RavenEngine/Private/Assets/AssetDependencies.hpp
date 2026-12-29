@@ -9,6 +9,7 @@ namespace Raven
 {
 	struct SceneFile;
 	struct SoundEvent;
+	struct AnimationGraph;
 	struct MaterialDefinition;
 
 	// Every load dependency a scene file names (CQ-DATA-01): each valid ID in an AssetRef field whose
@@ -19,6 +20,9 @@ namespace Raven
 
 	// A sound event plays its clips, so they are its dependencies.
 	RAVEN_API void ExpandSoundClips(const SoundEvent& event, const std::function<void(AssetId, AssetKind)>& visit);
+
+	// An animation graph plays its clips, so they are its dependencies (docs/CharactersDesign.md).
+	RAVEN_API void ExpandGraphClips(const AnimationGraph& graph, const std::function<void(AssetId, AssetKind)>& visit);
 
 	// A material samples its textures and draws with its shader, so they are its dependencies
 	// (docs/RenderingContentDesign.md, FD-18, FD-19).

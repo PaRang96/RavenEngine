@@ -456,7 +456,8 @@ namespace Raven
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_LBUTTONUP:
-				self->m_Input.SetMouseButtonDown(MouseButton::Left, false);
+				self->m_Input.ReleaseMouseButton({ MouseButton::Left, GET_X_LPARAM(lParam),
+					GET_Y_LPARAM(lParam), self->m_Width, self->m_Height });
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_RBUTTONDOWN:
@@ -466,7 +467,8 @@ namespace Raven
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_RBUTTONUP:
-				self->m_Input.SetMouseButtonDown(MouseButton::Right, false);
+				self->m_Input.ReleaseMouseButton({ MouseButton::Right, GET_X_LPARAM(lParam),
+					GET_Y_LPARAM(lParam), self->m_Width, self->m_Height });
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_MBUTTONDOWN:
@@ -475,7 +477,8 @@ namespace Raven
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_MBUTTONUP:
-				self->m_Input.SetMouseButtonDown(MouseButton::Middle, false);
+				self->m_Input.ReleaseMouseButton({ MouseButton::Middle, GET_X_LPARAM(lParam),
+					GET_Y_LPARAM(lParam), self->m_Width, self->m_Height });
 				self->UpdateMouseCapture(handle);
 				return 0;
 			case WM_XBUTTONDOWN:
@@ -493,7 +496,8 @@ namespace Raven
 				const MouseButton button =
 					GET_XBUTTON_WPARAM(wParam) == XBUTTON1
 					? MouseButton::X1 : MouseButton::X2;
-				self->m_Input.SetMouseButtonDown(button, false);
+				self->m_Input.ReleaseMouseButton({ button, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam),
+					self->m_Width, self->m_Height });
 				self->UpdateMouseCapture(handle);
 				return TRUE;
 			}

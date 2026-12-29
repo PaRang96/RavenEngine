@@ -4,6 +4,7 @@
 #include "Renderer/DrawChecks.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Raven/Core/Log.hpp"
+#include "Raven/Components/JointAttachmentComponent.hpp"
 #include "Raven/Components/OutlineComponent.hpp"
 #include "Raven/Components/SpriteComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
@@ -11,6 +12,7 @@
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "Renderer/Vulkan/VulkanTexture.hpp"
+#include "Scene/TransformInterpolator.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +31,41 @@ namespace Raven
 		std::uint32_t IndexOf(Entity entity) noexcept
 		{
 			return ECS::Detail::EntityAccess::Index(entity);
+		}
+
+		// Records compared byte for byte: a written one is the same only if every word is.
+		template<typename Record>
+		bool SameRecord(const Record& left, const Record& right) noexcept
+		{
+			return std::memcmp(&left, &right, sizeof(Record)) == 0;
+		}
+
+		std::array<Vec4, 3> RowsOf(const Mat4& matrix) noexcept
+		{
+			std::array<Vec4, 3> rows;
+			for (std::size_t row = 0; row < 3; ++row)
+				rows[row] = { matrix(row, 0), matrix(row, 1), matrix(row, 2), matrix(row, 3) };
+			return rows;
+		}
+
+		Mat4 MatrixOf(const std::array<Vec4, 3>& rows) noexcept
+		{
+			Mat4 matrix = Mat4::Identity();
+			for (std::size_t row = 0; row < 3; ++row)
+			{
+				matrix(row, 0) = rows[row].X;
+				matrix(row, 1) = rows[row].Y;
+				matrix(row, 2) = rows[row].Z;
+				matrix(row, 3) = rows[row].W;
+			}
+			return matrix;
+		}
+
+		// A sprite's unit quad (X across, Z up) placed by its size and pivot, relative to its entity.
+		Mat4 SpriteLocal(const ECS::SpriteComponent& sprite) noexcept
+		{
+			const auto& place = sprite.SizePivot;
+			return Translation({ (0.5f - place.Z) * place.X, 0.0f, (0.5f - place.W) * place.Y }) * Scale({ place.X, 1.0f, place.Y });
 		}
 
 		// Unique across every render world in the process, so a renderer that compares the world's
@@ -60,16 +97,18 @@ namespace Raven
 	class RenderWorldSync
 	{
 	public:
-		RenderWorldSync(RenderWorld::State& state, ECS::Registry& registry,
+		RenderWorldSync(RenderWorld::State& state, const Scene& scene, ECS::Registry& registry,
 			const RenderWorld::AssetResolver& resolveAsset, const RenderWorld::MeshResolver& resolveMesh,
 			const RenderWorld::ShaderResolver& resolveShader)
-			: m_State(state), m_Registry(registry), m_Resolve(resolveAsset), m_ResolveShader(resolveShader),
+			: m_State(state), m_Scene(scene), m_Registry(registry), m_Resolve(resolveAsset), m_ResolveShader(resolveShader),
 			  m_ResolveMesh(resolveMesh),
 			  m_Meshes(registry.GetPool(ECS::ComponentTraits<ECS::StaticMeshComponent>::Info)),
 			  m_Worlds(registry.GetPool(ECS::ComponentTraits<ECS::WorldTransformComponent>::Info)),
 			  m_Materials(registry.GetPool(ECS::ComponentTraits<ECS::MaterialComponent>::Info)),
 			  m_Sprites(registry.GetPool(ECS::ComponentTraits<ECS::SpriteComponent>::Info)),
 			  m_Outlines(registry.GetPool(ECS::ComponentTraits<ECS::OutlineComponent>::Info)),
+			  m_Transforms(registry.GetPool(ECS::ComponentTraits<ECS::TransformComponent>::Info)),
+			  m_Places(registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info)),
 			  m_Owners(registry.GetIterationState().Owners)
 		{
 		}
@@ -81,6 +120,13 @@ namespace Raven
 			state.Objects.clear();
 			state.Entities.clear();
 			state.Sources.clear();
+			state.Placements.clear();
+			state.DirtyPlacements.clear();
+			state.PlacementDirtyFlags.clear();
+			state.RootsStale = true;
+			// A new scene's moving and held entities are found again.
+			state.MembersSeen = ~0ull;
+			state.HeldSeen = ~0ull;
 			std::fill(state.SlotOfIndex.begin(), state.SlotOfIndex.end(), RenderWorld::State::NoSlot);
 			std::fill(state.SpriteSlotOfIndex.begin(), state.SpriteSlotOfIndex.end(), RenderWorld::State::NoSlot);
 			state.SpriteCount = 0;
@@ -184,10 +230,29 @@ namespace Raven
 				ReleaseGroup(left);
 				state.MarkDirty(slot);
 			};
+			// Most keep a skin from frame to frame, and the second loop has those.
+			if (state.CarriedOfIndex.size() < state.SkinOfIndex.size())
+				state.CarriedOfIndex.resize(state.SkinOfIndex.size(), 0);
 			for (const auto entity : state.SkinnedBefore)
+				if (const auto index = IndexOf(entity); state.SkinOfIndex[index] == RenderWorld::State::NoSlot)
+				{
+					state.CarriedOfIndex[index] = 0;
+					regroup(entity);
+				}
+			const auto meshes = state.Skins.Meshes.size();
+			for (std::size_t at = 0; at < state.SkinnedEntities.size(); ++at)
+			{
+				const auto entity = state.SkinnedEntities[at];
+				const auto index = IndexOf(entity);
+				// A carried mesh shows no skin and stays out of GI's copy for as long as it is carried; a write of its
+				// object in between (ApplyTicks, Reconcile) reads the skins of this frame. Held gear is most of a crowd's.
+				const auto carried = static_cast<std::uint8_t>(at >= meshes &&
+					state.Skins.Wearers[at - meshes].Skin == SkinWearer::NoSkin);
+				if (carried && state.CarriedOfIndex[index])
+					continue;
+				state.CarriedOfIndex[index] = carried;
 				regroup(entity);
-			for (const auto entity : state.SkinnedEntities)
-				regroup(entity);
+			}
 			// The groups of shared skins that are no longer kept, once nothing shows them.
 			for (std::uint32_t group = 0; group < state.Groups.size(); ++group)
 			{
@@ -355,7 +420,13 @@ namespace Raven
 							followUp.Rewrites.push_back({ slot, materialChanged, meshChanged });
 							continue;
 						}
+						const auto flags = object.Flags;
 						Place(object, m_Worlds.At<ECS::WorldTransformComponent>(world).World);
+						// What follows a moving entity is drawn where its placement puts it, and only GI reads the
+						// record's own rows, for what it keeps (docs/CrowdsDesign.md, section 18).
+						if (object.Flags == flags && (flags & GpuObjectNoBounce) != 0 &&
+							state.Placements[slot].Motion != GpuObjectPlacement::NoMotion)
+							continue;
 						if (!state.DirtyFlags[slot])
 						{
 							state.DirtyFlags[slot] = 1;
@@ -377,7 +448,7 @@ namespace Raven
 				for (const auto& rewrite : followUp.Rewrites)
 					Write(rewrite.Slot, false, rewrite.MaterialChanged, rewrite.MeshChanged);
 			};
-			constexpr std::size_t RunLength = 1024;
+			constexpr std::size_t RunLength = 256;
 			const auto runs = (m_Meshes.Count + RunLength - 1) / RunLength;
 			if (!workers || runs <= 1)
 			{
@@ -425,6 +496,10 @@ namespace Raven
 			state.Entities.push_back(entity);
 			state.MeshRefs.emplace_back();
 			state.Sources.emplace_back();
+			state.Placements.emplace_back();
+			// The slot may have held another entity's placement on the GPU.
+			state.MarkPlacementDirty(slot);
+			state.FindSlots.push_back(slot);
 			const auto index = IndexOf(entity);
 			if (index >= state.SlotOfIndex.size())
 				state.SlotOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
@@ -441,6 +516,9 @@ namespace Raven
 			state.MeshRefs.emplace_back();
 			auto& source = state.Sources.emplace_back();
 			source.Sprite = true;
+			state.Placements.emplace_back().Flags = GpuPlacementSprite;
+			state.MarkPlacementDirty(slot);
+			state.FindSlots.push_back(slot);
 			source.Sequence = state.NextSequence++;
 			const auto index = IndexOf(entity);
 			if (index >= state.SpriteSlotOfIndex.size())
@@ -485,6 +563,10 @@ namespace Raven
 				state.Entities[slot] = state.Entities[last];
 				state.MeshRefs[slot] = state.MeshRefs[last];
 				state.Sources[slot] = state.Sources[last];
+				state.Placements[slot] = state.Placements[last];
+				state.MarkPlacementDirty(slot);
+				// It may have been listed under its old number.
+				state.FindSlots.push_back(slot);
 				auto& slots = state.Sources[slot].Sprite ? state.SpriteSlotOfIndex : state.SlotOfIndex;
 				slots[IndexOf(state.Entities[slot])] = slot;
 				if (state.Sources[slot].Blended != RenderWorld::State::NoSlot)
@@ -495,8 +577,11 @@ namespace Raven
 			state.Entities.pop_back();
 			state.MeshRefs.pop_back();
 			state.Sources.pop_back();
+			state.Placements.pop_back();
 			if (state.DirtyFlags.size() > state.Objects.size())
 				state.DirtyFlags.resize(state.Objects.size());
+			if (state.PlacementDirtyFlags.size() > state.Objects.size())
+				state.PlacementDirtyFlags.resize(state.Objects.size());
 		}
 
 		void ChangeLayout(const DrawGroupKey& key) noexcept
@@ -1062,9 +1147,7 @@ namespace Raven
 			object.Material = material;
 			object.Tint = sprite.Tint;
 			// Size and pivot place the unit quad (X across, Z up) relative to the entity.
-			const auto& place = sprite.SizePivot;
-			const Mat4 model = world * Translation({ (0.5f - place.Z) * place.X, 0.0f, (0.5f - place.W) * place.Y }) *
-				Scale({ place.X, 1.0f, place.Y });
+			const Mat4 model = world * SpriteLocal(sprite);
 			for (std::size_t row = 0; row < 3; ++row)
 				object.WorldRows[row] = { model(row, 0), model(row, 1), model(row, 2), model(row, 3) };
 			object.NormalToWorld = { sprite.UvRect, Vec4{}, Vec4{} };
@@ -1092,7 +1175,597 @@ namespace Raven
 			state.MarkDirty(slot);
 		}
 
+		// The motion slot of the moving entity at or above `entity`, or NoMotion.
+		std::uint32_t FindMotion(Entity entity) const noexcept
+		{
+			const auto& state = m_State;
+			for (auto at = entity; !at.IsNull();)
+			{
+				const auto index = IndexOf(at);
+				if (index < state.MotionOfIndex.size() && state.MotionOfIndex[index] != RenderWorld::State::NoSlot &&
+					state.MotionEntities[state.MotionOfIndex[index]] == at)
+					return state.MotionOfIndex[index];
+				const auto* node = m_Scene.FindNode(at);
+				if (!node)
+					break;
+				at = node->Parent;
+			}
+			return GpuObjectPlacement::NoMotion;
+		}
+
+		// The transforms and joint places from just below `root` down to `entity`, composed as the world pass composes
+		// them; false when one is missing.
+		bool ComposeBelow(Entity entity, Entity root, Mat4& result) const noexcept
+		{
+			bool first = true;
+			for (auto at = entity; !(at == root);)
+			{
+				const auto* node = m_Scene.FindNode(at);
+				const auto local = m_Transforms.Find(at);
+				if (!node || node->Parent.IsNull() || local == Pool::NoIndex)
+					return false;
+				const auto place = m_Places.Find(at);
+				const Mat4 joint = place != Pool::NoIndex ? m_Places.At<const ECS::JointPlaceComponent>(place).Joint :
+					Mat4::Identity();
+				const Mat4 step = Scene::ComposeLocal(joint, m_Transforms.At<const ECS::TransformComponent>(local));
+				result = first ? step : step * result;
+				first = false;
+				at = node->Parent;
+			}
+			if (first)
+				result = Mat4::Identity();
+			return true;
+		}
+
+		// The interpolator entry of an entity, among those the motions were last found with.
+		const TransformInterpolator::Entry* EntryOf(Entity entity) const noexcept
+		{
+			const auto& state = m_State;
+			const auto index = IndexOf(entity);
+			if (!state.Moving || index >= state.EntryOfIndex.size() || state.EntryOfIndex[index] == RenderWorld::State::NoSlot)
+				return nullptr;
+			const auto& entry = state.Moving->GetEntries()[state.EntryOfIndex[index]];
+			return entry.Target == entity ? &entry : nullptr;
+		}
+
+		// The entity's world at the start of the latest step: its world, unless it or something above it moves.
+		Mat4 StartWorld(Entity entity) const noexcept
+		{
+			const auto* node = m_Scene.FindNode(entity);
+			const auto* entry = EntryOf(entity);
+			bool movingAbove = false;
+			for (const auto* above = node; !movingAbove && above && !above->Parent.IsNull();)
+			{
+				movingAbove = EntryOf(above->Parent) != nullptr;
+				above = m_Scene.FindNode(above->Parent);
+			}
+			const auto world = m_Worlds.Find(entity);
+			if (!entry && !movingAbove)
+				return world != Pool::NoIndex ? m_Worlds.At<const ECS::WorldTransformComponent>(world).World : Mat4::Identity();
+			Mat4 base = Mat4::Identity();
+			if (node && !node->Parent.IsNull())
+			{
+				base = StartWorld(node->Parent);
+				if (const auto place = m_Places.Find(entity); place != Pool::NoIndex)
+					base = base * m_Places.At<const ECS::JointPlaceComponent>(place).Joint;
+			}
+			const auto local = m_Transforms.Find(entity);
+			if (entry)
+				return Scene::ComposeLocal(base, entry->Previous);
+			return local != Pool::NoIndex ? Scene::ComposeLocal(base, m_Transforms.At<const ECS::TransformComponent>(local)) :
+				base;
+		}
+
+		// A motion root's world at the start and the end of the latest step: an entity the interpolator follows, or one
+		// that holds what is drawn at its joints (then still, unless something above it moves).
+		GpuMotion MotionOf(Entity entity) const noexcept
+		{
+			const auto world = m_Worlds.Find(entity);
+			const auto to = RowsOf(world != Pool::NoIndex ? m_Worlds.At<const ECS::WorldTransformComponent>(world).World :
+				Mat4::Identity());
+			// Moved after the steps (a teleport in Update): drawn where it is, and blended from there after the next step.
+			if (const auto* entry = EntryOf(entity))
+			{
+				const auto local = m_Transforms.Find(entity);
+				if (local == Pool::NoIndex || std::memcmp(&m_Transforms.At<const ECS::TransformComponent>(local),
+					&entry->Current, sizeof(entry->Current)) != 0)
+					return { to, to };
+				// Still, with nothing above it: no need to compose where it was.
+				if (std::memcmp(&entry->Previous, &entry->Current, sizeof(entry->Current)) == 0)
+					if (const auto* node = m_Scene.FindNode(entity); !node || node->Parent.IsNull())
+						return { to, to };
+			}
+			return { RowsOf(StartWorld(entity)), to };
+		}
+
+		void FreeMotion(std::uint32_t slot)
+		{
+			auto& state = m_State;
+			const auto entity = state.MotionEntities[slot];
+			const auto index = IndexOf(entity);
+			if (index < state.MotionOfIndex.size() && state.MotionOfIndex[index] == slot)
+				state.MotionOfIndex[index] = RenderWorld::State::NoSlot;
+			state.MotionEntities[slot] = {};
+			state.Motions[slot] = {};
+			state.FreeMotions.push_back(slot);
+			// What it moved, if it is still there, moves with whatever is above it now.
+			FindBelow(entity);
+		}
+
+		// The motion slot of a root, given one when it has none.
+		std::uint32_t TakeMotion(Entity entity, bool& changed)
+		{
+			auto& state = m_State;
+			const auto index = IndexOf(entity);
+			if (index >= state.MotionOfIndex.size())
+				state.MotionOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
+			auto slot = state.MotionOfIndex[index];
+			if (slot != RenderWorld::State::NoSlot && state.MotionEntities[slot] == entity)
+				return slot;
+			if (!state.FreeMotions.empty())
+			{
+				slot = state.FreeMotions.back();
+				state.FreeMotions.pop_back();
+			}
+			else
+			{
+				slot = static_cast<std::uint32_t>(state.Motions.size());
+				state.Motions.emplace_back();
+				state.MotionEntities.emplace_back();
+			}
+			state.MotionEntities[slot] = entity;
+			state.MotionOfIndex[index] = slot;
+			FindBelow(entity);
+			changed = true;
+			return slot;
+		}
+
+		// Who is held at which position, from what SetHeld gave. Only what is held at another position, or newly or no
+		// longer held, has its root found again.
+		void RefreshHeld()
+		{
+			auto& state = m_State;
+			state.HeldSeen = state.HeldRevision;
+			if (state.HeldBeforeOfIndex.size() < state.HeldOfIndex.size())
+				state.HeldBeforeOfIndex.resize(state.HeldOfIndex.size(), RenderWorld::State::NoSlot);
+			for (const auto entity : state.HeldIndices)
+			{
+				state.HeldBeforeOfIndex[entity] = state.HeldOfIndex[entity];
+				state.HeldOfIndex[entity] = RenderWorld::State::NoSlot;
+			}
+			std::swap(state.HeldIndices, state.HeldBeforeIndices);
+			state.HeldIndices.clear();
+			for (std::uint32_t at = 0; at < state.HeldEntities.size(); ++at)
+				if (const auto entity = state.HeldEntities[at]; !entity.IsNull() && m_Registry.IsAlive(entity) && Owned(entity))
+				{
+					const auto index = IndexOf(entity);
+					if (index >= state.HeldOfIndex.size())
+						state.HeldOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
+					state.HeldOfIndex[index] = at;
+					state.HeldIndices.push_back(index);
+				}
+			const auto before = [&](std::uint32_t index)
+			{
+				return index < state.HeldBeforeOfIndex.size() ? state.HeldBeforeOfIndex[index] : RenderWorld::State::NoSlot;
+			};
+			for (const auto index : state.HeldIndices)
+				if (before(index) != state.HeldOfIndex[index])
+					FindIndex(index);
+			for (const auto index : state.HeldBeforeIndices)
+			{
+				if (index >= state.HeldOfIndex.size() || state.HeldOfIndex[index] != before(index))
+					FindIndex(index);
+				state.HeldBeforeOfIndex[index] = RenderWorld::State::NoSlot;
+			}
+			state.HeldBeforeIndices.clear();
+		}
+
+		// Which entities are motion roots: those the interpolator follows and those that hold something drawn at a joint.
+		// True when a root came or went.
+		bool FindMotionRoots()
+		{
+			auto& state = m_State;
+			const auto* moving = state.Moving;
+			bool changed = false;
+			for (const auto index : state.EntryIndices)
+				state.EntryOfIndex[index] = RenderWorld::State::NoSlot;
+			state.EntryIndices.clear();
+			state.RootScratch.clear();
+			state.SeenScratch.assign(state.MotionEntities.size(), 0);
+			const auto root = [&](Entity entity)
+			{
+				const auto slot = TakeMotion(entity, changed);
+				if (slot >= state.SeenScratch.size())
+					state.SeenScratch.resize(slot + 1, 0);
+				if (!state.SeenScratch[slot])
+					state.RootScratch.push_back(slot);
+				state.SeenScratch[slot] = 1;
+			};
+			const auto entries = moving ? moving->GetEntries() : std::span<const TransformInterpolator::Entry>{};
+			for (std::uint32_t at = 0; at < entries.size(); ++at)
+			{
+				const auto entity = entries[at].Target;
+				if (!entries[at].HasCurrent || !m_Registry.IsAlive(entity) || !Owned(entity))
+					continue;
+				const auto index = IndexOf(entity);
+				if (index >= state.EntryOfIndex.size())
+					state.EntryOfIndex.resize(index + 1, RenderWorld::State::NoSlot);
+				state.EntryOfIndex[index] = at;
+				state.EntryIndices.push_back(index);
+				root(entity);
+			}
+			// What holds something drawn at a joint is placed by itself, whether or not it moves.
+			for (const auto index : state.HeldIndices)
+				if (const auto* node = m_Scene.FindNode(state.HeldEntities[state.HeldOfIndex[index]]); node && !node->Parent.IsNull())
+					root(node->Parent);
+			for (std::uint32_t slot = 0; slot < state.MotionEntities.size(); ++slot)
+				if ((slot >= state.SeenScratch.size() || !state.SeenScratch[slot]) && !state.MotionEntities[slot].IsNull())
+				{
+					FreeMotion(slot);
+					changed = true;
+				}
+			return changed;
+		}
+
+		// The motion roots and their two steps: found again, and all of them placed, when the interpolator's steps or
+		// what is held changed; on other frames only those whose world moved since, which are drawn where they are.
+		void UpdateMotions(std::uint32_t since, JobSystem* workers)
+		{
+			auto& state = m_State;
+			const auto* moving = state.Moving;
+			bool changed = false;
+			const auto movingRevision = moving ? moving->GetRevision() : ~0ull;
+			const auto members = moving ? moving->GetMembersRevision() : ~0ull;
+			// Who the roots are changes rarely: only then are they found again, one by one.
+			const bool regroup = members != state.MembersSeen || state.HeldRevision != state.HeldSeen;
+			if (regroup)
+			{
+				state.MembersSeen = members;
+				if (state.HeldRevision != state.HeldSeen)
+					RefreshHeld();
+				changed = FindMotionRoots();
+			}
+			// Where they are changes with every step: then all of them are placed again, on the workers.
+			if (regroup || movingRevision != state.MovingRevision)
+			{
+				state.MovingRevision = movingRevision;
+				std::atomic<bool> any = false;
+				const auto count = static_cast<std::uint32_t>(state.RootScratch.size());
+				const auto run = [&](std::uint32_t part) noexcept
+				{
+					const auto first = part * PlacementRun;
+					bool rewritten = false;
+					for (auto at = first; at < std::min(first + PlacementRun, count); ++at)
+					{
+						const auto slot = state.RootScratch[at];
+						const auto motion = MotionOf(state.MotionEntities[slot]);
+						if (!SameRecord(motion, state.Motions[slot]))
+						{
+							state.Motions[slot] = motion;
+							rewritten = true;
+						}
+					}
+					if (rewritten)
+						any.store(true, std::memory_order_relaxed);
+				};
+				const auto parts = (count + PlacementRun - 1) / PlacementRun;
+				if (workers && parts > 1)
+					workers->ParallelFor(parts, run);
+				else
+					for (std::uint32_t part = 0; part < parts; ++part)
+						run(part);
+				changed = changed || any.load(std::memory_order_relaxed);
+			}
+			else
+				for (std::uint32_t slot = 0; slot < state.MotionEntities.size(); ++slot)
+				{
+					const auto entity = state.MotionEntities[slot];
+					const auto world = entity.IsNull() ? Pool::NoIndex : m_Worlds.Find(entity);
+					if (world == Pool::NoIndex || m_Worlds.Ticks[world] <= since)
+						continue;
+					const auto rows = RowsOf(m_Worlds.At<const ECS::WorldTransformComponent>(world).World);
+					const GpuMotion still{ rows, rows };
+					if (!SameRecord(still, state.Motions[slot]))
+					{
+						state.Motions[slot] = still;
+						changed = true;
+					}
+				}
+			if (changed)
+				++state.MotionsRevision;
+		}
+
+		// The held position of an entity drawn at a joint (SetHeld), or NoSlot.
+		std::uint32_t HeldOf(Entity entity) const noexcept
+		{
+			const auto& state = m_State;
+			const auto index = IndexOf(entity);
+			if (index >= state.HeldOfIndex.size() || state.HeldOfIndex[index] == RenderWorld::State::NoSlot)
+				return RenderWorld::State::NoSlot;
+			const auto at = state.HeldOfIndex[index];
+			return at < state.HeldEntities.size() && state.HeldEntities[at] == entity ? at : RenderWorld::State::NoSlot;
+		}
+
+	public:
+		// Where what moves between steps, and what stands on it, is drawn (docs/CrowdsDesign.md, section 18): each slot
+		// follows the motion root at or above it, at the offset its transforms and joint places put it; what is held at a
+		// joint follows its parent, at the joint the frame draws.
+		void UpdatePlacements(std::uint32_t since, JobSystem* workers)
+		{
+			auto& state = m_State;
+			state.HeldJoints.assign(state.HeldInput.begin(), state.HeldInput.end());
+			UpdateMotions(since, workers);
+			// Below whatever was linked elsewhere since the last Sync, unless the scene no longer keeps all of them.
+			const bool findRoots = state.RootsStale || state.RelinkedSeen < m_Scene.m_RelinkedBase;
+			if (!findRoots)
+				for (auto at = state.RelinkedSeen - m_Scene.m_RelinkedBase; at < m_Scene.m_Relinked.size(); ++at)
+					FindBelow(m_Scene.m_Relinked[at]);
+			state.RootsStale = false;
+			state.RelinkedSeen = m_Scene.m_RelinkedBase + m_Scene.m_Relinked.size();
+			// Moved without a tick, or put back so after the last frame.
+			const bool unstamped = state.MovedUnstamped || state.MovedUnstampedBefore;
+			state.MovedUnstampedBefore = state.MovedUnstamped;
+			state.MovedUnstamped = false;
+			if (findRoots || state.Motions.empty())
+				state.FindSlots.clear();
+			if (!findRoots && state.Motions.empty())
+				return;
+			// While the roots stay, a slot's place below its root changes only with the transforms, joint places and sprites
+			// on the way up to it, or with what Attachments moved without a tick (SetMovedUnstamped): those changed since
+			// the last Sync are visited, not every slot.
+			if (!findRoots && PlaceChanged(since, unstamped))
+				return;
+			PlaceAll(since, findRoots, workers);
+		}
+
+	private:
+		static constexpr std::uint32_t PlacementRun = 256;
+
+		using Changes = RenderWorld::State::PlacementChanges;
+
+		// The first of the kept lists of changes, emptied, so a steady scene allocates nothing.
+		Changes& FirstChanges()
+		{
+			auto& scratch = m_State.ChangeScratch;
+			if (scratch.empty())
+				scratch.emplace_back();
+			Empty(scratch.front());
+			return scratch.front();
+		}
+
+		static void Empty(Changes& changes) noexcept
+		{
+			changes.Placed.clear();
+			changes.Released.clear();
+			changes.Failed = false;
+		}
+
+		// One slot's placement, its root found again or not; forced when its own inputs are known to have changed.
+		void VisitPlacement(std::uint32_t slot, bool find, bool forced, std::uint32_t since, Changes& changes)
+		{
+			auto& state = m_State;
+			const auto entity = state.Entities[slot];
+			auto& placement = state.Placements[slot];
+			const bool sprite = state.Sources[slot].Sprite;
+			auto joint = find ? HeldOf(entity) : placement.Joint;
+			auto motion = placement.Motion;
+			if (find)
+			{
+				motion = GpuObjectPlacement::NoMotion;
+				if (joint != RenderWorld::State::NoSlot)
+				{
+					const auto* node = m_Scene.FindNode(entity);
+					const auto parent = node ? IndexOf(node->Parent) : RenderWorld::State::NoSlot;
+					if (parent < state.MotionOfIndex.size() && state.MotionOfIndex[parent] != RenderWorld::State::NoSlot &&
+						state.MotionEntities[state.MotionOfIndex[parent]] == node->Parent)
+						motion = state.MotionOfIndex[parent];
+					else
+						joint = RenderWorld::State::NoSlot;
+				}
+				if (motion == GpuObjectPlacement::NoMotion)
+					motion = FindMotion(entity);
+			}
+			const bool moved = motion != placement.Motion || joint != placement.Joint;
+			if (motion == GpuObjectPlacement::NoMotion)
+			{
+				if (moved)
+				{
+					placement = {};
+					placement.Flags = sprite ? GpuPlacementSprite : 0u;
+					changes.Released.push_back(slot);
+				}
+				return;
+			}
+			// What is held at a joint moves with its own transform; the rest with its world.
+			const auto local = m_Transforms.Find(entity);
+			const auto world = m_Worlds.Find(entity);
+			const auto spriteAt = sprite ? m_Sprites.Find(entity) : Pool::NoIndex;
+			const bool changed = joint != RenderWorld::State::NoSlot ?
+				local != Pool::NoIndex && m_Transforms.Ticks[local] > since :
+				world != Pool::NoIndex && m_Worlds.Ticks[world] > since;
+			if (!forced && !moved && !changed && !(spriteAt != Pool::NoIndex && m_Sprites.Ticks[spriteAt] > since))
+				return;
+			Mat4 offset = Mat4::Identity();
+			if (joint != RenderWorld::State::NoSlot)
+			{
+				if (local != Pool::NoIndex)
+					offset = Scene::ComposeLocal(offset, m_Transforms.At<const ECS::TransformComponent>(local));
+			}
+			else if (!ComposeBelow(entity, state.MotionEntities[motion], offset))
+				return;
+			if (spriteAt != Pool::NoIndex)
+				offset = offset * SpriteLocal(m_Sprites.At<const ECS::SpriteComponent>(spriteAt));
+			GpuObjectPlacement next;
+			next.OffsetRows = RowsOf(offset);
+			next.Motion = motion;
+			next.Flags = sprite ? GpuPlacementSprite : 0u;
+			next.Joint = joint;
+			if (!SameRecord(next, placement))
+			{
+				placement = next;
+				changes.Placed.push_back(slot);
+			}
+		}
+
+		void ApplyPlacements(const Changes& changes)
+		{
+			auto& state = m_State;
+			if (changes.Failed)
+				throw std::bad_alloc();
+			for (const auto slot : changes.Placed)
+				state.MarkPlacementDirty(slot);
+			// Its rows were drawn from the placement until now; the record's own go back.
+			for (const auto slot : changes.Released)
+			{
+				state.MarkPlacementDirty(slot);
+				state.MarkDirty(slot);
+			}
+		}
+
+		// The listed slots with their roots found again, and those whose inputs changed since the given tick; false when
+		// every slot is to be checked instead.
+		bool PlaceChanged(std::uint32_t since, bool unstamped)
+		{
+			auto& state = m_State;
+			const auto count = static_cast<std::uint32_t>(state.Objects.size());
+			auto& changes = FirstChanges();
+			for (const auto slot : state.FindSlots)
+				if (slot < count)
+					VisitPlacement(slot, true, true, since, changes);
+			state.FindSlots.clear();
+			const bool visited = !unstamped &&
+				VisitChanged(since, [&](std::uint32_t slot) { VisitPlacement(slot, false, true, since, changes); });
+			ApplyPlacements(changes);
+			return visited;
+		}
+
+		// Every slot, its root found again or not, on the workers in runs.
+		void PlaceAll(std::uint32_t since, bool find, JobSystem* workers)
+		{
+			auto& state = m_State;
+			const auto count = static_cast<std::uint32_t>(state.Objects.size());
+			const auto run = [&](std::uint32_t first, std::uint32_t last, Changes& changes) noexcept
+			{
+				try
+				{
+					for (auto slot = first; slot < last; ++slot)
+						VisitPlacement(slot, find, false, since, changes);
+				}
+				catch (...)
+				{
+					changes.Failed = true;
+				}
+			};
+			const auto parts = (count + PlacementRun - 1) / PlacementRun;
+			if (!workers || parts <= 1)
+			{
+				auto& changes = FirstChanges();
+				run(0, count, changes);
+				ApplyPlacements(changes);
+				return;
+			}
+			state.ChangeScratch.resize(parts);
+			workers->ParallelFor(parts, [&](std::uint32_t part) noexcept
+			{
+				auto& changes = state.ChangeScratch[part];
+				Empty(changes);
+				const auto first = part * PlacementRun;
+				run(first, std::min(first + PlacementRun, count), changes);
+			});
+			for (std::uint32_t part = 0; part < parts; ++part)
+				ApplyPlacements(state.ChangeScratch[part]);
+		}
+
+
+		// Lists the slots of the entity and of everything below it, to have their roots found again.
+		void FindBelow(Entity entity)
+		{
+			auto& state = m_State;
+			if (!m_Scene.FindNode(entity))
+				return;
+			auto& walk = state.FindWalk;
+			walk.assign(1, IndexOf(entity));
+			while (!walk.empty())
+			{
+				const auto index = walk.back();
+				walk.pop_back();
+				FindIndex(index);
+				for (auto child = m_Scene.m_Nodes[index].FirstChild; child != Scene::NoNode; child = m_Scene.m_Nodes[child].NextSibling)
+					walk.push_back(child);
+			}
+		}
+
+		void FindIndex(std::uint32_t index)
+		{
+			auto& state = m_State;
+			for (const auto* slots : { &state.SlotOfIndex, &state.SpriteSlotOfIndex })
+				if (index < slots->size() && (*slots)[index] != RenderWorld::State::NoSlot)
+					state.FindSlots.push_back((*slots)[index]);
+		}
+
+		// Calls visit with each slot whose place below its root may have changed since the given tick, from the transforms,
+		// joint places and sprites changed since. False when one changed above other entities without being their root:
+		// every slot is checked then, and what was visited so far stays valid.
+		template<typename Visit>
+		bool VisitChanged(std::uint32_t since, Visit&& visit)
+		{
+			auto& state = m_State;
+			const auto slotOf = [&](const std::vector<std::uint32_t>& slots, std::uint32_t index)
+			{
+				return index < slots.size() ? slots[index] : RenderWorld::State::NoSlot;
+			};
+			const auto moving = [&](Entity entity, std::uint32_t index)
+			{
+				const auto motion = slotOf(state.MotionOfIndex, index);
+				return motion != RenderWorld::State::NoSlot && state.MotionEntities[motion] == entity;
+			};
+			// What a held slot (one drawn at a joint) is placed with is its own transform alone.
+			const auto held = [&](std::uint32_t slot)
+			{
+				return slot != RenderWorld::State::NoSlot && state.Placements[slot].Joint != RenderWorld::State::NoSlot;
+			};
+			const auto above = [&](Entity entity)
+			{
+				const auto* node = m_Scene.FindNode(entity);
+				return node && node->FirstChild != Scene::NoNode;
+			};
+			// A root's own transform moves what is below it, not their places below it; a root held at a joint is
+			// placed with its own transform, as anything held is.
+			for (std::size_t dense = 0; dense < m_Transforms.Count; ++dense)
+				if (m_Transforms.Ticks[dense] > since)
+				{
+					const auto entity = m_Transforms.Entities[dense];
+					const auto index = IndexOf(entity);
+					const bool root = moving(entity, index);
+					if (!root && above(entity))
+						return false;
+					for (const auto slot : { slotOf(state.SlotOfIndex, index), slotOf(state.SpriteSlotOfIndex, index) })
+						if (slot != RenderWorld::State::NoSlot && (!root || held(slot)))
+							visit(slot);
+				}
+			for (std::size_t dense = 0; dense < m_Places.Count; ++dense)
+				if (m_Places.Ticks[dense] > since)
+				{
+					const auto entity = m_Places.Entities[dense];
+					const auto index = IndexOf(entity);
+					if (moving(entity, index))
+						continue;
+					if (above(entity))
+						return false;
+					for (const auto slot : { slotOf(state.SlotOfIndex, index), slotOf(state.SpriteSlotOfIndex, index) })
+						if (slot != RenderWorld::State::NoSlot && !held(slot))
+							visit(slot);
+				}
+			for (std::size_t dense = 0; dense < m_Sprites.Count; ++dense)
+				if (m_Sprites.Ticks[dense] > since)
+					if (const auto slot = slotOf(state.SpriteSlotOfIndex, IndexOf(m_Sprites.Entities[dense]));
+						slot != RenderWorld::State::NoSlot)
+						visit(slot);
+			return true;
+		}
+
 		RenderWorld::State& m_State;
+		const Scene& m_Scene;
 		ECS::Registry& m_Registry;
 		const RenderWorld::AssetResolver& m_Resolve;
 		const RenderWorld::ShaderResolver& m_ResolveShader;
@@ -1102,6 +1775,8 @@ namespace Raven
 		const Pool m_Materials;
 		const Pool m_Sprites;
 		const Pool m_Outlines;
+		const Pool m_Transforms;
+		const Pool m_Places;
 		const std::uint32_t* m_Owners;
 	};
 
@@ -1124,9 +1799,22 @@ namespace Raven
 				state.Registry->UnsubscribeLifecycle(subscription);
 		auto marks = std::move(state.EditorMarks);
 		const auto outline = state.SelectionOutline;
+		// What SetMotion, SetHeld and SetMovedUnstamped gave is for the next Sync, which may begin with a Clear.
+		const auto* moving = state.Moving;
+		const float alpha = state.Alpha;
+		const auto heldEntities = state.HeldEntities;
+		const auto heldInput = state.HeldInput;
+		const auto heldRevision = state.HeldRevision;
+		const bool movedUnstamped = state.MovedUnstamped;
 		state = State{};
 		state.EditorMarks = std::move(marks);
 		state.SelectionOutline = outline;
+		state.Moving = moving;
+		state.Alpha = alpha;
+		state.HeldEntities = heldEntities;
+		state.HeldInput = heldInput;
+		state.HeldRevision = heldRevision;
+		state.MovedUnstamped = movedUnstamped;
 		state.Generation = NextGeneration();
 	}
 
@@ -1176,6 +1864,49 @@ namespace Raven
 	std::size_t RenderWorld::GetSpriteCount() const noexcept
 	{
 		return m_State->SpriteCount;
+	}
+
+	void RenderWorld::SetMotion(const TransformInterpolator* moving, float alpha) noexcept
+	{
+		m_State->Moving = moving;
+		m_State->Alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
+	}
+
+	void RenderWorld::SetHeld(std::span<const ECS::Entity> entities, std::span<const Mat4> joints, std::uint64_t revision)
+		noexcept
+	{
+		m_State->HeldEntities = entities;
+		m_State->HeldInput = joints;
+		m_State->HeldRevision = revision;
+	}
+
+	void RenderWorld::SetMovedUnstamped() noexcept
+	{
+		m_State->MovedUnstamped = true;
+	}
+
+	Mat4 RenderWorld::GetDrawnDelta(const Scene& scene, ECS::Entity entity) const noexcept
+	{
+		const auto& state = *m_State;
+		for (auto at = entity; !at.IsNull();)
+		{
+			const auto index = IndexOf(at);
+			if (index < state.MotionOfIndex.size() && state.MotionOfIndex[index] != State::NoSlot &&
+				state.MotionEntities[state.MotionOfIndex[index]] == at)
+			{
+				const auto& motion = state.Motions[state.MotionOfIndex[index]];
+				const Mat4 to = MatrixOf(motion.ToRows);
+				Mat4 inverse;
+				if (!TryInverseAffine(to, inverse))
+					return Mat4::Identity();
+				return BlendPlaces(MatrixOf(motion.FromRows), to, state.Alpha) * inverse;
+			}
+			const auto* node = scene.FindNode(at);
+			if (!node)
+				break;
+			at = node->Parent;
+		}
+		return Mat4::Identity();
 	}
 
 	void RenderWorld::Sync(Scene& scene, const AssetResolver& resolveAsset, const MeshResolver& resolveMesh,
@@ -1233,12 +1964,13 @@ namespace Raven
 		const auto since = state.Since;
 		state.Since = registry.AdvanceChangeTick();
 
-		RenderWorldSync sync(state, registry, resolveAsset, resolveMesh, resolveShader);
+		RenderWorldSync sync(state, scene, registry, resolveAsset, resolveMesh, resolveShader);
 		sync.MapSkins();
 		if (rebuild)
 		{
 			state.Remarked.clear();
 			sync.Rebuild();
+			sync.UpdatePlacements(since, workers);
 			return;
 		}
 		// Entities whose editor marks changed; one whose components also changed is written twice, which is harmless.
@@ -1254,5 +1986,6 @@ namespace Raven
 			sync.RetryPendingMeshes();
 		sync.RegroupSkins();
 		sync.RefreshMaterials();
+		sync.UpdatePlacements(since, workers);
 	}
 }

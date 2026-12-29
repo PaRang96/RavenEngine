@@ -1,10 +1,13 @@
 #pragma once
 
 #include "Raven/Core/Api.hpp"
+#include "Raven/Core/Parallel.hpp"
 #include "Raven/ECS/Component.hpp"
 #include "Raven/ECS/Entity.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,6 +29,8 @@ namespace Raven
 	class RenderWorldSync;
 	class PhysicsWorldSync;
 	class PickWorldSync;
+	class Attachments;
+	class SkinnedMeshes;
 }
 
 namespace Raven::ECS
@@ -346,6 +351,10 @@ namespace Raven::ECS
 		// Reads change ticks of the physics components (docs/GameServicesDesign.md, FD-32).
 		friend class ::Raven::PhysicsWorldSync;
 		friend class ::Raven::PickWorldSync;
+		// Reads and writes the joint places of every held entity, as many as a crowd holds (docs/CharactersDesign.md, CH4).
+		friend class ::Raven::Attachments;
+		// Reads the meshes and transforms below every posed character, on every frame.
+		friend class ::Raven::SkinnedMeshes;
 		template<typename... T>
 		friend class ::Raven::ECS::View;
 
@@ -372,6 +381,9 @@ namespace Raven::ECS
 	public:
 		explicit View(Detail::ViewSource source) noexcept : m_Source(source) {}
 
+		// Entities a parallel run visits at most; runs follow the visiting order.
+		static constexpr std::uint32_t RunLength = 64;
+
 		// Calls function(Entity, T&...) for each match. Return false to stop early.
 		template<typename Function>
 		void Each(Function&& function) const
@@ -379,8 +391,99 @@ namespace Raven::ECS
 			Run(function, std::index_sequence_for<T...>{});
 		}
 
+		// Like Each, but in runs of RunLength entities on the shared workers, several at once: function(run, Entity,
+		// T&...) or function(Entity, T&...) for each match, with run below CountRuns(). The function may write the
+		// visited entity's components and read components no call writes (Raven/Core/Parallel.hpp); it cannot stop
+		// early. What it finds goes into one list per run, merged in run order.
+		template<typename Function>
+		void EachInParallel(const ParallelWork& parallel, Function&& function) const
+		{
+			RunParallel(parallel, function, std::index_sequence_for<T...>{});
+		}
+
+		// How many runs EachInParallel makes, until the next structural change.
+		std::uint32_t CountRuns() const noexcept
+		{
+			if (!m_Source.Target)
+				return 0;
+			const std::array<Detail::PoolView, Size> pools
+			{
+				m_Source.Target->GetPool(ComponentTraits<std::remove_const_t<T>>::Info)...
+			};
+			std::size_t least = std::numeric_limits<std::size_t>::max();
+			for (const auto& pool : pools)
+				least = std::min(least, pool.Count);
+			return static_cast<std::uint32_t>((least + RunLength - 1) / RunLength);
+		}
+
 	private:
 		static constexpr std::size_t Size = sizeof...(T);
+
+		// A running view counts itself in the registry, so structural changes are refused meanwhile. Atomic: a parallel
+		// view's functions may run views of their own.
+		struct Counted
+		{
+			std::uint32_t* Active;
+			explicit Counted(std::uint32_t* active) noexcept : Active(active)
+			{
+				std::atomic_ref(*Active).fetch_add(1, std::memory_order_relaxed);
+			}
+			~Counted() { std::atomic_ref(*Active).fetch_sub(1, std::memory_order_relaxed); }
+			Counted(const Counted&) = delete;
+			Counted& operator=(const Counted&) = delete;
+		};
+
+		// The pools and the smallest of them, which drives the visit; false when a pool is empty.
+		bool Pools(std::array<Detail::PoolView, Size>& pools, std::size_t& driver) const noexcept
+		{
+			pools = { m_Source.Target->GetPool(ComponentTraits<std::remove_const_t<T>>::Info)... };
+			driver = 0;
+			for (std::size_t pool = 0; pool < Size; ++pool)
+			{
+				if (pools[pool].Count == 0)
+					return false;
+				if (pools[pool].Count < pools[driver].Count)
+					driver = pool;
+			}
+			return true;
+		}
+
+		template<typename Function, std::size_t... I>
+		void RunParallel(const ParallelWork& parallel, Function& function, std::index_sequence<I...>) const
+		{
+			std::array<Detail::PoolView, Size> pools{};
+			std::size_t driver = 0;
+			if (!m_Source.Target || !Pools(pools, driver))
+				return;
+			const auto state = m_Source.Target->GetIterationState();
+			const Counted counted(state.Active);
+			const auto& source = pools[driver];
+			const auto count = static_cast<std::uint32_t>(source.Count);
+			parallel.For((count + RunLength - 1) / RunLength, [&](std::uint32_t run)
+			{
+				const auto last = std::min(count, (run + 1) * RunLength);
+				for (auto dense = run * RunLength; dense < last; ++dense)
+				{
+					const Entity entity = source.Entities[dense];
+					if (m_Source.Scene != 0 && state.Owners[Detail::EntityAccess::Index(entity)] != m_Source.Scene)
+						continue;
+					std::array<std::uint32_t, Size> positions{};
+					bool matched = true;
+					for (std::size_t pool = 0; pool < Size && matched; ++pool)
+					{
+						positions[pool] = pool == driver ? dense : pools[pool].Find(entity);
+						matched = positions[pool] != Detail::PoolView::NoIndex;
+					}
+					if (!matched)
+						continue;
+					(MarkChanged<T>(pools[I], positions[I], state.Tick), ...);
+					if constexpr (std::is_invocable_v<Function&, std::uint32_t, Entity, T&...>)
+						std::invoke(function, run, entity, pools[I].template At<T>(positions[I])...);
+					else
+						std::invoke(function, entity, pools[I].template At<T>(positions[I])...);
+				}
+			});
+		}
 
 		template<typename Function, std::size_t... I>
 		void Run(Function& function, std::index_sequence<I...>) const
@@ -401,13 +504,7 @@ namespace Raven::ECS
 			}
 
 			const auto state = m_Source.Target->GetIterationState();
-			struct Guard
-			{
-				std::uint32_t* Active;
-				~Guard() { --*Active; }
-			};
-			++*state.Active;
-			const Guard guard{ state.Active };
+			const Counted counted(state.Active);
 
 			const auto& source = pools[driver];
 			for (std::uint32_t dense = 0; dense < source.Count; ++dense)

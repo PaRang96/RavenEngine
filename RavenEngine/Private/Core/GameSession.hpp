@@ -1,6 +1,8 @@
 #pragma once
 
+#include "Animation/AnimationEvents.hpp"
 #include "Physics/PickWorld.hpp"
+#include "Renderer/PosedSkins.hpp"
 #include "Raven/Renderer/Vulkan/VulkanContext.hpp"
 #include "Audio/AudioPlayer.hpp"
 #include "Raven/Core/Application.hpp"
@@ -144,6 +146,8 @@ namespace Raven
 		void SetUserData(UserDataStore* store);
 		// The host's physics world, which systems query through SystemContext::Physics.
 		void SetPhysics(PhysicsWorld* physics) noexcept { m_Physics = physics; }
+		// StepAnimators fills it; fixed steps' systems read it.
+		AnimationEvents& GetAnimationEvents() noexcept { return m_AnimationEvents; }
 		// The host's text stack and UI contexts (docs/UIDesign.md): the game's, which systems declare into,
 		// and the developer overlay's. Without them, systems get a UI that draws nothing.
 		// Runtime-only asset IDs load on these workers (docs/RenderingContentDesign.md, FD-22); they outlive the session.
@@ -151,12 +155,16 @@ namespace Raven
 		void SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer);
 		// The host's pick world (FD-34). Without one, nothing is picked.
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
-		// The closest static mesh of the active scene along a ray, as drawn, within maxDistance, of an entity skip does
-		// not pass through.
+		// The skinned meshes of the active world as last drawn, for picks and bounds; null for none. They must outlive the
+		// next SetSkins or SetPlayWorld.
+		void SetSkins(const SkinFrame* skins) noexcept { m_Skins = skins; }
+		// The closest mesh of the active scene along a ray, as drawn, within maxDistance, of an entity skip does not pass
+		// through.
 		std::optional<PickSurface> Pick(const Ray& ray, float maxDistance, const PickSkip& skip = {});
 		// The camera the active scene draws with: the active one, or else the first; null without one.
 		ECS::Entity GetSceneCamera();
-		// The world box (minimum, maximum) around an entity's static mesh as drawn, or none while the mesh is not drawable.
+		// The world box (minimum, maximum) around an entity's mesh as drawn, a character's in its pose, or none while the
+		// mesh is not drawable.
 		std::optional<std::pair<Vec3, Vec3>> GetMeshBounds(ECS::Entity entity);
 		const PhysicsLimits& GetPhysicsLimits() const noexcept;
 
@@ -179,6 +187,7 @@ namespace Raven
 		void SetScreenMask(const ScreenMask& mask) override;
 		void ClearScreenMask() noexcept override;
 		void CutCamera() noexcept override { m_CameraCut = true; }
+		std::optional<PresentedView> GetPresentedView() const noexcept override { return m_PresentedView; }
 		GraphicsSettings GetGraphicsSettings() const noexcept override;
 		void SetGraphicsSettings(const GraphicsSettings& settings) override;
 		std::string GetLanguage() const override;
@@ -222,10 +231,13 @@ namespace Raven
 		SceneCommands m_Commands;
 		std::vector<PickHit> m_Picks;
 		std::vector<PickHit> m_PendingPicks;
+		std::optional<PresentedView> m_PresentedView;
 		std::string m_CameraProblem;
 		// The next drawn view is a camera cut (V10): set by the game, a new scene or another camera entity, and
 		// cleared once a frame is drawn. The camera the last drawn frame used.
 		bool m_CameraCut = true;
+		// The render world the frame draws, while Render runs.
+		const RenderWorld* m_Drawn = nullptr;
 		ECS::Entity m_DrawnCamera;
 		// The last reported problem with the sun and sky, and with the camera's exposure and look: each part of
 		// the lighting falls back alone and logs once until its problem changes (CQ2-RLOOK-18).
@@ -243,6 +255,9 @@ namespace Raven
 		std::string m_FogProblem;
 		// The steps of Render (docs/CodingRules.md, rule 7).
 		ECS::Entity SelectCamera(const SceneAccess& access) const;
+		// Where the frame draws an entity whose world transform is `world`: moved with whatever it stands on that moves
+		// between steps (docs/CrowdsDesign.md, section 18).
+		Mat4 DrawnWorld(ECS::Entity entity, const Mat4& world) const noexcept;
 		void UpdateListener(const SceneAccess& access, ECS::Entity camera);
 		SceneLook LookFor(const ECS::CameraComponent& lens);
 		void GatherLocalLights(const SceneAccess& access);
@@ -264,7 +279,10 @@ namespace Raven
 		// Asked for by the game and not yet shown (SaveShownGraphics).
 		std::optional<GraphicsSettings> m_UnsavedGraphics;
 		PhysicsWorld* m_Physics = nullptr;
+		AnimationEvents m_AnimationEvents;
 		PickWorld* m_Picking = nullptr;
+		const SkinFrame* m_Skins = nullptr;
+		PosedSkins m_PosedSkins;
 		Text::TextSystem* m_Text = nullptr;
 		UI::UiContext* m_Ui = nullptr;
 		UI::UiContext* m_EditorUi = nullptr;
@@ -285,6 +303,8 @@ namespace Raven
 		// Seeds the random numbers and runtime entity IDs whenever a scene starts (FD-48).
 		std::uint64_t m_SimulationSeed = 0;
 		SimulationRandom m_Random;
+		// The shared workers lent to game systems (SystemContext::Parallel); none until SetWorkers.
+		ParallelWork m_Parallel;
 		// Control and Update draw from this one, so cosmetic randomness never shifts the simulation.
 		SimulationRandom m_PresentationRandom{ SeedFromOs() };
 		// The phase whose systems are running, while one runs.
@@ -297,6 +317,8 @@ namespace Raven
 			std::uint64_t Random = 0;
 			std::uint64_t Ids = 0;
 			std::uint64_t Tick = 0;
+			// What the next step's systems were about to read.
+			std::vector<AnimationEvent> Events;
 			std::size_t Entities = 0;
 		};
 		std::optional<Snapshot> m_QuickSave;

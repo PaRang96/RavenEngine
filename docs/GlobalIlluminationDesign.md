@@ -626,11 +626,11 @@ GI adds 0.2–0.3 ms, nearly all of it in recording GI's passes and their upload
 **Where G8 stands (2026-12-20, with the Mac).** Measurement 6 is recorded and missed (the Mac's limit), and the pan is measured. The shaded variants give back GI's cost with GI off in Overlook, and most of it in Hall. Open:
 - the owner's look review of the sheets with checklist item 1;
 - the owner's hand check of the pan;
-- Windows' measurement of the shaded variants, which the owner wanted before they reached `master` (2026-12-20; changed 2026-12-25, below).
+- ~~Windows' measurement of the shaded variants~~, done 2026-12-25 (below).
 
 The owner's decisions (2026-12-20): commit the shaded variants now, and accept Hall's remaining 0.9 ms at low as the Mac's limit. The longer reload stall the variants brought was then removed by building material shaders' rebuilds on a worker (above).
 
-**Merged into `master` (2026-12-25).** The owner's decision, "Merge gi-mac-g8 into master and delete the branch", replaces the one of 2026-12-20: the Mac is the platform in use, so the variants no longer wait for Windows' measurement, which stays open. Measured again after the merge on the M1 Pro (Release, 2560 × 1440 without vsync, TAA), `master` at `3878405` and the merge alternating, two trials each, frames per second:
+**Merged into `master` (2026-12-25).** The owner's decision, "Merge gi-mac-g8 into master and delete the branch", replaces the one of 2026-12-20: the Mac is the platform in use, so the variants no longer wait for Windows' measurement (made the same day, below). Measured again after the merge on the M1 Pro (Release, 2560 × 1440 without vsync, TAA), `master` at `3878405` and the merge alternating, two trials each, frames per second:
 
 | Tier and GI | Scene | `master` | Merged |
 | --- | --- | --- | --- |
@@ -712,3 +712,7 @@ CPU tests pass 16 of 16 in Release, and `Test-Live3D.py` passes with its validat
 **Limits.** The level line's fix can miss a wall's foot within a few voxels of a level's edge; no new light showed in the test room or Hall. The brightness limit dims mirror-like reflections of lamps. Reflections stay grainy on some surfaces, which one ray a texel and TAA cannot settle: that needs a denoiser. A few single bright pixels remain in the test room's corner. Not checked: the Mac, and a moving camera.
 
 **The reflections' contacts on Windows.** With the depth check, the Reflections pass takes 0.86-0.92 ms in Hall and 0.68-0.72 ms in Overlook, inside GI-F's 1.0 ms.
+
+### The showcase scenes today (2026-12-27, Windows)
+
+High, 2560 × 1440, GI on, two 10 s runs each, after Crowds and with programs open on the desktop: Overlook 128–132 FPS with the GPU at 5.6–5.9 ms typical and 6.3–6.9 on slow frames; Hall 112–117 FPS at 6.9–7.2 and 8.0–8.6. Every frame stays far inside 16.6 ms. Open: the owner's look review and pan check.

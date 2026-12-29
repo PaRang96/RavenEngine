@@ -30,11 +30,14 @@ namespace Raven::ECS
 		// Always posed for itself, smoothly and with its crossfades, however small it is on screen. The engine does that
 		// anyway for the characters that are large there; the others share their poses (docs/CrowdsDesign.md, CR3).
 		bool Hero = false;
+		// Draws the clip without its way over the ground: something else moves the entity by it, as an animation graph's
+		// `movement` does.
+		bool InPlace = false;
 		// Written by the engine: Time before the last fixed step, for ClipPassed and ClipEnded.
 		float PreviousTime = 0.0f;
 
 		RAVEN_COMPONENT(Raven::ECS::AnimatorComponent, Skeleton, Clip, Time, Speed, Loop, FadeFrom, FadeFromTime,
-			FadeElapsed, FadeLength, Hero, PreviousTime);
+			FadeElapsed, FadeLength, Hero, InPlace, PreviousTime);
 	};
 
 	// Starts `clip` from its beginning, fading over `fadeSeconds` from what plays now (at once for 0, or when nothing

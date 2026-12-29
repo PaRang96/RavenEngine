@@ -3,10 +3,13 @@
 #include "Animation/JointView.hpp"
 #include "Core/JobSystem.hpp"
 #include "Raven/Assets/AssetStore.hpp"
+#include "Raven/Components/AnimationGraphComponent.hpp"
 #include "Raven/Components/AnimatorComponent.hpp"
+#include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/ECS/Registry.hpp"
+#include "Raven/Math/SimulationMath.hpp"
 #include "Raven/Scene/Scene.hpp"
 
 #include <algorithm>
@@ -15,47 +18,16 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <set>
+#include <tuple>
 
 namespace Raven
 {
 	namespace
 	{
-		const std::shared_ptr<const AnimationClip>& FindClip(const Scene& scene, AssetId id) noexcept
-		{
-			static const std::shared_ptr<const AnimationClip> none;
-			const auto* lease = id.IsValid() ? scene.FindAsset(id) : nullptr;
-			return lease ? lease->GetAnimation() : none;
-		}
-
 		// Characters go to the workers in runs, a few per thread, so that neither one queued job a character nor one
 		// slow run decides the frame's wait.
 		constexpr std::uint32_t RunsPerThread = 4;
-		// Joint poses a run works in: the character's, the clip's own and the crossfade's.
-		constexpr std::size_t PosesPerRun = 3 * MaxSkeletonJoints;
-
-		// One character's joint-to-model matrices, in `scratch` (PosesPerRun) without allocating.
-		void PoseCharacter(const PoseRequest& request, std::span<JointPose> scratch, std::span<Mat4> joints)
-		{
-			const auto& skeleton = **request.Skeleton;
-			const auto count = skeleton.Joints.size();
-			const auto rest = [&skeleton](std::span<JointPose> poses)
-			{
-				for (std::size_t joint = 0; joint < poses.size(); ++joint)
-					poses[joint] = skeleton.Joints[joint].Rest;
-			};
-			const auto poses = scratch.first(count);
-			const auto sampled = scratch.subspan(MaxSkeletonJoints, MaxSkeletonJoints);
-			rest(poses);
-			if (request.Binding)
-				SampleBound(*request.Clip, *request.Binding, request.Time, sampled, poses);
-			if (!request.FadeBinding || request.Weight >= 1.0f)
-				return JointModelMatrices(skeleton, poses, joints);
-			const auto from = scratch.subspan(2 * MaxSkeletonJoints, count);
-			rest(from);
-			SampleBound(*request.FadeFrom, *request.FadeBinding, request.FadeTime, sampled, from);
-			BlendPoses(from, poses, request.Weight);
-			JointModelMatrices(skeleton, from, joints);
-		}
 
 		// Frames a clip nobody plays keeps its binding and its crowd's poses, so a clip that comes and goes costs once.
 		constexpr std::uint64_t KeptFrames = 600;
@@ -117,6 +89,246 @@ namespace Raven
 		}
 	}
 
+	const std::shared_ptr<const AnimationClip>& FindClip(const Scene& scene, AssetId id) noexcept
+	{
+		static const std::shared_ptr<const AnimationClip> none;
+		const auto* lease = id.IsValid() ? scene.FindAsset(id) : nullptr;
+		return lease ? lease->GetAnimation() : none;
+	}
+
+	void PoseCharacter(const PoseRequest& request, std::span<JointPose> scratch, std::span<Mat4> joints)
+	{
+		const auto& skeleton = **request.Skeleton;
+		const auto count = skeleton.Joints.size();
+		const auto rest = [&skeleton](std::span<JointPose> poses)
+		{
+			for (std::size_t joint = 0; joint < poses.size(); ++joint)
+				poses[joint] = skeleton.Joints[joint].Rest;
+		};
+		const auto poses = scratch.first(count);
+		if (request.Graph)
+		{
+			SampleGraph(*request.Graph, *request.GraphOn, skeleton, *request.States, request.Speed, request.Lag,
+				scratch.subspan(MaxSkeletonJoints), poses);
+			return JointModelMatrices(skeleton, poses, joints);
+		}
+		const auto sampled = scratch.subspan(MaxSkeletonJoints, MaxSkeletonJoints);
+		rest(poses);
+		const auto play = [&](const AnimationClip& clip, const ClipBinding& binding, float time, std::span<JointPose> into)
+		{
+			SampleBound(clip, binding, time, sampled, into);
+			if (request.InPlace)
+				HoldInPlace(clip, binding, time, into);
+		};
+		if (request.Binding)
+			play(*request.Clip, *request.Binding, request.Time, poses);
+		if (!request.FadeBinding || request.Weight >= 1.0f)
+			return JointModelMatrices(skeleton, poses, joints);
+		const auto from = scratch.subspan(2 * MaxSkeletonJoints, count);
+		rest(from);
+		play(*request.FadeFrom, *request.FadeBinding, request.FadeTime, from);
+		BlendPoses(from, poses, request.Weight);
+		JointModelMatrices(skeleton, from, joints);
+	}
+
+	void SetTimes(PoseRequest& request, const ECS::AnimatorComponent& animator, float lag) noexcept
+	{
+		if (request.Clip)
+		{
+			request.InPlace = animator.InPlace;
+			request.Time = AdvanceClipTime(animator.Time, -lag * animator.Speed, request.Clip->Compressed.Duration(),
+				animator.Loop);
+		}
+		if (!request.FadeFrom)
+			return;
+		request.FadeTime = AdvanceClipTime(animator.FadeFromTime, -lag * animator.Speed,
+			request.FadeFrom->Compressed.Duration(), animator.Loop);
+		request.Weight = std::clamp((animator.FadeElapsed - lag) / animator.FadeLength, 0.0f, 1.0f);
+	}
+
+	namespace
+	{
+		// The graphs one step's characters play, resolved once for each.
+		class SceneGraphs
+		{
+		public:
+			SceneGraphs(Scene& scene, const AssetCatalog* catalog) : m_Scene(scene), m_Catalog(catalog) {}
+
+			// Null before the graph is loaded. Borrowed until the next call for a graph not asked for before.
+			std::size_t Find(AssetId id)
+			{
+				for (std::size_t index = m_Graphs.size(); index-- > 0;)
+					if (m_Graphs[index].Id == id)
+						return index;
+				auto& entry = m_Graphs.emplace_back(id);
+				if (const auto* lease = Use(id, AssetKind::AnimationGraph); lease && lease->GetAnimationGraph())
+				{
+					entry.Graph.Graph = lease->GetAnimationGraph().get();
+					entry.Revision = lease->GetRevision();
+					for (const auto& clip : entry.Graph.Graph->Clips)
+					{
+						const auto* held = Use(clip, AssetKind::Animation);
+						entry.Graph.Clips.push_back(held ? held->GetAnimation().get() : nullptr);
+					}
+				}
+				return m_Graphs.size() - 1;
+			}
+
+			const GraphClips& Get(std::size_t index) const { return m_Graphs[index].Graph; }
+
+			// Warns once for each version of a graph about events that never happen, once its clips are known.
+			void ReportLateEvents() const
+			{
+				static std::set<std::pair<AssetId, std::uint64_t>> checked;
+				for (const auto& entry : m_Graphs)
+				{
+					if (!entry.Graph.Graph || entry.Graph.Graph->MostEvents == 0 || checked.contains({ entry.Id, entry.Revision }) ||
+						std::ranges::find(entry.Graph.Clips, nullptr) != entry.Graph.Clips.end())
+						continue;
+					checked.emplace(entry.Id, entry.Revision);
+					for (const auto& layer : entry.Graph.Graph->Layers)
+						for (const auto& state : layer.States)
+							for (const auto& clip : state.Blend)
+								for (const auto& event : clip.Events)
+									if (const float length = entry.Graph.Clips[clip.Clip]->Compressed.Duration(); event.Seconds > length)
+										Log(LogLevel::Warning, std::format("Animation graph {}: event \"{}\" of state \"{}\" is at {:.2f} "
+											"seconds, but its clip ends at {:.2f}, so it never happens", entry.Id.ToString(), event.Text,
+											state.Text, event.Seconds, length));
+				}
+			}
+
+			// Warns once for each version of a graph.
+			void ReportDropped(std::size_t index) const
+			{
+				static std::set<std::pair<AssetId, std::uint64_t>> reported;
+				const auto& entry = m_Graphs[index];
+				if (!reported.emplace(entry.Id, entry.Revision).second)
+					return;
+				std::string names;
+				for (const auto& parameter : entry.Graph.Graph->Parameters)
+					names += (names.empty() ? "" : ", ") + parameter.Text;
+				Log(LogLevel::Warning, std::format("Animation graph {}: the game sets a parameter it does not have, which is "
+					"dropped; it has {}", entry.Id.ToString(), names.empty() ? "none" : names));
+			}
+
+		private:
+			const AssetLease* Use(AssetId id, AssetKind kind)
+			{
+				if (!id.IsValid())
+					return nullptr;
+				const auto* held = m_Scene.FindAsset(id);
+				return held || !m_Catalog ? held : m_Scene.TryUseAsset(*m_Catalog, id, kind);
+			}
+
+			struct Entry
+			{
+				AssetId Id;
+				GraphClips Graph;
+				std::uint64_t Revision = 0;
+			};
+			Scene& m_Scene;
+			const AssetCatalog* m_Catalog;
+			std::vector<Entry> m_Graphs;
+		};
+
+		// A step's characters that play a graph. Returns how many there are.
+		std::size_t StepGraphs(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers, const AssetCatalog* catalog,
+			AnimationEvents* events)
+		{
+			// Characters one worker takes at a time.
+			constexpr std::size_t Chunk = 128;
+			struct Playing
+			{
+				ECS::AnimationGraphComponent* States = nullptr;
+				ECS::AnimatorComponent* Animator = nullptr;
+				std::size_t Graph = 0;
+				ECS::Entity Entity;
+			};
+			struct Sent
+			{
+				std::uint32_t Character = 0;
+				std::uint64_t Name = 0;
+			};
+			// Kept for their memory alone.
+			thread_local std::vector<Playing> playing;
+			thread_local std::vector<Sent> sent;
+			thread_local std::vector<std::uint32_t> sentCounts;
+			playing.clear();
+			std::size_t mostEvents = 0;
+			SceneGraphs graphs(scene, catalog);
+			registry.View<ECS::AnimationGraphComponent, ECS::AnimatorComponent>().Each(
+				[&](ECS::Entity entity, ECS::AnimationGraphComponent& states, ECS::AnimatorComponent& animator)
+			{
+				if (!scene.Owns(entity))
+					return;
+				const auto index = graphs.Find(states.Graph.Id);
+				const auto* graph = graphs.Get(index).Graph;
+				if (!graph)
+					return;
+				mostEvents = std::max<std::size_t>(mostEvents, graph->MostEvents);
+				playing.push_back({ &states, &animator, index, entity });
+			});
+			graphs.ReportLateEvents();
+			constexpr std::size_t None = ~std::size_t{ 0 };
+			std::atomic<std::size_t> dropped = None;
+			const std::span<const Playing> all = playing;
+			const auto chunks = static_cast<std::uint32_t>((all.size() + Chunk - 1) / Chunk);
+			// Each piece has room for every event it could send, so the workers never allocate.
+			const auto room = Chunk * mostEvents;
+			if (sent.size() < chunks * room)
+				sent.resize(chunks * room);
+			sentCounts.assign(chunks, 0);
+			// The workers' own thread_local vectors are other ones.
+			const std::span<Sent> toSend = sent;
+			const std::span<std::uint32_t> counts = sentCounts;
+			const auto step = [&](std::uint32_t chunk) noexcept
+			{
+				const auto first = chunk * Chunk;
+				const auto last = std::min(first + Chunk, all.size());
+				auto next = chunk * room;
+				for (auto index = first; index < last; ++index)
+				{
+					const auto& each = all[index];
+					const auto result = StepGraph(graphs.Get(each.Graph), *each.States, *each.Animator, seconds);
+					if (result.Names == GraphNames::Dropped)
+						dropped.store(each.Graph, std::memory_order_relaxed);
+					for (const auto name : std::span(result.Events).first(result.EventCount))
+						toSend[next++] = { static_cast<std::uint32_t>(index), name };
+					if (!(result.Share > 0.0f))
+						continue;
+					// Only a few move by their clips at any time, so only they are looked up. A worker marks nothing but its own
+					// characters' components as changed.
+					const auto* place = registry.TryGet<const ECS::TransformComponent>(each.Entity);
+					if (auto* mover = place ? registry.TryGet<ECS::MoverComponent>(each.Entity) : nullptr)
+					{
+						// A mover stands upright, so its heading alone turns it.
+						const float sin = SimulationMath::Sin(place->Rotation.Z), cos = SimulationMath::Cos(place->Rotation.Z);
+						const float x = result.Velocity.X * place->Scale.X, y = result.Velocity.Y * place->Scale.Y;
+						mover->ClipVelocity = { x * cos - y * sin, x * sin + y * cos, 0.0f };
+						mover->ClipShare = result.Share;
+					}
+				}
+				counts[chunk] = static_cast<std::uint32_t>(next - chunk * room);
+			};
+			if (workers)
+				workers->ParallelFor(chunks, step);
+			else
+				for (std::uint32_t chunk = 0; chunk < chunks; ++chunk)
+					step(chunk);
+			if (const auto graph = dropped.load(std::memory_order_relaxed); graph != None)
+				graphs.ReportDropped(graph);
+			if (!events)
+				return all.size();
+			const auto access = scene.GetAccess();
+			for (std::uint32_t chunk = 0; chunk < chunks; ++chunk)
+				for (const auto& each : toSend.subspan(chunk * room, counts[chunk]))
+					events->Events.push_back({ access.GetRef(all[each.Character].Entity), AnimationName(each.Name) });
+			// The registry's order differs between runs. One character's events are already in theirs.
+			std::ranges::stable_sort(events->Events, {}, [](const AnimationEvent& event) { return event.Entity.Id; });
+			return all.size();
+		}
+	}
+
 	float AdvanceClipTime(float time, float seconds, float duration, bool loop) noexcept
 	{
 		if (!(duration > 0.0f))
@@ -128,8 +340,15 @@ namespace Raven
 		return wrapped < 0.0f ? wrapped + duration : wrapped;
 	}
 
-	void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers)
+	void StepAnimators(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers, const AssetCatalog* catalog,
+		AnimationEvents* events)
 	{
+		if (events)
+			events->Events.clear();
+		const bool graphs = registry.Count<ECS::AnimationGraphComponent>() != 0;
+		// Without another animator the walk over them all is spared.
+		if (graphs && StepGraphs(scene, registry, seconds, workers, catalog, events) == registry.Count<ECS::AnimatorComponent>())
+			return;
 		// Animators one worker takes at a time.
 		constexpr std::uint32_t Chunk = 512;
 		// Kept for its memory alone; the pointers are good until this step's end.
@@ -137,7 +356,7 @@ namespace Raven
 		animators.clear();
 		registry.View<ECS::AnimatorComponent>().Each([&](ECS::Entity entity, ECS::AnimatorComponent& animator)
 		{
-			if (scene.Owns(entity))
+			if (scene.Owns(entity) && !(graphs && registry.TryGet<const ECS::AnimationGraphComponent>(entity)))
 				animators.push_back(&animator);
 		});
 		const std::span<ECS::AnimatorComponent* const> all = animators;
@@ -181,21 +400,51 @@ namespace Raven
 		return binding.Result ? &*binding.Result : nullptr;
 	}
 
-	const SharedPose& PoseStore::Share(const Character& character, const PoseTiers& tiers)
+	const PoseStore::BoundGraph* PoseStore::FindGraph(const Scene& scene, const std::shared_ptr<const ModelSkeleton>& skeleton,
+		AssetId graph)
+	{
+		const auto* lease = graph.IsValid() ? scene.FindAsset(graph) : nullptr;
+		if (!lease || !lease->GetAnimationGraph())
+			return nullptr;
+		const auto& source = lease->GetAnimationGraph();
+		const auto [entry, added] = m_Graphs.try_emplace({ skeleton.get(), source.get() });
+		auto& bound = entry->second;
+		if (added)
+		{
+			bound.Source = source;
+			bound.Skeleton = skeleton;
+			bound.Clips.Graph = source.get();
+			std::vector<std::string> missing;
+			bound.On.Masks = BindMasks(*source, *skeleton, missing);
+			for (const auto& joint : missing)
+				Log(LogLevel::Warning, std::format("Animation graph {}: a mask names joint \"{}\", which the skeleton does not "
+					"have", graph.ToString(), joint));
+		}
+		// A clip may arrive or reload at any time, so what they are is read again once a frame.
+		if (bound.LastUsed != m_Frame)
+		{
+			bound.LastUsed = m_Frame;
+			bound.Clips.Clips.clear();
+			bound.On.Clips.clear();
+			for (const auto& id : source->Clips)
+			{
+				const auto& clip = FindClip(scene, id);
+				bound.Clips.Clips.push_back(clip.get());
+				bound.On.Clips.push_back(Bind(skeleton, clip));
+			}
+		}
+		return &bound;
+	}
+
+	const SharedPose& PoseStore::Share(const Character& character)
 	{
 		auto& binding = *character.Bound;
-		std::uint32_t frame = 0;
-		if (character.Request.Binding)
-		{
-			// A step's rounding must not hold a pose back by one.
-			frame = static_cast<std::uint32_t>(character.Request.Time * SharedRate + 1.0e-3f);
-			const auto hold = std::max(tiers.Hold, character.Pixels < tiers.FarPixels ? 4u :
-				character.Pixels < tiers.SmallPixels ? 2u : 1u);
-			frame &= ~(hold - 1);
-		}
-		if (frame >= binding.Shared.size())
-			binding.Shared.resize(frame + 1);
-		auto& pose = binding.Shared[frame];
+		const auto frame = character.SharedFrame;
+		// A clip that stays in place anyway has one list for both.
+		auto& shared = binding.Shared[character.Request.InPlace && !binding.Clip->Path.Samples.empty()];
+		if (frame >= shared.size())
+			shared.resize(frame + 1);
+		auto& pose = shared[frame];
 		if (!pose)
 		{
 			auto request = character.Request;
@@ -209,15 +458,20 @@ namespace Raven
 		return *pose;
 	}
 
-	bool PoseStore::Look(const Scene& scene, Character& character) noexcept
+	bool PoseStore::Look(const Scene& scene, Character& character, LastPlayed& last) noexcept
 	{
 		const auto& animator = *character.Animator;
 		auto& request = character.Request;
-		const auto* lease = scene.Owns(request.Entity) ? scene.FindAsset(animator.Skeleton.Id) : nullptr;
-		if (!lease || !lease->GetSkeleton())
+		if (!scene.Owns(request.Entity))
 			return true;
-		request.Skeleton = &lease->GetSkeleton();
-		character.Clip = &FindClip(scene, animator.Clip.Id);
+		if (!last.FoundSkeleton || !(last.Skeleton == animator.Skeleton.Id))
+		{
+			const auto* lease = scene.FindAsset(animator.Skeleton.Id);
+			if (!lease || !lease->GetSkeleton())
+				return true;
+			last = { animator.Skeleton.Id, {}, &lease->GetSkeleton() };
+		}
+		request.Skeleton = last.FoundSkeleton;
 		character.FadeFrom = &FindClip(scene, animator.FadeFrom.Id);
 		const auto find = [this, &request](const std::shared_ptr<const AnimationClip>& clip) -> Binding*
 		{
@@ -229,12 +483,20 @@ namespace Raven
 				found->second.LastUsed.store(m_Frame, std::memory_order_relaxed);
 			return &found->second;
 		};
-		character.Bound = find(*character.Clip);
+		if (!last.Bound || !(last.Clip == animator.Clip.Id))
+		{
+			last.Clip = animator.Clip.Id;
+			last.FoundClip = &FindClip(scene, last.Clip);
+			last.Bound = find(*last.FoundClip);
+		}
+		character.Clip = last.FoundClip;
+		character.Bound = last.Bound;
 		character.FadeBound = *character.FadeFrom ? find(*character.FadeFrom) : nullptr;
 		return character.Bound && (character.FadeBound || !*character.FadeFrom);
 	}
 
-	void PoseStore::Describe(const ECS::Registry& registry, float lag, const DrawnView& view, Character& character) noexcept
+	void PoseStore::Describe(const ECS::Registry& registry, float lag, const PoseTiers& tiers, const DrawnView& view,
+		Character& character) noexcept
 	{
 		const auto& animator = *character.Animator;
 		auto& request = character.Request;
@@ -246,19 +508,23 @@ namespace Raven
 		{
 			request.Clip = character.Clip->get();
 			request.Binding = &*character.Bound->Result;
-			request.Time = AdvanceClipTime(animator.Time, -lag * animator.Speed, request.Clip->Compressed.Duration(),
-				animator.Loop);
 		}
 		if (character.FadeBound && character.FadeBound->Result && animator.FadeLength > 0.0f)
 		{
 			request.FadeFrom = character.FadeFrom->get();
 			request.FadeBinding = &*character.FadeBound->Result;
-			request.FadeTime = AdvanceClipTime(animator.FadeFromTime, -lag * animator.Speed,
-				request.FadeFrom->Compressed.Duration(), animator.Loop);
-			request.Weight = std::clamp((animator.FadeElapsed - lag) / animator.FadeLength, 0.0f, 1.0f);
 		}
+		SetTimes(request, animator, lag);
 		if (const auto* placed = registry.TryGet<ECS::WorldTransformComponent>(request.Entity))
 			Measure(placed->World, character.Bound->Size, view, character.Pixels, character.LodError);
+		if (request.Binding)
+		{
+			// A step's rounding must not hold a pose back by one.
+			const auto frame = static_cast<std::uint32_t>(request.Time * SharedRate + 1.0e-3f);
+			const auto hold = std::max(tiers.Hold, character.Pixels < tiers.FarPixels ? 4u :
+				character.Pixels < tiers.SmallPixels ? 2u : 1u);
+			character.SharedFrame = frame & ~(hold - 1);
+		}
 	}
 
 	void PoseStore::ChooseHeroes(const PoseTiers& tiers)
@@ -287,14 +553,12 @@ namespace Raven
 		const DrawnView& view)
 	{
 		++m_Frame;
-		m_Characters.clear();
+		m_Animators.clear();
 		registry.View<const ECS::AnimatorComponent>().Each([&](ECS::Entity entity, const ECS::AnimatorComponent& animator)
 		{
-			auto& character = m_Characters.emplace_back();
-			character.Animator = &animator;
-			character.Request.Entity = entity;
-			return true;
+			m_Animators.emplace_back(entity, &animator);
 		});
+		m_Characters.resize(m_Animators.size());
 		const auto count = static_cast<std::uint32_t>(m_Characters.size());
 		const auto runs = std::min(count, workers ? (workers->GetWorkerCount() + 1) * RunsPerThread : 1u);
 		std::atomic<bool> unbound = false;
@@ -302,11 +566,17 @@ namespace Raven
 		{
 			const auto first = static_cast<std::uint32_t>(std::uint64_t{ count } * run / runs);
 			const auto last = static_cast<std::uint32_t>(std::uint64_t{ count } * (run + 1) / runs);
-			for (auto& character : std::span(m_Characters).subspan(first, last - first))
-				if (!Look(scene, character))
+			LastPlayed played;
+			for (auto index = first; index < last; ++index)
+			{
+				auto& character = m_Characters[index];
+				character = {};
+				std::tie(character.Request.Entity, character.Animator) = m_Animators[index];
+				if (!Look(scene, character, played))
 					unbound.store(true, std::memory_order_relaxed);
 				else if (character.Bound)
-					Describe(registry, lag, view, character);
+					Describe(registry, lag, tiers, view, character);
+			}
 		};
 		if (workers)
 			workers->ParallelFor(runs, look);
@@ -322,10 +592,11 @@ namespace Raven
 				character.Bound = &Find(skeleton, *character.Clip);
 				if (*character.FadeFrom)
 					character.FadeBound = &Find(skeleton, *character.FadeFrom);
-				Describe(registry, lag, view, character);
+				Describe(registry, lag, tiers, view, character);
 			}
 		std::erase_if(m_Characters, [](const Character& character) { return !character.Request.Skeleton; });
 		std::erase_if(m_Bindings, [this](const auto& entry) { return m_Frame - entry.second.LastUsed > KeptFrames; });
+		std::erase_if(m_Graphs, [this](const auto& entry) { return m_Frame - entry.second.LastUsed > KeptFrames; });
 
 		ChooseHeroes(tiers);
 		std::size_t joints = 0;
@@ -337,21 +608,32 @@ namespace Raven
 		m_NewShared.clear();
 		m_NewJoints.clear();
 		joints = 0;
-		for (const auto& character : m_Characters)
+		const bool graphs = registry.Count<ECS::AnimationGraphComponent>() != 0;
+		for (auto& character : m_Characters)
 		{
-			const auto& request = character.Request;
+			auto& request = character.Request;
 			auto& posed = m_Posed.emplace_back(request.Entity, request.Skeleton);
 			posed.LodError = character.LodError;
 			if (character.Hero)
 			{
 				const auto own = std::span(m_Joints).subspan(joints, (*request.Skeleton)->Joints.size());
 				joints += own.size();
+				// A crowd shows the clip the graph's step gave the animator.
+				if (const auto* states = graphs ? registry.TryGet<const ECS::AnimationGraphComponent>(request.Entity) : nullptr)
+					if (const auto* bound = FindGraph(scene, *request.Skeleton, states->Graph.Id))
+					{
+						request.Graph = &bound->Clips;
+						request.GraphOn = &bound->On;
+						request.States = states;
+						request.Speed = character.Animator->Speed;
+						request.Lag = lag;
+					}
 				m_Jobs.push_back({ &request, own });
 				posed.Joints = own;
 			}
 			else
 			{
-				posed.Shared = &Share(character, tiers);
+				posed.Shared = &Share(character);
 				posed.Joints = posed.Shared->Joints;
 			}
 		}
@@ -384,13 +666,13 @@ namespace Raven
 		const auto count = static_cast<std::uint32_t>(m_Jobs.size());
 		const auto runs = std::min(count, workers ? (workers->GetWorkerCount() + 1) * RunsPerThread : 1u);
 		// It grows here, so the workers never allocate.
-		if (m_Scratch.size() < runs * PosesPerRun)
-			m_Scratch.resize(runs * PosesPerRun);
+		if (m_Scratch.size() < runs * CharacterScratchPoses)
+			m_Scratch.resize(runs * CharacterScratchPoses);
 		const auto pose = [&](std::uint32_t run) noexcept
 		{
 			const auto first = static_cast<std::uint32_t>(std::uint64_t{ count } * run / runs);
 			const auto last = static_cast<std::uint32_t>(std::uint64_t{ count } * (run + 1) / runs);
-			const auto scratch = std::span(m_Scratch).subspan(run * PosesPerRun, PosesPerRun);
+			const auto scratch = std::span(m_Scratch).subspan(run * CharacterScratchPoses, CharacterScratchPoses);
 			for (auto index = first; index < last; ++index)
 				PoseCharacter(*m_Jobs[index].Request, scratch, m_Jobs[index].Joints);
 		};

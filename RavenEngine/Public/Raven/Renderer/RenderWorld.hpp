@@ -5,6 +5,7 @@
 #include "Raven/Assets/AssetRef.hpp"
 #include "Raven/Components/MaterialComponent.hpp"
 #include "Raven/ECS/Entity.hpp"
+#include "Raven/Math/Transform.hpp"
 #include "Raven/Renderer/MeshHandle.hpp"
 
 #include <cstddef>
@@ -22,6 +23,7 @@ namespace Raven
 	class AssetLease;
 	class JobSystem;
 	class Scene;
+	class TransformInterpolator;
 
 	// Host-owned mirror of one scene's lit meshes and sprites for GPU-driven rendering
 	// (docs/GpuDrivenDesign.md, G1; docs/RenderingContentDesign.md, B0 contract 4). Sync follows change
@@ -53,7 +55,26 @@ namespace Raven
 		// the same either way.
 		RAVEN_API void Sync(Scene& scene, const AssetResolver& resolveAsset, const MeshResolver& resolveMesh,
 			const ShaderResolver& resolveShader = {}, MeshHandle spriteMesh = {}, JobSystem* workers = nullptr);
-		// Drops every object and forgets the scene; the next Sync rebuilds. The editor's marks stay.
+		// The entities that move between fixed steps, and how far this frame is from the latest step's start to its end
+		// (0 to 1), for the next Sync. They are drawn there on the GPU (docs/CrowdsDesign.md, section 18), with whatever
+		// stands on them; null draws everything at its world transform. `moving` must outlive the next Sync.
+		RAVEN_API void SetMotion(const TransformInterpolator* moving, float alpha) noexcept;
+		// What is drawn at a joint of its parent's pose, for the next Sync: per position an entity (null for none) and
+		// the joint, in the parent's model; the revision changes whenever the entities do. Such an entity is drawn at its
+		// parent's place times the joint times its own transform, whatever its JointPlaceComponent says
+		// (docs/CrowdsDesign.md, section 18). Both spans must outlive the next Sync.
+		RAVEN_API void SetHeld(std::span<const ECS::Entity> entities, std::span<const Mat4> joints, std::uint64_t revision)
+			noexcept;
+		// That something below a moving entity was moved for this frame without a change tick, and is put back after it
+		// the same way (Attachments::Draw and Restore): this Sync and the next check every place below the moving
+		// entities instead of only those whose transforms changed.
+		RAVEN_API void SetMovedUnstamped() noexcept;
+		// How the entity is drawn compared with its world transform: the blended motion of the moving entity at or above
+		// it, after the last Sync. Identity for an entity that does not move with one. For what the CPU places by the
+		// drawn frame, such as the camera, the listener, lights and decals: drawn = delta * world.
+		RAVEN_API Mat4 GetDrawnDelta(const Scene& scene, ECS::Entity entity) const noexcept;
+		// Drops every object and forgets the scene; the next Sync rebuilds. The editor's marks and the input of SetMotion
+		// and SetHeld stay.
 		RAVEN_API void Clear() noexcept;
 		// The editor's marks on the edited world (docs/EditorDesign.md, section 3.5), replacing the last ones from the
 		// next Sync: the meshes of selected entities draw with `outline` in place of their own OutlineComponent, and the

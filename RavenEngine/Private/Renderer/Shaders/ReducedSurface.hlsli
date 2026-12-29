@@ -84,7 +84,7 @@ ReducedSurface ReducedSurfaceAt(int2 texel, int block)
 	if (!surface.Found)
 		return surface;
 	surface.Position = WorldAt(pixel, depth);
-	const float3 fromViewer = surface.Position - RavenFrameData.CameraPosition.xyz;
+	const float3 fromViewer = surface.Position - RavenSeenFrom(RavenFrameData, surface.Position);
 	surface.Distance = length(fromViewer);
 	surface.ToViewer = -fromViewer / max(surface.Distance, 1.0e-6);
 	const float3 across = SurfaceStep(pixel, int2(block, 0), depth, surface.Position);

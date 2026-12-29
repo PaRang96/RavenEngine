@@ -658,9 +658,8 @@ namespace Raven
 			}
 			if (nested)
 				continue;
-			const auto parent = scene.GetParent(entity);
 			targets.push_back({ id, { *scene.FindComponent<ECS::TransformComponent>(entity), scene.GetWorldTransform(entity),
-				parent.IsNull() ? Mat4::Identity() : scene.GetWorldTransform(parent) } });
+				scene.GetParentSpace(entity) } });
 		}
 		return targets;
 	}

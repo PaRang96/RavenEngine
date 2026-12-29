@@ -61,7 +61,7 @@ bool SeenLight(float3 position, float voxel, float3 direction, out float3 light)
 		return false;
 	const int2 pixel = int2((clip.xy / clip.w * 0.5 + 0.5) * float2(Constants.Width, Constants.Height));
 	const float depth = DepthAt(pixel);
-	const float3 camera = RavenFrameData.CameraPosition.xyz;
+	const float3 camera = RavenSeenFrom(RavenFrameData, position);
 	if (depth == 0.0)
 		return false;
 	const float3 seen = WorldAt(pixel, depth);
@@ -178,7 +178,6 @@ Contact ContactAlong(float3 start, float3 direction, float rise, float3 origin, 
 	contact.Distance = 0.0;
 	contact.Seen = 0.0;
 	contact.Facing = false;
-	const float3 camera = RavenFrameData.CameraPosition.xyz;
 	const float stretch = min(1.5 * voxel / max(rise, 1.0e-3), 4.0 * voxel);
 	// Points on a line stay on it in clip space, so the steps interpolate the stretch's two ends there.
 	const float4 near = ClipOf(start);
@@ -198,6 +197,7 @@ Contact ContactAlong(float3 start, float3 direction, float rise, float3 origin, 
 			continue;
 		const float3 position = walkStart ? origin : start + direction * t;
 		const float3 seen = WorldAt(pixel, depth);
+		const float3 camera = RavenSeenFrom(RavenFrameData, position);
 		const float behind = distance(position, camera) - distance(seen, camera);
 		if (behind > 0.1 * voxel && behind < 2.0 * voxel)
 		{

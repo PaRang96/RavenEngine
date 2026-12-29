@@ -343,6 +343,7 @@ namespace Raven
 		: m_Pool(pool),
 		  PickVertices(PickPositions(ValidateMesh(vertices, indices))),
 		  PickIndices(indices.begin(), indices.end()),
+		  PickSkin(skin.begin(), skin.end()),
 		  LocalBounds(CalculateMeshBounds(vertices, indices)),
 		  PaletteSize(CountPalette(vertices, skin)),
 		  Id(NextMeshId()),

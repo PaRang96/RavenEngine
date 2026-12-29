@@ -1,6 +1,7 @@
 // The 3D smoke test (scripts/Test-Smoke3D.py): the Samples game on the engine session, its scene and module reloads,
 // and the hierarchy edge cases (docs/DataModelDesign.md).
 
+#include "Animation/AnimationEvents.hpp"
 #include "Core/FixedGameplayStep.hpp"
 #include "Core/GameSession.hpp"
 #include "GameBuildConfig.hpp"
@@ -296,9 +297,10 @@ namespace
 			bool IsCapturingInput() const noexcept override { return false; }
 			bool IsRightToLeft() const noexcept override { return false; }
 		} ui;
+		const AnimationEvents animation;
 		const auto tick = [&](std::span<const PickHit> picks = {})
 		{
-			SystemContext context{ scene(), idle, actions, stream, FrameTime{ 0, .1 }, picks, physics,
+			SystemContext context{ scene(), idle, actions, stream, FrameTime{ 0, .1 }, picks, physics, animation,
 				session.GetCommands(), session.GetServices(), random, ui };
 			game.Update(context);
 			session.ApplyCommands();

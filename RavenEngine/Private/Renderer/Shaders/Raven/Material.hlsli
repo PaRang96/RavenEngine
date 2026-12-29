@@ -309,9 +309,10 @@ float3 RavenSampleSky(uint element, float3 direction, float lod)
 // A shaded color seen through the scene's height fog (docs/VisualQualityDesign.md, V7), from the camera to this surface.
 float3 RavenFogSurface(RavenFragmentInput input, float3 color)
 {
-	const float3 toSurface = input.WorldPosition - RavenFrameData.CameraPosition.xyz;
+	const float3 eye = RavenSeenFrom(RavenFrameData, input.WorldPosition);
+	const float3 toSurface = input.WorldPosition - eye;
 	const float distance = length(toSurface);
-	return RavenApplyFog(RavenFrameData, color, RavenFrameData.CameraPosition.xyz, toSurface / max(distance, 1.0e-4),
+	return RavenApplyFog(RavenFrameData, color, eye, toSurface / max(distance, 1.0e-4),
 		distance);
 }
 
@@ -420,7 +421,7 @@ float3 RavenShade(RavenFragmentInput input, RavenSurface surface)
 		return RavenMaskSurface(input, RavenFogSurface(input, surface.BaseColor));
 	RavenApplyDecals(input, surface);
 	const float3 n = surface.Normal;
-	const float3 v = normalize(RavenFrameData.CameraPosition.xyz - input.WorldPosition);
+	const float3 v = normalize(RavenSeenFrom(RavenFrameData, input.WorldPosition) - input.WorldPosition);
 	const float3 l = -RavenFrameData.SunDirection.xyz;
 	const float3 h = normalize(v + l);
 	const float nov = max(dot(n, v), 1.0e-4);

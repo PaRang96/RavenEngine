@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/PlayWorld.hpp"
+#include "Editor/AnimationPreview.hpp"
 #include "Editor/EditHistory.hpp"
 #include "Editor/EditorCommands.hpp"
 #include "Editor/EditorSaving.hpp"
@@ -65,6 +66,8 @@ namespace Raven
 		const EditorGameSettings& GetGameSettings() const noexcept { return m_GameSettings; }
 		// The scene view (section 3.5): the editor's camera, selection, hidden and locked entities, and grid.
 		EditorViewport& GetViewport() noexcept { return m_Viewport; }
+		// The clips that play while editing.
+		AnimationPreview& GetAnimationPreview() noexcept { return m_AnimationPreview; }
 		void SetGameSettings(const EditorGameSettings& settings) noexcept { m_GameSettings = settings; }
 
 		// Saving (section 3.7). The writer's workers, the recovery copies' folder (empty: none) and the user's limits;
@@ -112,6 +115,7 @@ namespace Raven
 		EditorCommands m_Commands{ *this, m_Session };
 		EditorGameSettings m_GameSettings;
 		EditorViewport m_Viewport{ *this };
+		AnimationPreview m_AnimationPreview;
 		std::uint32_t m_HistorySceneId = 0;
 		// Saving: one background write at a time, and what it is.
 		SceneWriter m_Writer;

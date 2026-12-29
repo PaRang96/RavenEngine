@@ -40,13 +40,15 @@ namespace Raven
 		// Pixels a mesh's simpler LOD may stray from the full mesh where the camera draws it (docs/CrowdsDesign.md, CR2);
 		// 0 draws every mesh in full, in the shadow and voxel views too.
 		float LodError = 1.5f;
+		// Whether the camera leaves out meshes its depth hides (docs/CrowdsDesign.md, section 21), at every tier.
+		bool Occlusion = true;
 		// The frame rate the tier is designed for (GraphicsQuality, RendererConfig.hpp). The automatic render scale never
 		// aims higher: a faster display does not take pixels away from a tier that was not meant to reach its rate.
 		double TargetFrameRate = 60.0;
 	};
 
-	// The tier for quality, as config lets it be: with GlobalIllumination off, no probes outside the probe view, and
-	// a given LodError in place of the tier's.
+	// The tier for quality, as config lets it be: with GlobalIllumination off, no probes outside the probe view, a
+	// given LodError in place of the tier's, and occlusion culling as config has it.
 	constexpr QualityTier GetQualityTier(GraphicsQuality quality, const RendererConfig& config) noexcept
 	{
 		QualityTier tier;
@@ -86,6 +88,7 @@ namespace Raven
 			break;
 		}
 		tier.LodError = config.LodError.value_or(tier.LodError);
+		tier.Occlusion = config.OcclusionCulling;
 		if (!config.GlobalIllumination)
 		{
 			tier.ProbeCascades = tier.ProbeUpdates = 0;

@@ -16,6 +16,7 @@ namespace Raven
 	struct SoundAsset;
 	struct FontAsset;
 	struct SkyAsset;
+	struct AnimationGraphAsset;
 
 	// Stable asset type names for component field tables (docs/DataModelDesign.md, FD-08).
 	// Renaming one changes the layout hash of every component that references the type.
@@ -32,6 +33,7 @@ namespace Raven
 	template<> struct AssetTypeTraits<SoundAsset> { static constexpr const char* Name = "Sound"; };
 	template<> struct AssetTypeTraits<FontAsset> { static constexpr const char* Name = "Font"; };
 	template<> struct AssetTypeTraits<SkyAsset> { static constexpr const char* Name = "Sky"; };
+	template<> struct AssetTypeTraits<AnimationGraphAsset> { static constexpr const char* Name = "AnimationGraph"; };
 
 	// Persistent typed identity; does not load or own a runtime resource.
 	template<typename AssetType>

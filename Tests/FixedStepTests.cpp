@@ -8,10 +8,12 @@
 #include "Raven/Core/SimulationRandom.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Math/Transform.hpp"
+#include "Raven/Renderer/RenderWorld.hpp"
 #include "Raven/Scene/Scene.hpp"
 #include "Support/Check.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 namespace RavenTests
@@ -157,16 +159,29 @@ namespace RavenTests
 		access.Write(entity, moved);
 		interpolator.AfterSteps(scene);
 
-		RAVEN_CHECK(interpolator.Apply(scene, 0.25f));
-		RAVEN_CHECK(std::abs(access.TryGet<const ECS::TransformComponent>(entity)->Position.X - 2.5f) < 1e-5f);
-		interpolator.Restore(scene);
-		RAVEN_CHECK(access.TryGet<const ECS::TransformComponent>(entity)->Position.X == 10.0f);
+		// The world keeps the step's place; the render world draws it a quarter of the way there.
+		scene.UpdateWorldTransforms();
+		RenderWorld world;
+		world.SetMotion(&interpolator, 0.25f);
+		world.Sync(scene, {}, {});
+		RAVEN_CHECK(std::abs(world.GetDrawnDelta(scene, entity)(0, 3) + 7.5f) < 1e-5f);
 
 		// A move after the steps (a teleport in Update) is drawn where it is.
 		moved.Position = { 50.0f, 0.0f, 0.0f };
 		access.Write(entity, moved);
-		RAVEN_CHECK(!interpolator.Apply(scene, 0.5f));
-		RAVEN_CHECK(access.TryGet<const ECS::TransformComponent>(entity)->Position.X == 50.0f);
+		scene.UpdateWorldTransforms();
+		world.Sync(scene, {}, {});
+		RAVEN_CHECK(std::abs(world.GetDrawnDelta(scene, entity)(0, 3)) < 1e-6f);
+
+		// Blends turn the short way round and keep a mirror.
+		const auto from = RotationZ(3.0f) * Scale({ -1.0f, 2.0f, 2.0f });
+		const auto to = Translation({ 4.0f, 0.0f, 0.0f }) * RotationZ(-3.0f) * Scale({ -1.0f, 2.0f, 2.0f });
+		const auto half = BlendPlaces(from, to, 0.5f);
+		const auto expected = Translation({ 2.0f, 0.0f, 0.0f }) * RotationZ(std::numbers::pi_v<float>) *
+			Scale({ -1.0f, 2.0f, 2.0f });
+		for (std::size_t row = 0; row < 3; ++row)
+			for (std::size_t column = 0; column < 4; ++column)
+				RAVEN_CHECK(std::abs(half(row, column) - expected(row, column)) < 1e-4f);
 	}
 
 	void SeededSimulation()

@@ -161,7 +161,8 @@ namespace Raven
 		// Modifiers held after the transition was applied.
 		Modifier Modifiers = Modifier::None;
 		// Mouse buttons: the pointer position in pixels and the size of the source framebuffer.
-		// Zero for keys; a release reports the last cursor position and no framebuffer size.
+		// Zero for keys. A release the platform gives no position for (focus loss, or a backend that
+		// reports none) carries the last cursor position and no framebuffer size, so it picks nothing.
 		std::int32_t X = 0;
 		std::int32_t Y = 0;
 		std::uint32_t FramebufferWidth = 0;
@@ -172,7 +173,7 @@ namespace Raven
 	struct MouseButtonPress
 	{
 		MouseButton Button;
-		// Button-down position and size of the source framebuffer in pixels.
+		// Button-down or button-up position and size of the source framebuffer in pixels.
 		std::int32_t X;
 		std::int32_t Y;
 		std::uint32_t FramebufferWidth;
@@ -363,7 +364,7 @@ namespace Raven
 			return false;
 		}
 
-		// A press without a position, or a release. Both record the last cursor position.
+		// A press or a release without a position. Both record the last cursor position.
 		void SetMouseButtonDown(MouseButton button, bool down)
 		{
 			const auto index = static_cast<std::size_t>(button);
@@ -381,6 +382,17 @@ namespace Raven
 				return;
 			Events.push_back({ InputCode::FromMouse(press.Button), InputTransition::Pressed, GetModifiers(),
 				press.X, press.Y, press.FramebufferWidth, press.FramebufferHeight });
+		}
+
+		// A release with its position, as presses have: what picks through the drawn frame on release
+		// (docs/CrowdsDesign.md, section 20).
+		void ReleaseMouseButton(MouseButtonPress release)
+		{
+			const auto index = static_cast<std::size_t>(release.Button);
+			if (index >= MouseButtons.size() || !UpdateButtonState(MouseButtons[index], false))
+				return;
+			Events.push_back({ InputCode::FromMouse(release.Button), InputTransition::Released, GetModifiers(),
+				release.X, release.Y, release.FramebufferWidth, release.FramebufferHeight });
 		}
 
 		ButtonState GetState(InputCode code) const

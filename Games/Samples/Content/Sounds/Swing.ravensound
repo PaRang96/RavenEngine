@@ -1,0 +1,8 @@
+raven-sound 2
+id 74d3f1b8-a65e-4c92-8b1d-0f7e2c9a635a
+clip c81e64f0-52ab-4d39-b7c5-6e9a0d4f7b38
+volume 0.6 0.75
+pitch 0.94 1.06
+bus Effects
+limit Swing 4 stop-oldest
+spatial 3 40

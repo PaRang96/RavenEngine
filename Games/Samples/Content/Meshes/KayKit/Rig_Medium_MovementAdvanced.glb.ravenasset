@@ -1,0 +1,23 @@
+raven-asset 1
+id 3309ebba-055a-4522-b96c-77f652b84365
+kind mesh
+part "Rig_Medium/Mannequin_ArmLeft" 2b911954-a1b3-4e80-b699-26bbe1709b89
+part "Rig_Medium/Mannequin_ArmRight" e2f7ba15-4eaf-478b-9edc-fc393862b172
+part "Rig_Medium/Mannequin_Body" 82ac9f0a-6c4c-43a6-b50f-b83216c01fbb
+part "Rig_Medium/Mannequin_Head" a5a6d578-0c8f-4b57-b7c7-265176353306
+part "Rig_Medium/Mannequin_LegLeft" 9b095c02-7e36-4373-8b7e-dc300594ee34
+part "Rig_Medium/Mannequin_LegRight" 5ae1d015-0b0e-41f1-9571-187855a66d73
+skeleton bf93bad9-45b3-4beb-8134-7cdf79be5f27
+clip "Crawling" fe191b46-c6af-4645-9080-7e817cad4b06
+clip "Crouching" 35944a82-624a-43cc-ba33-f61a5e65f316
+clip "Dodge_Backward" 0ea1e7ce-747a-45c7-a738-7be8c588ca98
+clip "Dodge_Forward" 96ad3dd7-8c54-4ce4-b106-08a53571ddc8
+clip "Dodge_Left" 141baffa-4849-4fe1-997b-33e3aca6ad88
+clip "Dodge_Right" eaf4f833-67cf-484b-8ba4-66afbd28c52c
+clip "Running_HoldingBow" 7c32fc9d-9e2c-413e-99ce-f642a7f2fcfd
+clip "Running_HoldingRifle" bbbeccbc-bef7-4fd1-a949-91ce83d929cc
+clip "Running_Strafe_Left" bda3bbe9-a0e2-4141-8f18-ca0e46b1c205
+clip "Running_Strafe_Right" b90d818f-0096-41cd-9e6a-6f380c47d43a
+clip "Sneaking" bc5f6c95-bf82-40b1-a06b-de59350ce9bc
+clip "T-Pose" 2411bca7-37d0-4b97-890f-db825d0e37e1
+clip "Walking_Backwards" f591e5c7-1f2e-46cf-ba76-182a11f7a377

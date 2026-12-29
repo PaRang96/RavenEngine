@@ -66,6 +66,15 @@ namespace Raven
 		JointPose Rest;
 	};
 
+	// Whether a graph's mask or an attachment that says `name` means `joint`: its own name, with as many of its parents'
+	// names before it as it takes to tell it from another, "arm.r/hand".
+	inline bool IsNamed(const ModelJoint& joint, std::string_view name) noexcept
+	{
+		const std::string_view path = joint.Path;
+		return !name.empty() && path.ends_with(name) &&
+			(path.size() == name.size() || path[path.size() - name.size() - 1] == '/');
+	}
+
 	// Every node a skin of the file binds or the file marks as a bone, with their ancestors, parents first. The
 	// joint indices of palettes and the joint order of clips are this list's. Empty for a file without bones.
 	struct ModelSkeleton

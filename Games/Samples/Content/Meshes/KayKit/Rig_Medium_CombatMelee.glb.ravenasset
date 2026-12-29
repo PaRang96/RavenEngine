@@ -1,0 +1,32 @@
+raven-asset 1
+id 66ec6597-73f9-409f-9d1d-085b015a08ad
+kind mesh
+part "Rig_Medium/Mannequin_ArmLeft" e58eaa73-978b-40eb-81b9-a6e11f7b9529
+part "Rig_Medium/Mannequin_ArmRight" f6a20463-5eec-4445-8afe-ae31b34f4267
+part "Rig_Medium/Mannequin_Body" 9cd396d8-083f-4006-b69a-e5d73c8a73fc
+part "Rig_Medium/Mannequin_Head" f24a46e5-ca8b-4c92-8e9a-ffc404eef3c3
+part "Rig_Medium/Mannequin_LegLeft" 21b1dc9a-ecb7-439e-926b-921c5becec50
+part "Rig_Medium/Mannequin_LegRight" 0616a26e-36a8-4d0a-b05e-2766cb67a981
+skeleton c5418155-df3a-4227-9164-805936bb1cb1
+clip "Melee_1H_Attack_Chop" 06e32f81-232a-4e55-91d4-96935ed21e21
+clip "Melee_1H_Attack_Jump_Chop" 45440325-894d-4a49-817e-3d28d2a0d991
+clip "Melee_1H_Attack_Slice_Diagonal" 9d1d07f1-b193-4e21-b566-c4212bb04126
+clip "Melee_1H_Attack_Slice_Horizontal" ef06fd9c-e031-4af0-8fe2-35e47a779057
+clip "Melee_1H_Attack_Stab" cc3d8d0d-c35b-4e3b-bcfc-614028251637
+clip "Melee_2H_Attack_Chop" 293565d3-aadd-4774-a3b3-66da80cf6f9d
+clip "Melee_2H_Attack_Slice" ad310598-f2ea-4242-be20-9db7c6edf4ae
+clip "Melee_2H_Attack_Spin" afa0b95b-1114-4547-ab97-010a855b665d
+clip "Melee_2H_Attack_Spinning" bc9fc02f-b2d7-42c9-9545-5082ceadad8e
+clip "Melee_2H_Attack_Stab" 7dd5d6b0-3044-4ee8-b447-0fb8f75d6f1e
+clip "Melee_2H_Idle" 94cbbc25-b6d3-4b43-b726-b2b6c1ca7b2b
+clip "Melee_Block" 6619ca6a-8f5d-482b-8185-6fe1c7b1acb6
+clip "Melee_Block_Attack" 45894a4a-994d-4156-90e0-3c747b5ecbb1
+clip "Melee_Block_Hit" 90f7b6f0-e4f9-4355-bd39-48cebeb16025
+clip "Melee_Blocking" 0f19e277-ad61-454e-a19f-590f9a4aafd8
+clip "Melee_Dualwield_Attack_Chop" 7b989709-271c-49bf-b9f4-97158ed3b7e1
+clip "Melee_Dualwield_Attack_Slice" 9d17cf41-552a-42e1-ad42-05417bf63fda
+clip "Melee_Dualwield_Attack_Stab" 6841e9b9-6ba3-475b-854d-ccd3a556df7a
+clip "Melee_Unarmed_Attack_Kick" 09da187c-1db5-4709-8df7-f49585b8aeef
+clip "Melee_Unarmed_Attack_Punch_A" bf5d17c5-fbd3-4a67-ae98-004b542a4ded
+clip "Melee_Unarmed_Idle" 09d9ddfb-da4e-4174-adc6-efa16cf888cb
+clip "T-Pose" 7d28fcfd-e423-4dbf-8a5b-5cd64dec513f

@@ -25,7 +25,8 @@ namespace Raven
 		enum Binding : std::uint32_t
 		{
 			Objects = 0, Visible = 1, Materials = 2, Meshes = 3, Commands = 4, ObjectBytes = 5, Upload = 6,
-			MaterialValues = 7, PreviousObjects = 8, PreviousPositions = 9, SkinnedVertices = 10, Count = 11
+			MaterialValues = 7, PreviousObjects = 8, PreviousPositions = 9, SkinnedVertices = 10, Placements = 11,
+			PlacementBytes = 12, Motions = 13, HeldJoints = 14, Pyramid = 15, Seen = 16, Count = 17
 		};
 
 		struct CullConstants
@@ -41,6 +42,22 @@ namespace Raven
 			float ErrorBase;
 			float ErrorSlope;
 			float SmallestSize;
+			// The view's OcclusionPhase, and the late list's matrix in the ring and depth image size.
+			std::uint32_t Phase;
+			std::uint32_t OcclusionOffset;
+			std::uint32_t DepthWidth;
+			std::uint32_t DepthHeight;
+		};
+
+		// DepthPyramid.comp.hlsl's: the depth image's bindless element and size, the level its threads write, and what
+		// it takes off every depth.
+		struct PyramidConstants
+		{
+			std::uint32_t Depth;
+			std::uint32_t Width;
+			std::uint32_t Height;
+			std::uint32_t FirstLevel;
+			float Slack;
 		};
 
 		struct ScatterConstants
@@ -48,10 +65,19 @@ namespace Raven
 			std::uint32_t SlotOffset;
 			std::uint32_t RecordOffset;
 			std::uint32_t RecordCount;
-			std::uint32_t Padding;
+			// RAVEN_SCATTER_* (Shaders/Raven/Limits.hlsli).
+			std::uint32_t Kind;
 		};
 
-		static_assert(sizeof(CullConstants) == 40);
+		struct PlaceConstants
+		{
+			std::uint32_t ObjectCount;
+			float Alpha;
+			std::array<std::uint32_t, 2> Padding;
+		};
+
+		static_assert(sizeof(CullConstants) == 56 && sizeof(PlaceConstants) <= sizeof(CullConstants) &&
+			sizeof(ScatterConstants) <= sizeof(CullConstants) && sizeof(PyramidConstants) <= sizeof(CullConstants));
 		static_assert(sizeof(VkDrawIndexedIndirectCommand) == 20);
 
 		constexpr VkPipelineStageFlags2KHR GeometryStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
@@ -67,10 +93,12 @@ namespace Raven
 		}
 	}
 
-	VulkanGpuScene::VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline, std::span<const std::uint32_t> scatterWords,
-		std::span<const std::uint32_t> cullWords)
+	VulkanGpuScene::VulkanGpuScene(const VulkanDevice& device, VulkanFrameTimeline& timeline,
+		VkDescriptorSetLayout bindlessLayout, const ComputeWords& words)
 		: m_DeviceOwner(device), m_Timeline(timeline), m_Device(device.Get())
 	{
+		if (bindlessLayout == VK_NULL_HANDLE)
+			throw std::invalid_argument("The GPU scene needs the bindless layout");
 		try
 		{
 			std::array<VkDescriptorSetLayoutBinding, Count> bindings{};
@@ -102,15 +130,17 @@ namespace Raven
 				"vkCreateDescriptorSetLayout (GPU scene)");
 
 			const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullConstants) };
+			// Set 1 is the bindless set, which only the pyramid program reads (the depth image).
+			const std::array<VkDescriptorSetLayout, 2> setLayouts{ m_Layout, bindlessLayout };
 			VkPipelineLayoutCreateInfo pipelineLayout{};
 			pipelineLayout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-			pipelineLayout.setLayoutCount = 1;
-			pipelineLayout.pSetLayouts = &m_Layout;
+			pipelineLayout.setLayoutCount = static_cast<std::uint32_t>(setLayouts.size());
+			pipelineLayout.pSetLayouts = setLayouts.data();
 			pipelineLayout.pushConstantRangeCount = 1;
 			pipelineLayout.pPushConstantRanges = &constants;
 			CheckVulkanResult(vkCreatePipelineLayout(m_Device, &pipelineLayout, nullptr, &m_PipelineLayout),
 				"vkCreatePipelineLayout (GPU scene)");
-			m_Pipelines = CreatePipelines(scatterWords, cullWords);
+			m_Pipelines = CreatePipelines(words);
 			ReserveViews(1);
 		}
 		catch (...)
@@ -160,33 +190,46 @@ namespace Raven
 	{
 		VkDevice Device = VK_NULL_HANDLE;
 		VkPipeline Scatter = VK_NULL_HANDLE;
+		VkPipeline Place = VK_NULL_HANDLE;
 		VkPipeline Cull = VK_NULL_HANDLE;
+		VkPipeline CullLate = VK_NULL_HANDLE;
+		VkPipeline Pyramid = VK_NULL_HANDLE;
 
 		~ComputePipelines()
 		{
+			if (Pyramid != VK_NULL_HANDLE)
+				vkDestroyPipeline(Device, Pyramid, nullptr);
+			if (CullLate != VK_NULL_HANDLE)
+				vkDestroyPipeline(Device, CullLate, nullptr);
 			if (Cull != VK_NULL_HANDLE)
 				vkDestroyPipeline(Device, Cull, nullptr);
+			if (Place != VK_NULL_HANDLE)
+				vkDestroyPipeline(Device, Place, nullptr);
 			if (Scatter != VK_NULL_HANDLE)
 				vkDestroyPipeline(Device, Scatter, nullptr);
 		}
 	};
 
-	std::shared_ptr<const VulkanGpuScene::ComputePipelines> VulkanGpuScene::CreatePipelines(
-		std::span<const std::uint32_t> scatterWords, std::span<const std::uint32_t> cullWords) const
+	std::shared_ptr<const VulkanGpuScene::ComputePipelines> VulkanGpuScene::CreatePipelines(const ComputeWords& words) const
 	{
 		auto pipelines = std::make_shared<ComputePipelines>();
 		pipelines->Device = m_Device;
-		pipelines->Scatter = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, scatterWords,
+		pipelines->Scatter = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, words.Scatter,
 			"vkCreateComputePipelines (scatter)");
-		pipelines->Cull = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, cullWords,
+		pipelines->Place = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, words.Place,
+			"vkCreateComputePipelines (place)");
+		pipelines->Cull = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, words.Cull,
 			"vkCreateComputePipelines (cull)");
+		pipelines->CullLate = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, words.CullLate,
+			"vkCreateComputePipelines (late cull)");
+		pipelines->Pyramid = CreateComputePipeline(m_DeviceOwner, m_PipelineLayout, words.Pyramid,
+			"vkCreateComputePipelines (depth pyramid)");
 		return pipelines;
 	}
 
-	void VulkanGpuScene::ReplacePipelines(std::span<const std::uint32_t> scatterWords,
-		std::span<const std::uint32_t> cullWords)
+	void VulkanGpuScene::ReplacePipelines(const ComputeWords& words)
 	{
-		auto next = CreatePipelines(scatterWords, cullWords);
+		auto next = CreatePipelines(words);
 		m_Timeline.Retire(std::move(m_Pipelines));
 		m_Pipelines = std::move(next);
 	}
@@ -219,6 +262,14 @@ namespace Raven
 				offsetof(GpuObjectData, Material), offsetof(GpuObjectData, Flags), offsetof(GpuObjectData, Outline) } },
 			{ set, PreviousPositions, sizeof(std::uint32_t), {} },
 			{ set, SkinnedVertices, sizeof(std::uint32_t), {} },
+			{ set, Binding::Placements, sizeof(GpuObjectPlacement), { offsetof(GpuObjectPlacement, OffsetRows),
+				offsetof(GpuObjectPlacement, Motion), offsetof(GpuObjectPlacement, Flags), offsetof(GpuObjectPlacement, Joint),
+				offsetof(GpuObjectPlacement, Padding) } },
+			{ set, PlacementBytes, sizeof(std::uint32_t), {} },
+			{ set, Binding::Motions, sizeof(GpuMotion), { offsetof(GpuMotion, FromRows), offsetof(GpuMotion, ToRows) } },
+			{ set, Binding::HeldJoints, sizeof(Mat4), { 0 } },
+			{ set, Binding::Pyramid, sizeof(float), {} },
+			{ set, Binding::Seen, sizeof(std::uint32_t), {} },
 		};
 	}
 
@@ -228,8 +279,19 @@ namespace Raven
 		result.Kind = ShaderInterface::Stage::Compute;
 		result.Buffers = GetBufferLayouts(0);
 		result.PushConstantOffsets = { offsetof(ScatterConstants, SlotOffset), offsetof(ScatterConstants, RecordOffset),
-			offsetof(ScatterConstants, RecordCount), offsetof(ScatterConstants, Padding) };
+			offsetof(ScatterConstants, RecordCount), offsetof(ScatterConstants, Kind) };
 		// RecordPrepare dispatches groups of 64 threads.
+		result.LocalSize = { 64, 1, 1 };
+		return result;
+	}
+
+	ShaderInterface VulkanGpuScene::GetPlaceInterface()
+	{
+		ShaderInterface result;
+		result.Kind = ShaderInterface::Stage::Compute;
+		result.Buffers = GetBufferLayouts(0);
+		result.PushConstantOffsets = { offsetof(PlaceConstants, ObjectCount), offsetof(PlaceConstants, Alpha),
+			offsetof(PlaceConstants, Padding) };
 		result.LocalSize = { 64, 1, 1 };
 		return result;
 	}
@@ -242,9 +304,35 @@ namespace Raven
 		result.PushConstantOffsets = { offsetof(CullConstants, PlaneOffset), offsetof(CullConstants, PlaneCount),
 			offsetof(CullConstants, ObjectCount), offsetof(CullConstants, Kind), offsetof(CullConstants, Eye),
 			offsetof(CullConstants, ErrorBase), offsetof(CullConstants, ErrorSlope),
-			offsetof(CullConstants, SmallestSize) };
+			offsetof(CullConstants, SmallestSize), offsetof(CullConstants, Phase), offsetof(CullConstants, OcclusionOffset),
+			offsetof(CullConstants, DepthWidth), offsetof(CullConstants, DepthHeight) };
 		result.LocalSize = { 64, 1, 1 };
 		return result;
+	}
+
+	ShaderInterface VulkanGpuScene::GetPyramidInterface()
+	{
+		ShaderInterface result;
+		result.Kind = ShaderInterface::Stage::Compute;
+		result.Buffers = GetBufferLayouts(0);
+		result.Images = { { 1, 0, ShaderImageBinding::Kind::TextureArray } };
+		result.PushConstantOffsets = { offsetof(PyramidConstants, Depth), offsetof(PyramidConstants, Width),
+			offsetof(PyramidConstants, Height), offsetof(PyramidConstants, FirstLevel), offsetof(PyramidConstants, Slack) };
+		result.LocalSize = { RAVEN_PYRAMID_GROUP, RAVEN_PYRAMID_GROUP, 1 };
+		return result;
+	}
+
+	std::uint32_t VulkanGpuScene::PyramidLevelSize(std::uint32_t depth, std::uint32_t level) noexcept
+	{
+		return static_cast<std::uint32_t>((std::uint64_t{ depth } + (std::uint64_t{ 2 } << level) - 1) >> (level + 1));
+	}
+
+	std::uint64_t VulkanGpuScene::PyramidTexels(VkExtent2D extent) noexcept
+	{
+		std::uint64_t texels = 0;
+		for (std::uint32_t level = 0; level < RAVEN_PYRAMID_LEVELS; ++level)
+			texels += std::uint64_t{ PyramidLevelSize(extent.width, level) } * PyramidLevelSize(extent.height, level);
+		return texels;
 	}
 
 	void VulkanGpuScene::Destroy() noexcept
@@ -470,6 +558,10 @@ namespace Raven
 		m_World = world;
 		m_DirtySlots.clear();
 		m_DirtyRecords.clear();
+		m_DirtyPlacementSlots.clear();
+		m_DirtyPlacementRecords.clear();
+		m_UploadMotions = false;
+		m_Places = false;
 		m_BlendEntries.clear();
 		m_BlendSlots.clear();
 		m_BlendBase = 0;
@@ -560,6 +652,21 @@ namespace Raven
 				}
 		}
 		PlanChanges(*world);
+		// What follows a moving entity (docs/CrowdsDesign.md, section 18): the placements upload like the records, the
+		// motions whole whenever any changed, and Place runs while any entity moves.
+		m_AllPlacements = m_Full || world->DirtyPlacements.size() * 2 >= m_ObjectCount ||
+			VkDeviceSize{ m_ObjectCount } * sizeof(GpuObjectPlacement) > m_Placements.Capacity;
+		if (!m_AllPlacements)
+			for (const auto slot : world->DirtyPlacements)
+				if (slot < m_ObjectCount)
+				{
+					m_DirtyPlacementSlots.push_back(slot);
+					m_DirtyPlacementRecords.push_back(world->Placements[slot]);
+				}
+		m_Places = world->MotionEntities.size() > world->FreeMotions.size();
+		m_Alpha = world->Alpha;
+		m_UploadMotions = m_Places && (m_Full || world->MotionsRevision != m_UploadedMotions ||
+			VkDeviceSize{ world->Motions.size() } * sizeof(GpuMotion) > m_Motions.Capacity);
 		const auto align = VulkanUploadRing::Align;
 		VkDeviceSize bytes = align((m_AllMaterials ? VkDeviceSize{ m_MaterialCount } : m_MaterialRecords.size()) *
 			sizeof(GpuMaterialData));
@@ -574,6 +681,15 @@ namespace Raven
 		else
 			bytes += align(m_DirtySlots.size() * sizeof(std::uint32_t)) + align(m_DirtyRecords.size() * sizeof(GpuObjectData));
 		bytes += align(m_BlendSlots.size() * sizeof(std::uint32_t));
+		if (m_AllPlacements)
+			bytes += align(VkDeviceSize{ m_ObjectCount } * sizeof(GpuObjectPlacement));
+		else
+			bytes += align(m_DirtyPlacementSlots.size() * sizeof(std::uint32_t)) +
+				align(m_DirtyPlacementRecords.size() * sizeof(GpuObjectPlacement));
+		if (m_UploadMotions)
+			bytes += align(world->Motions.size() * sizeof(GpuMotion));
+		if (m_Places)
+			bytes += align(world->HeldJoints.size() * sizeof(Mat4));
 		m_PlannedBytes = bytes;
 		return bytes;
 	}
@@ -669,12 +785,20 @@ namespace Raven
 		moved(change);
 	}
 
-	void VulkanGpuScene::Upload(std::size_t slotIndex, VulkanUploadRing& ring, const VulkanSkinning& skinning)
+	void VulkanGpuScene::Upload(std::size_t slotIndex, VulkanUploadRing& ring, const VulkanSkinning& skinning,
+		VkExtent2D depthExtent)
 	{
 		auto& slot = m_Slots.at(slotIndex);
 		slot.ReadbackGroups = 0;
 		if (!m_World)
 			return;
+		ReserveBuffers(slot, skinning, depthExtent);
+		PushRecords(slot, ring);
+		WriteSets(slotIndex);
+	}
+
+	void VulkanGpuScene::ReserveBuffers(Slot& slot, const VulkanSkinning& skinning, VkExtent2D depthExtent)
+	{
 		// Rebuilt every frame, so replacing them needs no copy.
 		for (auto& view : m_Views)
 		{
@@ -702,6 +826,15 @@ namespace Raven
 		slot.PreviousAfterUpload = objectsReplaced || previousReplaced || m_Full;
 		if (Reserve(m_Materials, VkDeviceSize{ m_MaterialCount } * sizeof(GpuMaterialData), 0))
 			m_PendingMaterials = true;
+		// Plan chose a whole upload whenever these must grow.
+		Reserve(m_Placements, VkDeviceSize{ m_ObjectCount } * sizeof(GpuObjectPlacement), 0);
+		if (Reserve(m_Motions, VkDeviceSize{ m_World->Motions.size() } * sizeof(GpuMotion), 0))
+			m_UploadedMotions = ~0ull;
+		Reserve(m_HeldJoints, VkDeviceSize{ m_World->HeldJoints.size() } * sizeof(Mat4), 0);
+		// Occlusion culling's (docs/CrowdsDesign.md, section 21): each frame builds the pyramid anew, and a new buffer's marks
+		// only send objects to the other list, so neither needs filling.
+		Reserve(m_Pyramid, VkDeviceSize{ PyramidTexels(depthExtent) } * sizeof(float), 0);
+		Reserve(m_Seen, VkDeviceSize{ m_ObjectCount } * sizeof(std::uint32_t), 0);
 		if (m_PreviousPositions != skinning.GetPreviousPositions())
 		{
 			// Skinning retires the one it replaced.
@@ -714,15 +847,19 @@ namespace Raven
 			m_SkinnedVertices = skinning.GetVertices();
 			++m_BufferRevision;
 		}
+		// The camera's commands, then the late list's (RecordReadback).
 		const VkDeviceSize readbackBytes = std::max<VkDeviceSize>(256,
-			VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand));
+			2 * VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand));
 		if (!slot.Readback || slot.Readback->GetSize() < readbackBytes)
 		{
 			// The slot's previous frame has completed, so its readback buffer is idle.
 			slot.Readback = std::make_shared<const VulkanBuffer>(m_DeviceOwner, readbackBytes * 2,
 				VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanBuffer::Mapping::Persistent);
 		}
+	}
 
+	void VulkanGpuScene::PushRecords(Slot& slot, VulkanUploadRing& ring) const
+	{
 		slot.MeshOffset = m_UploadMeshes ? ring.Push(Bytes(m_MeshTable)) : 0;
 		slot.TemplateOffset = m_UploadTemplates ? ring.Push(Bytes(m_TemplateRecords)) : 0;
 		auto* world = m_World;
@@ -741,8 +878,25 @@ namespace Raven
 			slot.SlotOffset = ring.Push(Bytes(m_DirtySlots));
 			slot.ObjectOffset = ring.Push(Bytes(m_DirtyRecords));
 		}
+		if (m_AllPlacements)
+		{
+			slot.PlacementOffset = ring.Push(std::span(reinterpret_cast<const std::byte*>(world->Placements.data()),
+				std::size_t{ m_ObjectCount } * sizeof(GpuObjectPlacement)));
+			slot.PlacementSlotOffset = 0;
+		}
+		else
+		{
+			slot.PlacementSlotOffset = ring.Push(Bytes(m_DirtyPlacementSlots));
+			slot.PlacementOffset = ring.Push(Bytes(m_DirtyPlacementRecords));
+		}
+		slot.MotionOffset = m_UploadMotions ? ring.Push(Bytes(world->Motions)) : 0;
+		slot.HeldOffset = m_Places && !world->HeldJoints.empty() ? ring.Push(Bytes(world->HeldJoints)) : 0;
 		slot.Ring = ring.Get();
+	}
 
+	void VulkanGpuScene::WriteSets(std::size_t slotIndex)
+	{
+		auto& slot = m_Slots[slotIndex];
 		// The slot's previous frame has completed, so its sets are not in use. Every view's set names the
 		// world's buffers and its own visible list and commands; it is rewritten only when one of them (Reserve
 		// bumps the revision), or the slot's ring, was replaced since the slot last wrote it.
@@ -764,7 +918,13 @@ namespace Raven
 				VkDescriptorBufferInfo{ m_Values.Buffer->Get(), 0, VK_WHOLE_SIZE },
 				VkDescriptorBufferInfo{ m_Previous.Buffer->Get(), 0, VK_WHOLE_SIZE },
 				VkDescriptorBufferInfo{ m_PreviousPositions->Get(), 0, VK_WHOLE_SIZE },
-				VkDescriptorBufferInfo{ m_SkinnedVertices, 0, VK_WHOLE_SIZE }
+				VkDescriptorBufferInfo{ m_SkinnedVertices, 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_Placements.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_Placements.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_Motions.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_HeldJoints.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_Pyramid.Buffer->Get(), 0, VK_WHOLE_SIZE },
+				VkDescriptorBufferInfo{ m_Seen.Buffer->Get(), 0, VK_WHOLE_SIZE }
 			};
 			std::array<VkWriteDescriptorSet, Count> writes{};
 			for (std::uint32_t binding = 0; binding < Count; ++binding)
@@ -858,18 +1018,41 @@ namespace Raven
 		}
 		if (m_AllObjects)
 			copy(slot.ObjectOffset, m_Objects, 0, VkDeviceSize{ m_ObjectCount } * sizeof(GpuObjectData));
+		if (m_AllPlacements)
+			copy(slot.PlacementOffset, m_Placements, 0, VkDeviceSize{ m_ObjectCount } * sizeof(GpuObjectPlacement));
+		if (m_UploadMotions)
+			copy(slot.MotionOffset, m_Motions, 0, VkDeviceSize{ m_World->Motions.size() } * sizeof(GpuMotion));
+		if (m_Places)
+			copy(slot.HeldOffset, m_HeldJoints, 0, VkDeviceSize{ m_World->HeldJoints.size() } * sizeof(Mat4));
 
 		// Scatter writes only the world's objects, which every view's set names.
 		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
 			&camera.Sets[slotIndex], 0, nullptr);
-		if (!m_AllObjects && !m_DirtySlots.empty())
+		const bool scattersObjects = !m_AllObjects && !m_DirtySlots.empty();
+		if (scattersObjects)
 		{
 			const ScatterConstants scatter{ static_cast<std::uint32_t>(slot.SlotOffset),
-				static_cast<std::uint32_t>(slot.ObjectOffset), static_cast<std::uint32_t>(m_DirtySlots.size()), 0 };
+				static_cast<std::uint32_t>(slot.ObjectOffset), static_cast<std::uint32_t>(m_DirtySlots.size()),
+				RAVEN_SCATTER_OBJECTS };
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Scatter);
 			vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(scatter), &scatter);
 			// Eight threads per record, one per 16 bytes.
 			vkCmdDispatch(commands, (static_cast<std::uint32_t>(m_DirtySlots.size()) * 8 + 63) / 64, 1, 1);
+		}
+		if (!m_AllPlacements && !m_DirtyPlacementSlots.empty())
+		{
+			// One program writes both kinds of record, so the second dispatch waits for the first: each writes only its
+			// own buffer, but the program could write either (found by synchronization validation in the Battle,
+			// docs/CrowdsDesign.md, section 21). Both are small.
+			if (scattersObjects)
+				RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+					VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+			const ScatterConstants scatter{ static_cast<std::uint32_t>(slot.PlacementSlotOffset),
+				static_cast<std::uint32_t>(slot.PlacementOffset), static_cast<std::uint32_t>(m_DirtyPlacementSlots.size()),
+				RAVEN_SCATTER_PLACEMENTS };
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Scatter);
+			vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(scatter), &scatter);
+			vkCmdDispatch(commands, (static_cast<std::uint32_t>(m_DirtyPlacementSlots.size()) * 8 + 63) / 64, 1, 1);
 		}
 		// Fragment programs read the copied material records and values (found by synchronization validation in the
 		// Puzzle, V10 exit check).
@@ -878,22 +1061,27 @@ namespace Raven
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT_KHR |
 				VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR,
 			VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+		// What moves between steps is drawn where the frame finds it (docs/CrowdsDesign.md, section 18), before culling
+		// and drawing read the records.
+		if (m_Places && m_ObjectCount != 0)
+		{
+			const PlaceConstants place{ m_ObjectCount, m_Alpha, {} };
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Place);
+			vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(place), &place);
+			vkCmdDispatch(commands, (m_ObjectCount + 63) / 64, 1, 1);
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR | GeometryStages | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+				VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR | VK_ACCESS_2_TRANSFER_READ_BIT_KHR);
+		}
 
 		if (m_ObjectCount != 0 && m_CommandCount != 0 && !views.empty())
 		{
 			// The views' lists and commands are separate buffers, so their dispatches need no barrier
-			// between them.
+			// between them. A late list waits for the early list's depth (RecordOcclusion).
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Cull);
 			for (const auto& view : views)
-			{
-				const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount,
-					static_cast<std::uint32_t>(view.Kind), view.Tolerance.Eye, view.Tolerance.Base, view.Tolerance.Slope,
-					view.Tolerance.SmallestSize };
-				vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
-					&m_Views[view.View].Sets[slotIndex], 0, nullptr);
-				vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cull), &cull);
-				vkCmdDispatch(commands, (m_ObjectCount + 63) / 64, 1, 1);
-			}
+				if (view.Phase != OcclusionPhase::Late)
+					RecordCull(commands, slotIndex, view, {});
 		}
 		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
 			GeometryStages | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
@@ -908,6 +1096,58 @@ namespace Raven
 			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR, GeometryStages,
 				VK_ACCESS_2_SHADER_READ_BIT_KHR);
 		}
+	}
+
+	void VulkanGpuScene::RecordCull(VkCommandBuffer commands, std::size_t slotIndex, const CullView& view,
+		VkExtent2D depthExtent) const
+	{
+		const CullConstants cull{ static_cast<std::uint32_t>(view.PlaneOffset), view.PlaneCount, m_ObjectCount,
+			static_cast<std::uint32_t>(view.Kind), view.Tolerance.Eye, view.Tolerance.Base, view.Tolerance.Slope,
+			view.Tolerance.SmallestSize, static_cast<std::uint32_t>(view.Phase),
+			static_cast<std::uint32_t>(view.OcclusionOffset), depthExtent.width, depthExtent.height };
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1,
+			&m_Views[view.View].Sets[slotIndex], 0, nullptr);
+		vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cull), &cull);
+		vkCmdDispatch(commands, (m_ObjectCount + 63) / 64, 1, 1);
+	}
+
+	void VulkanGpuScene::RecordOcclusion(VkCommandBuffer commands, std::size_t slotIndex, VkDescriptorSet bindless,
+		const Occlusion& occlusion) const
+	{
+		if (!Prepares() || m_ObjectCount == 0 || m_CommandCount == 0)
+			return;
+		if (occlusion.Late.View >= m_Views.size() || occlusion.Late.Phase != OcclusionPhase::Late ||
+			VkDeviceSize{ PyramidTexels(occlusion.Extent) } * sizeof(float) > m_Pyramid.Capacity)
+			throw std::invalid_argument("Occlusion culling needs a reserved late list and a pyramid for its depth");
+		const auto& vk = m_DeviceOwner.GetCommands();
+		// The early list read the marks the late list rewrites, and an earlier frame's late list read the pyramid.
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+		const std::array sets{ m_Views[CameraView].Sets[slotIndex], bindless };
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0,
+			static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->Pyramid);
+		// Two dispatches of five levels each: the first from the depth image, the second from the first's last level.
+		static_assert(RAVEN_PYRAMID_LEVELS == 2 * RAVEN_PYRAMID_LEVELS_PER_DISPATCH);
+		for (std::uint32_t first = 0; first < RAVEN_PYRAMID_LEVELS; first += RAVEN_PYRAMID_LEVELS_PER_DISPATCH)
+		{
+			const PyramidConstants pyramid{ occlusion.Depth, occlusion.Extent.width, occlusion.Extent.height, first,
+				occlusion.Slack };
+			vkCmdPushConstants(commands, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pyramid), &pyramid);
+			// One thread for each texel of the level it writes.
+			const auto groups = [first](std::uint32_t depth)
+			{
+				return (PyramidLevelSize(depth, first) + RAVEN_PYRAMID_GROUP - 1) / RAVEN_PYRAMID_GROUP;
+			};
+			vkCmdDispatch(commands, groups(occlusion.Extent.width), groups(occlusion.Extent.height), 1);
+			RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_SHADER_WRITE_BIT_KHR);
+		}
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipelines->CullLate);
+		RecordCull(commands, slotIndex, occlusion.Late, occlusion.Extent);
+		RecordMemoryBarrier(vk, commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+			GeometryStages | VK_PIPELINE_STAGE_2_COPY_BIT_KHR,
+			VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT_KHR | VK_ACCESS_2_TRANSFER_READ_BIT_KHR);
 	}
 
 	void VulkanGpuScene::RecordDraw(VkCommandBuffer commands, std::size_t slotIndex, std::uint32_t viewIndex,
@@ -959,23 +1199,32 @@ namespace Raven
 			m_BlendMesh.FirstIndex, m_BlendMesh.VertexOffset, m_BlendBase);
 	}
 
-	void VulkanGpuScene::RecordReadback(VkCommandBuffer commands, std::size_t slotIndex) const
+	void VulkanGpuScene::RecordReadback(VkCommandBuffer commands, std::size_t slotIndex,
+		std::optional<std::uint32_t> lateView) const
 	{
 		if (!m_World || m_CommandCount == 0)
 			return;
 		const auto& slot = m_Slots.at(slotIndex);
-		const VkBufferCopy region{ 0, 0, VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand) };
+		const VkDeviceSize bytes = VkDeviceSize{ m_CommandCount } * sizeof(VkDrawIndexedIndirectCommand);
+		const VkBufferCopy region{ 0, 0, bytes };
 		vkCmdCopyBuffer(commands, m_Views[CameraView].Commands.Buffer->Get(), slot.Readback->Get(), 1, &region);
+		// The late list's after the camera's, in the half Upload sized for it.
+		if (lateView)
+		{
+			const VkBufferCopy late{ 0, bytes, bytes };
+			vkCmdCopyBuffer(commands, m_Views.at(*lateView).Commands.Buffer->Get(), slot.Readback->Get(), 1, &late);
+		}
 		RecordMemoryBarrier(m_DeviceOwner.GetCommands(), commands, VK_PIPELINE_STAGE_2_COPY_BIT_KHR, VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
 			VK_PIPELINE_STAGE_2_HOST_BIT_KHR, VK_ACCESS_2_HOST_READ_BIT_KHR);
 	}
 
-	void VulkanGpuScene::Commit(std::size_t slotIndex, bool readBack) noexcept
+	void VulkanGpuScene::Commit(std::size_t slotIndex, bool readBack, bool lateReadBack) noexcept
 	{
 		if (!m_World)
 			return;
 		auto& slot = m_Slots.at(slotIndex);
 		slot.ReadbackGroups = readBack ? m_CommandCount : 0;
+		slot.ReadbackLate = readBack && lateReadBack;
 		try
 		{
 			slot.ReadbackSprites = m_CommandSprites;
@@ -997,6 +1246,8 @@ namespace Raven
 			m_UploadedSharedLayout = m_World->SharedLayoutRevision;
 			m_UploadedCounts = m_World->CountRevision;
 			m_UploadedMeshRevision = m_MeshRevision;
+			if (m_UploadMotions)
+				m_UploadedMotions = m_World->MotionsRevision;
 		}
 		m_PendingFull = false;
 		m_World->CommitChanges();
@@ -1009,14 +1260,16 @@ namespace Raven
 			return 0;
 		std::uint32_t visible = 0;
 		const auto* mapped = slot.Readback->GetMapped();
-		for (std::uint32_t group = 0; group < slot.ReadbackGroups && group < slot.ReadbackSprites.size(); ++group)
-		{
-			if (slot.ReadbackSprites[group])
-				continue;
-			VkDrawIndexedIndirectCommand command;
-			std::memcpy(&command, mapped + group * sizeof(command), sizeof(command));
-			visible += command.instanceCount;
-		}
+		const std::size_t lists = slot.ReadbackLate ? 2 : 1;
+		for (std::size_t list = 0; list < lists; ++list)
+			for (std::uint32_t group = 0; group < slot.ReadbackGroups && group < slot.ReadbackSprites.size(); ++group)
+			{
+				if (slot.ReadbackSprites[group])
+					continue;
+				VkDrawIndexedIndirectCommand command;
+				std::memcpy(&command, mapped + (list * slot.ReadbackGroups + group) * sizeof(command), sizeof(command));
+				visible += command.instanceCount;
+			}
 		return visible;
 	}
 }

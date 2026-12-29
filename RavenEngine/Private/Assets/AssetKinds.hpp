@@ -59,7 +59,7 @@ namespace Raven
 		}
 	}
 
-	inline constexpr std::array<AssetKindInfo, 12> AssetKinds{ {
+	inline constexpr std::array<AssetKindInfo, 13> AssetKinds{ {
 		// PNG and JPEG; the decoder detects the format from the bytes (docs/ImageLoading.md).
 		{ AssetKind::Texture, "image", "texture", { ".png", ".jpg", ".jpeg" }, Detail::AssetTag<TextureAsset>(), true },
 		{ AssetKind::Model, "model", {}, {}, Detail::AssetTag<ModelAsset>(), false },
@@ -78,7 +78,9 @@ namespace Raven
 		{ AssetKind::Sound, "sound event", "sound", { ".ravensound" }, Detail::AssetTag<SoundAsset>(), true, true },
 		{ AssetKind::Font, "font", {}, {}, Detail::AssetTag<FontAsset>(), false },
 		// Radiance HDR sky photographs (docs/VisualQualityDesign.md, V4).
-		{ AssetKind::Sky, "sky", "sky", { ".hdr" }, Detail::AssetTag<SkyAsset>(), true } } };
+		{ AssetKind::Sky, "sky", "sky", { ".hdr" }, Detail::AssetTag<SkyAsset>(), true },
+		{ AssetKind::AnimationGraph, "animation graph", "animation-graph", { ".ravenanim" },
+			Detail::AssetTag<AnimationGraphAsset>(), true, true } } };
 
 	// The row of a kind; null for Unknown or a value outside the enum.
 	inline const AssetKindInfo* FindAssetKind(AssetKind kind) noexcept

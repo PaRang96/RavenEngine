@@ -11,7 +11,9 @@
 #include "Raven/Core/PathText.hpp"
 #include "Core/UserData.hpp"
 #include "Animation/Animators.hpp"
+#include "Animation/Attachments.hpp"
 #include "Animation/SkinnedMeshes.hpp"
+#include "Core/AnimationPanel.hpp"
 #include "Animation/JointView.hpp"
 #include "Editor/EditorSession.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
@@ -193,10 +195,15 @@ namespace Raven
 		PoseStore poses;
 		// The meshes those poses move, written into the render world (A3).
 		SkinnedMeshes skins;
+		// What they hold on their joints (docs/CharactersDesign.md, CH4).
+		Attachments attachments;
 		PoseTiers tiers;
 		tiers.HeroPixels = config.HeroPixels.value_or(tiers.HeroPixels);
 		std::vector<DebugLineVertex> jointLines;
 		bool jointView = false;
+		// Beside the joints, what the nearest characters play, and the skinned meshes' bounds (CH5).
+		AnimationPanel animationPanel;
+		PosedSkins viewedSkins;
 		// The engine's records in user data and settings files, registered on the host's registry like the game's.
 		instance.GetRegistry().Register<InputBindingRecord>();
 		instance.GetRegistry().Register<GraphicsSettingsRecord>();
@@ -359,6 +366,7 @@ namespace Raven
 		while (!window->ShouldClose() && !determinism.IsFinished() && !(editor && editor->IsCheckFinished()))
 		{
 			const auto frameStart = TraceClock::now();
+			const auto jobsBefore = workers.GetFrameJobTime();
 			// The frame trace and the GPU timing panel time every frame.
 			ActiveFrameMetrics telemetry(samples.size() < samples.capacity() || gpuTiming.IsShown(), frameStart);
 			auto* metrics = GetFrameMetrics();
@@ -515,7 +523,7 @@ namespace Raven
 				{
 					const FrameTime step = gameplay.GetStepTime();
 					gameplay.BeginStep();
-					interpolator.BeforeStep(session.GetScene());
+					interpolator.BeforeStep(session.GetScene(), &workers);
 					physics.SetFixedPhase(true);
 					if (game)
 					{
@@ -527,12 +535,22 @@ namespace Raven
 					session.EndFixedStep();
 					session.ApplyCommands();
 					{
+						FrameSection animationTime(metrics ? &metrics->AnimationStep : nullptr);
+						attachments.Step(session.GetScene(), session.GetRegistry(), &workers, true);
+					}
+					{
 						FrameSection physicsTime(metrics ? &metrics->Physics : nullptr);
 						physics.Step(session.GetScene(), session.GetRegistry(), gameplay.GetStepSeconds());
 					}
 					// Animators after physics, so a clip the step's systems started plays from this tick (T9).
-					StepAnimators(session.GetScene(), session.GetRegistry(),
-						static_cast<float>(gameplay.GetStepSeconds()), &workers);
+					{
+						FrameSection animationTime(metrics ? &metrics->AnimationStep : nullptr);
+						StepAnimators(session.GetScene(), session.GetRegistry(),
+							static_cast<float>(gameplay.GetStepSeconds()), &workers, &session.GetCatalog(), &session.GetAnimationEvents());
+						attachments.Step(session.GetScene(), session.GetRegistry(), &workers);
+					}
+					if (jointView)
+						animationPanel.Collect(session.GetAnimationEvents());
 					gameplay.ConsumeStep();
 					if (determinism.IsActive())
 						determinism.AfterStep(session.GetScene(), session.GetRegistry());
@@ -555,6 +573,7 @@ namespace Raven
 							clock.ResetDelta();
 							gameplay.RestartTicks(restoredTick.value_or(0));
 							interpolator.Clear();
+							animationPanel.Clear();
 						}
 						else if (stepOnce && !session.IsPlaying())
 						{
@@ -597,7 +616,7 @@ namespace Raven
 							if (session.HasSceneRequest())
 								gameplay.Reset();
 							if (stepped)
-								interpolator.AfterSteps(session.GetScene());
+								interpolator.AfterSteps(session.GetScene(), &workers);
 						}
 					}
 					if (game && session.IsPlaying() && !previewing)
@@ -630,14 +649,15 @@ namespace Raven
 				}
 
 				// Engine PostUpdate and Extract: cached world transforms, then the render world.
-				// Interpolated entities (FD-34) are drawn between their last two ticks: their blended
-				// transforms go through the world pass, the render world and the sprites, and the
-				// latest tick is restored after drawing.
-				bool blended = false;
+				// Interpolated entities (FD-34) are drawn between their last two ticks, with what stands on them: the
+				// render world places them on the GPU (docs/CrowdsDesign.md, section 18), and world transforms keep the
+				// latest tick.
+				bool drawnOnJoints = false;
 				auto& activeRender = editor ? editor->GetRenderWorld(renderWorld) : renderWorld;
 				// The scene view while editing (docs/EditorDesign.md, section 3.5): the editor's camera, the selection
 				// and the marks the render world draws with.
 				const bool editing = editor && !editor->IsPlaying();
+				session.SetSkins(&activeRender.GetState().Skins);
 				if (editing)
 					editor->GetViewport().Update(router, routed, static_cast<float>(frameTime.DeltaSeconds), session,
 						activeRender);
@@ -648,8 +668,6 @@ namespace Raven
 					{
 						{
 							FrameSection transforms(metrics ? &metrics->WorldTransforms : nullptr);
-							if (session.IsPlaying() && interpolator.GetCount() > 0)
-								blended = interpolator.Apply(scene, static_cast<float>(gameplay.GetAlpha()), &workers);
 							// Large depths run on the shared workers (docs/RenderingContentDesign.md, FD-27).
 							scene.UpdateWorldTransforms(&workers);
 						}
@@ -660,9 +678,36 @@ namespace Raven
 						const float lag = running ?
 							static_cast<float>((1.0 - gameplay.GetAlpha()) * gameplay.GetStepSeconds()) : 0.0f;
 						tiers.Hold = skins.GetHold();
-						poses.Update(scene, session.GetRegistry(), &workers, lag, tiers, activeRender.GetState().Skins.View);
+						{
+							// The preview's clips are in the animators only while they are sampled.
+							struct GiveBack
+							{
+								AnimationPreview* Preview;
+								ECS::Registry& Registry;
+								~GiveBack()
+								{
+									if (Preview)
+										Preview->Restore(Registry);
+								}
+							} giveBack{ editing ? &editor->GetAnimationPreview() : nullptr, session.GetRegistry() };
+							if (editing)
+								giveBack.Preview->Lend(scene, session.GetRegistry(), editor->GetViewport().GetSelection(),
+									session.GetCatalog(), static_cast<float>(frameTime.DeltaSeconds));
+							poses.Update(scene, session.GetRegistry(), &workers, lag, tiers, activeRender.GetState().Skins.View);
+						}
+						// What a character holds goes where the drawn pose has its joint.
+						const auto drawn = attachments.Draw(scene, session.GetRegistry(), poses, &workers);
+						drawnOnJoints = drawn.Moved;
+						if (drawn.Placed)
+							scene.UpdateWorldTransforms(&workers);
 						skins.Update(scene, session.GetRegistry(), poses, activeRender.GetState().Skins, &workers);
 					});
+					activeRender.SetMotion(session.IsPlaying() && interpolator.GetCount() > 0 ? &interpolator : nullptr,
+						static_cast<float>(gameplay.GetAlpha()));
+					const auto held = attachments.GetHeld();
+					activeRender.SetHeld(held.Entities, held.Joints, held.Revision);
+					if (drawnOnJoints)
+						activeRender.SetMovedUnstamped();
 					boundary.Run(StageBoundary::Extract, [&] { session.Extract(activeRender, &workers); });
 				}
 				boundary.Run(StageBoundary::Render, [&]
@@ -678,7 +723,20 @@ namespace Raven
 					physics.DrawColliders(debugLines);
 					jointLines.clear();
 					if (jointView)
+					{
 						AddJointLines(session.GetScene(), poses, jointLines);
+						viewedSkins.Read(activeRender.GetState().Skins);
+						AddSkinBounds(session.GetScene(), viewedSkins, jointLines);
+						animationPanel.Draw(developerUi, session.GetScene(), session.GetRegistry(), session.GetCatalog(),
+							activeRender.GetState().Skins.View.Eye);
+					}
+					if (editing && editor->GetAnimationPreview().IsPlaying())
+					{
+						const auto& commands = editor->GetCommands();
+						DrawPreviewLine(developerUi, editor->GetAnimationPreview().Describe(), std::format(
+							"[{}] stop    [{}] previous clip    [{}] next clip", commands.DescribeKeys("Animation.Play"),
+							commands.DescribeKeys("Animation.PreviousClip"), commands.DescribeKeys("Animation.NextClip")));
+					}
 					// The view rectangle: the whole window, or the probe's, in window points.
 					if (config.ProbeViewRect)
 					{
@@ -712,13 +770,11 @@ namespace Raven
 				auto cursor = developerUi.GetCursorShape();
 				cursor = cursor != CursorShape::Arrow ? cursor : editorUi.GetCursorShape();
 				window->SetCursorShape(cursor != CursorShape::Arrow ? cursor : gameUi.GetCursorShape());
-				// Runs whether or not Render succeeded, so blended transforms never stay authoritative.
-				if (blended)
+				// Runs whether or not Render succeeded, so drawn joints never stay authoritative.
+				if (drawnOnJoints)
 					boundary.Run(StageBoundary::PostUpdate, [&]
 					{
-						auto& scene = session.GetScene();
-						interpolator.Restore(scene, &workers);
-						scene.UpdateWorldTransforms(&workers);
+						attachments.Restore(session.GetScene(), session.GetRegistry(), &workers);
 					});
 			}
 			else
@@ -739,6 +795,8 @@ namespace Raven
 				droppedSeconds = 0.0;
 				droppedReport = std::chrono::steady_clock::now();
 			}
+			if (metrics)
+				metrics->Jobs = workers.GetFrameJobTime() - jobsBefore;
 			if (metrics && samples.size() < samples.capacity())
 				samples.push_back({ *metrics, TraceNanoseconds(TraceClock::now() - frameStart), drawable });
 			if (metrics)

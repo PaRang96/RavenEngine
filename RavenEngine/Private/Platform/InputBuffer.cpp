@@ -30,6 +30,11 @@ namespace Raven
 		m_Pending.PressMouseButton(press);
 	}
 
+	void InputBuffer::ReleaseMouseButton(MouseButtonPress release)
+	{
+		m_Pending.ReleaseMouseButton(release);
+	}
+
 	void InputBuffer::SetMouseButtonDown(MouseButton button, bool down)
 	{
 		m_Pending.SetMouseButtonDown(button, down);

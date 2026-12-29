@@ -72,7 +72,8 @@ void CSMain(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index
 			Output[texel] = float4(0.0, 0.0, 0.0, 1.0);
 			continue;
 		}
-		const float distance = length(WorldAt(pixel, depth) - RavenFrameData.CameraPosition.xyz);
+		const float3 position = WorldAt(pixel, depth);
+		const float distance = length(position - RavenSeenFrom(RavenFrameData, position));
 		const float2 between = float2(step) * 0.5;
 		float4 sum = 0.0;
 		float weights = 0.0;

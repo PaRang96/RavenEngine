@@ -8,6 +8,7 @@
 #include "Raven/Core/Log.hpp"
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Scene/Scene.hpp"
+#include "Renderer/PosedSkins.hpp"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -103,6 +104,45 @@ namespace Raven
 			return first;
 		}
 
+		// Where a ray enters a box around `center`, 0 from inside; empty for a miss.
+		std::optional<float> RayToBox(Vec3 from, Vec3 direction, Vec3 center, Vec3 halfExtent) noexcept
+		{
+			const Vec3 start = from - center;
+			const std::array starts{ start.X, start.Y, start.Z }, along{ direction.X, direction.Y, direction.Z },
+				half{ halfExtent.X, halfExtent.Y, halfExtent.Z };
+			float enter = 0.0f, leave = std::numeric_limits<float>::max();
+			for (std::size_t axis = 0; axis < 3; ++axis)
+			{
+				if (std::abs(along[axis]) < 1.0e-12f)
+				{
+					if (std::abs(starts[axis]) > half[axis])
+						return std::nullopt;
+					continue;
+				}
+				const float first = (-half[axis] - starts[axis]) / along[axis], second = (half[axis] - starts[axis]) / along[axis];
+				enter = std::max(enter, std::min(first, second));
+				leave = std::min(leave, std::max(first, second));
+			}
+			return enter <= leave ? std::optional(enter) : std::nullopt;
+		}
+
+		// How many `direction`s from `from` a triangle is, from either side; empty for a miss.
+		std::optional<float> RayToTriangle(Vec3 from, Vec3 direction, Vec3 a, Vec3 b, Vec3 c) noexcept
+		{
+			const Vec3 ab = b - a, ac = c - a, across = Cross(direction, ac);
+			const float determinant = Dot(ab, across);
+			if (determinant == 0.0f)
+				return std::nullopt;
+			const Vec3 start = from - a;
+			const float u = Dot(start, across) / determinant;
+			const Vec3 up = Cross(start, ab);
+			const float v = Dot(direction, up) / determinant;
+			const float distance = Dot(ac, up) / determinant;
+			if (!(u >= 0.0f && v >= 0.0f && u + v <= 1.0f && distance >= 0.0f))
+				return std::nullopt;
+			return distance;
+		}
+
 		std::int64_t Nanoseconds(Clock::duration duration) noexcept
 		{
 			return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
@@ -190,6 +230,8 @@ namespace Raven
 		std::vector<Entry> Entries;
 		std::vector<std::uint32_t> SlotOfIndex;
 		std::map<AssetId, MeshShape> Shapes;
+		// A character's vertices in its pose, kept for its memory.
+		std::vector<Vec3> Posed;
 		PickStats Stats;
 	};
 
@@ -320,7 +362,72 @@ namespace Raven
 			return nearest;
 		}
 
+		// Whether an entity's mesh is picked in its pose (PickPosed) instead of as its body.
+		bool IsPosed(const PosedSkins* skins, Entity entity) const
+		{
+			const auto* skin = skins ? skins->Find(entity) : nullptr;
+			const auto mesh = skin ? m_Meshes.Find(entity) : Pool::NoIndex;
+			return mesh != Pool::NoIndex && Fits(Resolve(mesh).Skin, skin->Matrices);
+		}
+
+		// The nearest character's mesh along `direction` (unit length), before `reach`, in the pose it was drawn in.
+		std::optional<PickSurface> PickPosed(const PosedSkins& skins, Vec3 origin, Vec3 direction, float reach,
+			const PickSkip& skip) const
+		{
+			std::optional<PickSurface> nearest;
+			auto& positions = m_World.Posed;
+			for (const auto& skin : skins.GetSkins())
+			{
+				const auto dense = m_Meshes.Find(skin.Entity);
+				const auto placed = m_Worlds.Find(skin.Entity);
+				if (dense == Pool::NoIndex || placed == Pool::NoIndex || !m_Scene.Owns(skin.Entity))
+					continue;
+				const auto& world = m_Worlds.At<const ECS::WorldTransformComponent>(placed).World;
+				const auto place = [&world](Vec3 point)
+				{
+					const auto moved = world * Vec4{ point.X, point.Y, point.Z, 1.0f };
+					return Vec3{ moved.X, moved.Y, moved.Z };
+				};
+				const auto& half = skin.Bounds.HalfExtent;
+				const auto extent = [&](std::size_t row)
+				{
+					return std::abs(world(row, 0)) * half.X + std::abs(world(row, 1)) * half.Y + std::abs(world(row, 2)) * half.Z;
+				};
+				const auto enters = RayToBox(origin, direction, place(skin.Bounds.Center), { extent(0), extent(1), extent(2) });
+				if (!enters || *enters > (nearest ? nearest->Distance : reach) || IsOfCrowd(skin.Entity) ||
+					(skip && skip(skin.Entity)))
+					continue;
+				const auto source = Resolve(dense);
+				Mat4 toMesh;
+				if (!Fits(source.Skin, skin.Matrices) || !TryInverseAffine(world, toMesh))
+					continue;
+				SkinPositions(source.Vertices, source.Skin, skin.Matrices, positions);
+				const auto from = toMesh * Vec4{ origin.X, origin.Y, origin.Z, 1.0f };
+				// Not of unit length, so that distances along it stay the world's.
+				const auto along = toMesh * Vec4{ direction.X, direction.Y, direction.Z, 0.0f };
+				const auto& indices = source.Indices;
+				for (std::size_t index = 0; index + 2 < indices.size(); index += 3)
+				{
+					const auto a = positions[indices[index]], b = positions[indices[index + 1]], c = positions[indices[index + 2]];
+					const auto distance = RayToTriangle({ from.X, from.Y, from.Z }, { along.X, along.Y, along.Z }, a, b, c);
+					if (!distance || *distance > reach || (nearest && *distance >= nearest->Distance))
+						continue;
+					const auto corner = place(a);
+					auto normal = TryNormalize(Cross(place(b) - corner, place(c) - corner)).value_or(direction * -1.0f);
+					if (Dot(normal, direction) > 0.0f)
+						normal = normal * -1.0f;
+					nearest = PickSurface{ { skin.Entity, *distance, origin + direction * *distance }, normal };
+				}
+			}
+			return nearest;
+		}
+
 	private:
+		PickMesh Resolve(std::uint32_t mesh) const
+		{
+			return m_Resolve ? m_Resolve(m_Meshes.At<const ECS::StaticMeshComponent>(mesh).Mesh.Id) : PickMesh{};
+		}
+
 		// The meshes of a crowd unit are picked as the unit (PickCrowd).
 		bool IsOfCrowd(Entity entity) const
 		{
@@ -507,7 +614,7 @@ namespace Raven
 	}
 
 	std::optional<PickSurface> PickWorld::Pick(Scene& scene, ECS::Registry& registry, const PickMeshResolver& meshes,
-		const Ray& ray, float maxDistance, const PickSkip& skip)
+		const Ray& ray, float maxDistance, const PickSkip& skip, const PosedSkins* skins)
 	{
 		if (!std::isfinite(maxDistance) || maxDistance < 0.0f)
 			throw std::invalid_argument("Picking distance must be finite and nonnegative");
@@ -588,25 +695,29 @@ namespace Raven
 		// Both faces count, as for picking before Jolt.
 		settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
 		JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
-		// Bodies of entities the caller passes through are left out of the query.
+		const PickWorldSync drawn(world, scene, registry, meshes);
+		// Bodies of entities the caller passes through are left out of the query, and those of posed characters.
 		class SkipFilter final : public JPH::BodyFilter
 		{
 		public:
-			SkipFilter(Scene& scene, const PickSkip& skip) : m_Scene(scene), m_Skip(skip) {}
+			SkipFilter(Scene& scene, const PickSkip& skip, const PickWorldSync& drawn, const PosedSkins* skins)
+				: m_Scene(scene), m_Skip(skip), m_Drawn(drawn), m_Skins(skins) {}
 			bool ShouldCollideLocked(const JPH::Body& body) const override
 			{
 				const auto entity = m_Scene.Resolve(ECS::EntityRef{ body.GetUserData() });
-				return entity.IsNull() || !m_Skip(entity);
+				return entity.IsNull() || !((m_Skip && m_Skip(entity)) || m_Drawn.IsPosed(m_Skins, entity));
 			}
 
 		private:
 			Scene& m_Scene;
 			const PickSkip& m_Skip;
+			const PickWorldSync& m_Drawn;
+			const PosedSkins* m_Skins;
 		};
-		const SkipFilter skipFilter(scene, skip);
+		const SkipFilter skipFilter(scene, skip, drawn, skins);
 		const JPH::BodyFilter everyBody;
 		world.System->GetNarrowPhaseQueryNoLock().CastRay(cast, settings, collector, {}, {},
-			skip ? static_cast<const JPH::BodyFilter&>(skipFilter) : everyBody);
+			skip || skins ? static_cast<const JPH::BodyFilter&>(skipFilter) : everyBody);
 		std::optional<PickSurface> result;
 		if (collector.HadHit())
 		{
@@ -627,8 +738,11 @@ namespace Raven
 				}
 			}
 		}
-		if (auto unit = PickWorldSync(world, scene, registry, meshes).PickCrowd(ray.Origin, ray.Direction * (1.0f / length),
-			result ? result->Distance : maxDistance, skip))
+		const auto direction = ray.Direction * (1.0f / length);
+		if (skins)
+			if (auto character = drawn.PickPosed(*skins, ray.Origin, direction, result ? result->Distance : maxDistance, skip))
+				result = character;
+		if (auto unit = drawn.PickCrowd(ray.Origin, direction, result ? result->Distance : maxDistance, skip))
 			result = unit;
 		world.Stats.QueryNanoseconds = Nanoseconds(Clock::now() - queryStart);
 		world.Stats.Bodies = world.System->GetNumBodies();

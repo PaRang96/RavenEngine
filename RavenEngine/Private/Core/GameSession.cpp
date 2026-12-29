@@ -1,4 +1,5 @@
 #include "Core/GameSession.hpp"
+#include "Animation/AnimationGraph.hpp"
 #include "Core/PlayWorld.hpp"
 #include "Core/GraphicsSettingsFile.hpp"
 #include "Raven/Core/UserData.hpp"
@@ -78,6 +79,12 @@ namespace Raven
 				// A sound event's clips are leased with it, so playing it never loads a file.
 				if (kind == AssetKind::Sound && lease && lease->GetSoundEvent())
 					ExpandSoundClips(*lease->GetSoundEvent(), [&](AssetId clip, AssetKind clipKind)
+					{
+						use(clip, clipKind);
+					});
+				// An animation graph's clips too, so a state never waits for its clip.
+				if (kind == AssetKind::AnimationGraph && lease && lease->GetAnimationGraph())
+					ExpandGraphClips(*lease->GetAnimationGraph(), [&](AssetId clip, AssetKind clipKind)
 					{
 						use(clip, clipKind);
 					});
@@ -178,6 +185,7 @@ namespace Raven
 	{
 		m_Play = world;
 		m_Playing = world != nullptr;
+		m_Skins = nullptr;
 		// A scene request or a game pause belongs to the world that made it.
 		m_SceneRequest.reset();
 		m_Transition = SceneTransition::Idle;
@@ -296,6 +304,8 @@ namespace Raven
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
 		m_CameraCut = true;
+		m_PresentedView.reset();
+		m_AnimationEvents.Events.clear();
 		ClearScreenMask();
 	}
 
@@ -369,6 +379,7 @@ namespace Raven
 		snapshot.Random = m_Random.GetState();
 		snapshot.Ids = scene.GetIdState();
 		snapshot.Tick = tick;
+		snapshot.Events = m_AnimationEvents.Events;
 		snapshot.Entities = file.Entities.size();
 		Log(LogLevel::Info, std::format("Quick-saved tick {} ({} entities, {:.1f} KB)", tick, snapshot.Entities,
 			static_cast<double>(snapshot.Bytes.size()) / 1024.0));
@@ -407,6 +418,7 @@ namespace Raven
 		m_Audio.StopAll(StopFadeSeconds);
 		m_CameraProblem.clear();
 		m_Random.SetState(m_QuickSave->Random);
+		m_AnimationEvents.Events = m_QuickSave->Events;
 		GetScene().SeedIds(m_QuickSave->Ids);
 		Log(LogLevel::Info, std::format("Quick-loaded tick {} ({} entities)", m_QuickSave->Tick, m_QuickSave->Entities));
 		return m_QuickSave->Tick;
@@ -602,6 +614,7 @@ namespace Raven
 	{
 		// Without a physics world (tools and smoke tests) every query misses.
 		static const NoPhysics none;
+		static const AnimationEvents noEvents;
 		// Tools and smoke tests run without a UI, and fixed steps, which run a varying number of times per frame, get
 		// none either: declarations go nowhere. One in a fixed step is reported once in development builds.
 		struct NoUi final : UI::Ui
@@ -666,15 +679,16 @@ namespace Raven
 		m_InFixedStep = fixed;
 		scene.UseSimulationIds(fixed);
 		if (fixed)
-			return SystemContext{ scene.GetAccess(), input, actions, stream, time, {}, physics,
-				m_Commands, *this, m_Random, fixedUi };
+			return SystemContext{ scene.GetAccess(), input, actions, stream, time, {}, physics, m_AnimationEvents,
+				m_Commands, *this, m_Random, fixedUi, m_Parallel };
 		UI::Ui& ui = m_Ui ? static_cast<UI::Ui&>(*m_Ui) : static_cast<UI::Ui&>(noUi);
 		return SystemContext{ scene.GetAccess(), input, actions, stream, time, m_Picks,
-			physics, m_Commands, *this, m_PresentationRandom, ui };
+			physics, noEvents, m_Commands, *this, m_PresentationRandom, ui, m_Parallel };
 	}
 
 	void GameSession::SetWorkers(JobSystem* workers) noexcept
 	{
+		m_Parallel = ParallelWork(workers);
 		m_Project.GetAssets().UseWorkers(workers);
 	}
 
@@ -851,9 +865,11 @@ namespace Raven
 			if (!mesh || !mesh->GetData())
 				return {};
 			const auto& data = mesh->GetData();
-			return { data, data->PickVertices, data->PickIndices };
+			return { data, data->PickVertices, data->PickIndices, data->PickSkin };
 		};
-		return GetPicking()->Pick(scene, GetRegistry(), meshes, ray, maxDistance, skip);
+		if (m_Skins)
+			m_PosedSkins.Read(*m_Skins);
+		return GetPicking()->Pick(scene, GetRegistry(), meshes, ray, maxDistance, skip, m_Skins ? &m_PosedSkins : nullptr);
 	}
 
 	ECS::Entity GameSession::GetSceneCamera()
@@ -869,7 +885,25 @@ namespace Raven
 		const auto* drawn = lease && lease->GetKind() == AssetKind::Mesh ? m_Renderer.ResolveMesh(lease->GetMesh()) : nullptr;
 		if (!drawn || !drawn->GetData())
 			return std::nullopt;
-		const auto& local = drawn->GetData()->LocalBounds;
+		const auto& data = *drawn->GetData();
+		auto local = data.LocalBounds;
+		if (m_Skins)
+		{
+			m_PosedSkins.Read(*m_Skins);
+			// The vertices' own box: the skin's is larger, and what rests on the ground by it would float.
+			if (const auto* skin = m_PosedSkins.Find(entity); skin && Fits(data.PickSkin, skin->Matrices))
+			{
+				std::vector<Vec3> positions;
+				SkinPositions(data.PickVertices, data.PickSkin, skin->Matrices, positions);
+				Vec3 low = positions.front(), high = low;
+				for (const auto& point : positions)
+				{
+					low = { std::min(low.X, point.X), std::min(low.Y, point.Y), std::min(low.Z, point.Z) };
+					high = { std::max(high.X, point.X), std::max(high.Y, point.Y), std::max(high.Z, point.Z) };
+				}
+				local = { (low + high) * 0.5f, (high - low) * 0.5f };
+			}
+		}
 		const auto world = scene.GetWorldTransform(entity);
 		// The box around the eight corners of the local box, placed in the world.
 		Vec3 minimum{ std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
@@ -961,12 +995,19 @@ namespace Raven
 		return camera;
 	}
 
+	Mat4 GameSession::DrawnWorld(ECS::Entity entity, const Mat4& world) const noexcept
+	{
+		return m_Drawn ? m_Drawn->GetDrawnDelta(GetScene(), entity) * world : world;
+	}
+
 	// Spatial sounds are heard from the camera that draws the frame.
 	void GameSession::UpdateListener(const SceneAccess& access, ECS::Entity camera)
 	{
 		if (const auto* view = camera.IsNull() ? nullptr : access.TryGet<const ECS::WorldTransformComponent>(camera))
-			m_Audio.SetListener({ view->World(0, 3), view->World(1, 3), view->World(2, 3) },
-				{ view->World(0, 0), view->World(1, 0), view->World(2, 0) });
+		{
+			const auto world = DrawnWorld(camera, view->World);
+			m_Audio.SetListener({ world(0, 3), world(1, 3), world(2, 3) }, { world(0, 0), world(1, 0), world(2, 0) });
+		}
 		else
 			m_Audio.ClearListener();
 		m_Audio.Update();
@@ -991,7 +1032,7 @@ namespace Raven
 		access.View<const ECS::LocalLightComponent, const ECS::WorldTransformComponent>().Each(
 			[this](ECS::Entity entity, const ECS::LocalLightComponent& value, const ECS::WorldTransformComponent& transform)
 			{
-				if (const auto light = MakeLocalLight(value, transform.World))
+				if (const auto light = MakeLocalLight(value, DrawnWorld(entity, transform.World)))
 					m_LocalLights.push_back(*light);
 				else
 					SkipLight(entity, light.error());
@@ -1016,7 +1057,7 @@ namespace Raven
 					return;
 				}
 				// A box scaled to zero along any axis, or a non-finite one, covers nothing it can project onto.
-				const auto& world = transform.World;
+				const auto world = DrawnWorld(entity, transform.World);
 				Mat4 inverse;
 				if (!TryNormalMatrix(world, inverse) || !std::isfinite(world(0, 3)) || !std::isfinite(world(1, 3)) ||
 					!std::isfinite(world(2, 3)))
@@ -1174,6 +1215,12 @@ namespace Raven
 		auto& scene = GetScene();
 		const auto access = scene.GetAccess();
 		const auto camera = SelectCamera(access);
+		m_Drawn = &world;
+		struct Forget
+		{
+			const RenderWorld*& Drawn;
+			~Forget() { Drawn = nullptr; }
+		} forget{ m_Drawn };
 		UpdateListener(access, camera);
 		const auto lighting = BuildLighting(access, camera);
 		const auto rendered = renderer.DrawFrame([&](std::uint32_t width, std::uint32_t height) -> std::optional<CameraView>
@@ -1188,6 +1235,10 @@ namespace Raven
 			try
 			{
 				auto view = scene.GetCameraView(camera, static_cast<float>(width) / static_cast<float>(height));
+				// Seen from where the camera is drawn: view = inverse(delta * world) = view * inverse(delta).
+				Mat4 back;
+				if (const auto delta = world.GetDrawnDelta(scene, camera); TryInverseAffine(delta, back))
+					view.View = view.View * back;
 				view.Cut = m_CameraCut || camera != m_DrawnCamera;
 				m_CameraProblem.clear();
 				return view;
@@ -1230,17 +1281,20 @@ namespace Raven
 		m_MeshReloadAwaitingPresent = m_TextureReloadAwaitingPresent = false;
 	}
 
-	// Left presses in the drawn frame pick through the camera that drew it, for the next frame's systems.
+	// Presses and releases of the left and right buttons in the drawn frame pick through the camera that drew it, for the
+	// next frame's systems.
 	void GameSession::QueuePicks(Scene& scene, ECS::Entity camera, const InputState& input,
 		const VulkanContext::RenderedCameraView& rendered)
 	{
 		const auto* lens = scene.FindComponent<ECS::CameraComponent>(camera);
 		const auto& view = rendered.Camera;
+		m_PresentedView = PresentedView{ view, rendered.Width, rendered.Height };
 		const auto [drawableWidth, drawableHeight] = m_Renderer.GetDrawableSize();
 		for (const InputEvent& press : input.Events)
 		{
-			if (!lens || press.Code != InputCode::FromMouse(MouseButton::Left) ||
-				press.Transition != InputTransition::Pressed)
+			const bool left = press.Code == InputCode::FromMouse(MouseButton::Left);
+			if (!lens || (!left && press.Code != InputCode::FromMouse(MouseButton::Right)) ||
+				(press.Transition != InputTransition::Pressed && press.Transition != InputTransition::Released))
 				continue;
 			// Presses outside the view rectangle (docs/EditorDesign.md, section 3.5) pick nothing.
 			const auto point = FramebufferPointToView(press.X, press.Y, press.FramebufferWidth, press.FramebufferHeight,
@@ -1256,7 +1310,12 @@ namespace Raven
 			if (const auto picked = Pick(*ray, *distance))
 			{
 				// Games receive the hit without the editor's normal (AA2-GP-08 adds it in a contract batch).
-				m_PendingPicks.push_back(static_cast<const PickHit&>(*picked));
+				auto hit = static_cast<const PickHit&>(*picked);
+				hit.Button = left ? MouseButton::Left : MouseButton::Right;
+				hit.Released = press.Transition == InputTransition::Released;
+				hit.ViewX = point->X;
+				hit.ViewY = point->Y;
+				m_PendingPicks.push_back(hit);
 				const auto stats = GetPicking()->GetStats();
 				Log(LogLevel::Info, std::format("Picked {} (pick sync {:.3f} ms, query {:.3f} ms, {} bodies)",
 					scene.GetLabel(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,

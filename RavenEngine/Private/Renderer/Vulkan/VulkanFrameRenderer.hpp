@@ -65,6 +65,8 @@ namespace Raven
 		static constexpr std::uint32_t OutlineCullView = FirstLocalShadowView + MaxShadowedLights;
 		// The culling list of the voxel copy's level being filled (docs/GlobalIlluminationDesign.md, G1), after it.
 		static constexpr std::uint32_t VoxelCullView = OutlineCullView + 1;
+		// The camera's late list with occlusion culling (docs/CrowdsDesign.md, section 21), after it.
+		static constexpr std::uint32_t LateCameraView = VoxelCullView + 1;
 		// The history's share of each resolved pixel.
 		static constexpr float TemporalFeedback = 0.9f;
 		// How far a mesh's simpler LOD may stray outside the camera's view (docs/CrowdsDesign.md, CR2), where
@@ -377,6 +379,9 @@ namespace Raven
 		}
 		// The render graph's passes in order, for timing reports.
 		std::span<const std::string> GetPassNames() const noexcept { return m_Graph->GetPassNames(); }
+		// Whether the view culls by occlusion (docs/CrowdsDesign.md, section 21): the tier does, and the view draws the
+		// depth prepass it tests against. Such a frame draws the camera's commands twice, once for each list.
+		bool Occludes(RenderView view) const noexcept { return m_Quality.Occlusion && UsesDepthPrepass(view); }
 		// The depth range the camera drew in the most recent completed frame that drew any
 		// (docs/VisualQualityDesign.md, T8).
 		std::optional<VulkanDepthRange::Range> GetDrawnDepthRange() const noexcept { return m_DrawnDepth; }
@@ -423,6 +428,8 @@ namespace Raven
 			// The voxel copy's level this frame fills, if any, and its box's culling planes (G1).
 			std::optional<VulkanVoxels::Selection> Voxelized;
 			VkDeviceSize VoxelPlanes = 0;
+			// With occlusion culling this frame, the rows of the matrix the camera's depth is drawn with (section 21).
+			std::optional<VkDeviceSize> Occlusion;
 			// The probe grids this frame keeps and updates (G2).
 			VulkanProbes::Plan Probed;
 		};
@@ -441,6 +448,14 @@ namespace Raven
 		};
 
 		RingOffsets Upload(Frame& frame, const VulkanDrawQueue& queue, RenderView view);
+		// Upload's parts: GI's voxel fill and probes for the frame, if the view keeps them (G1, G2); the local lights
+		// and decals that reach the view and their cluster slices (V6, V8, G4); and the culling inputs (each view's
+		// planes, and the occlusion matrix where the view culls by occlusion).
+		void PlanIndirectLight(const VulkanDrawQueue& queue, RenderView view, FrameUniformData& frameData,
+			std::optional<VulkanVoxels::Selection>& voxelized, VulkanProbes::Plan& probed);
+		void ListLocalLights(const VulkanDrawQueue& queue, const Vec3& viewer, const VulkanProbes::Plan& probed,
+			FrameUniformData& frameData);
+		void PushCullInputs(Frame& frame, const VulkanDrawQueue& queue, RenderView view, RingOffsets& offsets);
 		void BuildGraph(const VulkanSwapchain& swapchain);
 		void DeclareImages();
 		void AddPreparePasses();
@@ -458,10 +473,22 @@ namespace Raven
 		void RecordOutlines(const VulkanRenderGraph::PassContext& context) const;
 		// How far a simpler LOD may stray where the camera draws it: QualityTier::LodError pixels.
 		VulkanGpuScene::LodTolerance CameraTolerance(const VulkanDrawQueue& queue) const noexcept;
+		// Every view the frame culls: the camera's list or lists, the shadow cascades and lights, the outlines and
+		// the voxel copy's level. Returns how many it filled.
+		using CullViews = std::array<VulkanGpuScene::CullView, LateCameraView + 1>;
+		std::uint32_t GatherCullViews(std::size_t slot, CullViews& views) const;
 		void RecordPrepare(const VulkanRenderGraph::PassContext& context) const;
 		void RecordShadows(const VulkanRenderGraph::PassContext& context) const;
 		void RecordLocalShadows(const VulkanRenderGraph::PassContext& context) const;
-		void RecordDepth(const VulkanRenderGraph::PassContext& context) const;
+		// The camera's culling of view, the early or late list where the frame culls by occlusion (section 21).
+		VulkanGpuScene::CullView CameraCull(std::uint32_t view, VulkanGpuScene::OcclusionPhase phase) const;
+		// The depth of the camera's list: the early one, or the late one, which the Late depth pass adds.
+		void RecordDepth(const VulkanRenderGraph::PassContext& context, std::uint32_t list) const;
+		// Between them: the depth pyramid and the late list's culling.
+		void RecordOcclusion(const VulkanRenderGraph::PassContext& context) const;
+		// Draws the camera's lists, both where the frame culls by occlusion, each range with what pipelineFor gives it.
+		void RecordCameraLists(const VulkanRenderGraph::PassContext& context, const VulkanGpuScene::PipelineFor& pipelineFor,
+			std::uint32_t pushedView) const;
 		// Whether the view shows the scene's light, which automatic exposure measures; the others (unlit, normals,
 		// ambient occlusion, roughness, metallic, overdraw) hold the exposure where it was, so switching back needs no
 		// readaptation.
@@ -668,8 +695,10 @@ namespace Raven
 		std::uint32_t m_LocalShadowRows = 0;
 		Recording m_Recording;
 		std::array<Frame, VulkanRenderGraph::FrameSlots> m_Frames{};
-		// The graph's upload and culling pass, which the frame trace also reports alone.
+		// The graph's culling passes, which the frame trace also reports together: the upload and culling pass, and the
+		// late list's (docs/CrowdsDesign.md, section 21) where the tier culls by occlusion.
 		std::size_t m_PreparePass = 0;
+		std::optional<std::size_t> m_OcclusionPass;
 		// Reacquiring an image makes its presentation semaphore safe to reuse.
 		std::vector<VkSemaphore> m_RenderFinished;
 		std::size_t m_FrameIndex = 0;

@@ -31,6 +31,7 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Component<DemoComponent>();
 	systems.Component<OrderToggleComponent>();
 	systems.Component<PatrolComponent>();
+	systems.Component<CharacterComponent>();
 	systems.Component<BattleComponent>();
 	systems.Component<BattleUnitComponent>();
 	systems.Component<BattleOrderComponent>();
@@ -51,11 +52,30 @@ extern "C" RAVEN_GAME_API void RavenRegisterSystems(Raven::SystemTable& systems)
 	systems.Action({ PlayContext, RestartAction, ActionKind::Button, restart });
 	systems.Action({ PlayContext, ContinueAction, ActionKind::Button, next });
 
+	const auto axis = [](Key value, float scale) { return InputBinding{ InputCode::FromKey(value), Modifier::None, scale }; };
+	const InputBinding walkX[]{ axis(Key::Right, 1.0f), axis(Key::Left, -1.0f) };
+	const InputBinding walkY[]{ axis(Key::Up, 1.0f), axis(Key::Down, -1.0f) };
+	const InputBinding run[]{ key(Key::RightShift) };
+	const InputBinding swing[]{ key(Key::F) };
+	const InputBinding dodge[]{ key(Key::C) };
+	const InputBinding hit[]{ key(Key::H) };
+	systems.InputContext({ .Name = CharacterContext, .Active = false });
+	systems.Action({ CharacterContext, CharacterXAction, ActionKind::Axis, walkX });
+	systems.Action({ CharacterContext, CharacterYAction, ActionKind::Axis, walkY });
+	systems.Action({ CharacterContext, CharacterRunAction, ActionKind::Button, run });
+	systems.Action({ CharacterContext, CharacterSwingAction, ActionKind::Button, swing });
+	systems.Action({ CharacterContext, CharacterDodgeAction, ActionKind::Button, dodge });
+	systems.Action({ CharacterContext, CharacterHitAction, ActionKind::Button, hit });
+
 	systems.Add({ "Patrol", SystemPhase::FixedUpdate, 0, &PatrolSystem });
+	systems.Add({ "Characters", SystemPhase::FixedUpdate, 0, &CharacterSystem });
+	systems.Add({ "CharacterEvents", SystemPhase::FixedUpdate, 1, &CharacterEventSystem });
+	systems.Add({ "CharacterControl", SystemPhase::Control, 0, &CharacterControlSystem });
 	systems.Add({ "BattleCommand", SystemPhase::Control, 0, &BattleCommandSystem });
 	systems.Add({ "BattleOrders", SystemPhase::FixedUpdate, 1, &BattleOrderSystem });
 	systems.Add({ "BattleUnits", SystemPhase::FixedUpdate, 2, &BattleUnitSystem });
-	systems.Add({ "BattleReinforcements", SystemPhase::FixedUpdate, 3, &BattleReinforcementSystem });
+	systems.Add({ "BattleFormation", SystemPhase::FixedUpdate, 3, &BattleFormationSystem });
+	systems.Add({ "BattleReinforcements", SystemPhase::FixedUpdate, 4, &BattleReinforcementSystem });
 	systems.Add({ "BattleSelection", SystemPhase::Update, 5, &BattleSelectionSystem });
 	systems.Add({ "FreeFly", SystemPhase::Update, 0, &FreeFlySystem });
 	systems.Add({ "OrbitCamera", SystemPhase::Update, 0, &OrbitCameraSystem });

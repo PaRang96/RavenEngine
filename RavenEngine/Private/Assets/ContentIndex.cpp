@@ -1,5 +1,6 @@
 #include "Assets/ContentIndex.hpp"
 
+#include "Animation/AnimationGraph.hpp"
 #include "Assets/AssetKinds.hpp"
 #include "Assets/GltfModel.hpp"
 #include "Assets/ModelFile.hpp"
@@ -33,6 +34,7 @@ namespace Raven
 		constexpr std::size_t MaxHeaderBytes = 64;
 		constexpr std::size_t MaxSoundEventBytes = 1024 * 1024;
 		constexpr std::size_t MaxMaterialBytes = 1024 * 1024;
+		constexpr std::size_t MaxGraphBytes = 1024 * 1024;
 
 		std::string Relative(const std::filesystem::path& path, const std::filesystem::path& root)
 		{
@@ -636,6 +638,8 @@ namespace Raven
 						id = ParseSoundEvent(Files::ReadBinary(file, MaxSoundEventBytes), file).Id;
 					else if (kind == AssetKind::Material)
 						id = ParseMaterial(Files::ReadBinary(file, MaxMaterialBytes), file).Id;
+					else if (kind == AssetKind::AnimationGraph)
+						id = ParseAnimationGraph(Files::ReadBinary(file, MaxGraphBytes), file).Id;
 					if (!id.IsValid())
 					{
 						index.Problems.push_back(relative + " has no asset ID in its header; run RavenSceneTool upgrade-project");

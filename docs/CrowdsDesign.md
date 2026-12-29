@@ -1,6 +1,6 @@
 # Crowds: design note
 
-Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7). CR4 built the same day; the owner saw shadow jitter and doubted GI; three causes were fixed, and the owner accepted the look the same day. Its exit stays open (section 8). CR5 to CR8 built and CR9 measured, 2026-12-26 (sections 9 to 12), pending the owner's joint review.** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
+Status: **CR0 to CR2 built, 2026-12-25; the owner accepted the look of CR2's LODs the same day ("looks good to me"). CR3 built the same day, gate passed; the owner accepted the look of its shared-pose crowd ("Looks good, go on"; section 7). CR4 built the same day; the owner saw shadow jitter and doubted GI; three causes were fixed, and the owner accepted the look the same day. Its exit stays open (section 8). CR5 to CR8 built and CR9 measured, 2026-12-26 (sections 9 to 12); occlusion culling built 2026-12-29, bringing the close view inside (section 21); pending the owner's joint review.** The owner approved the direction and the start ("great, start the process"). Decisions 1 to 5 and 8, the frame budget and the exit are in [ROADMAP.md, Crowds](../ROADMAP.md#crowds) and are not repeated here. The assistant builds it (owner, 2026-12-25: "next pieces will be built by you"). Still missing from CR0: a specialist's answers to the [problem statement](https://claude.ai/artifact/SWphqaB3GCjbdXgsQyVpQ6), if the owner gets them.
 
 **Goal:** 5,000 animated units fight at 60 FPS on the minimum-spec laptop at 2560 × 1440, high, GI on, in a design that can grow to 10,000.
 
@@ -53,7 +53,7 @@ The reasoning behind each choice is in the plan redesign (`out/suggestions/Engin
 | --- | --- |
 | Tiers | Hero (large on screen, or marked by the game): own pose every frame, up to about 150 units. Crowd: a simpler LOD, cached pose. Far: the simplest LOD, cached pose at a lower rate. The game sees one unit in every tier |
 | LODs | Made at import, about five a model, each a half to a third of the one before; artist-made LODs win. Parts that share a material merge into one mesh. For every mesh, not only units. Defined in [section 6](#what-a-lod-is) |
-| Choosing a LOD | On the GPU, in `Cull.comp.hlsl`, per view by size on screen. Shadow views pick a simpler one |
+| Choosing a LOD | On the GPU, in `Cull.hlsli` (both culling programs), per view by size on screen. Shadow views pick a simpler one |
 | Poses | A cache of skinned LODs: one entry is a model, a LOD, a clip and a frame at 30 a second. Compute skinning fills an entry when first needed; units showing it are one instanced draw |
 | Shadows | Simpler LODs; a cascade skips casters smaller than a few of its texels |
 | GI | Crowd and far units receive bounced light and stay out of the voxel copy (owner decision 3) |
@@ -72,7 +72,7 @@ Found by checking the plan against the code.
 | 3 | **Memory with eight unit types.** The plan estimates under 100 MB a type for every clip, so eight could pass the 0.5 GB limit without the cache's size limit. Record what happens when the poses in use do not fit | CR3 |
 | 4 | **How many draws remain.** Each entry in use is a draw in every view. Eight types with many clips at once share less than one marching army | CR3 |
 | 5 | **Units changing entries.** Most crowd units change mesh group every second frame, which reaches the render-world sync and the command templates | CR3 |
-| 6 | **An attack clip and a weapon.** The Knight's 26 clips have walks, runs, hits, deaths and a throw, but no melee attack, and the model holds no weapon. A download needs the owner's yes. *(2026-12-26: not downloaded; the units play `Throw` for a blow, section 11.)* | Before CR7 |
+| 6 | **An attack clip and a weapon.** The Knight's 26 clips have walks, runs, hits, deaths and a throw, but no melee attack, and the model holds no weapon. A download needs the owner's yes. *(2026-12-26: not downloaded; the units play `Throw` for a blow, section 11. 2026-12-28: settled with the Characters packs; every unit holds a sword and a shield and swings `Melee_1H_Attack_Slice_Diagonal`, section 14.)* | Before CR7 |
 
 ## 4. Order and stop points
 
@@ -149,7 +149,7 @@ The technical choices here are delegated ones.
 - **Colours are protected.** Texture coordinates weigh most in the simplifier. These models colour their parts from one small palette image, and with a light weight orange smeared over the steel.
 - **Hidden parts are left out of a character's LODs** (`Private/Assets/VisibleSurface`). Triangles nobody outside can see are dropped before simplifying: otherwise the hair came through the helmet. It also saves about a quarter of each LOD's triangles. The full mesh keeps everything, and so do meshes without a skeleton, since a building is seen from inside too.
 - **Merged parts.** Parts that share a material become one mesh. A model with one material is drawn merged through its own ID; a glTF file with several gets one part a material, `#material/<n>` ([AssetSystem.md](AssetSystem.md#lods-and-merged-parts-2026-12-25)).
-- **The LOD is picked on the GPU,** per object and per view, in `Cull.comp.hlsl`: the simplest one whose difference is too small to see at that distance. Each LOD has its own indirect command.
+- **The LOD is picked on the GPU,** per object and per view, in `Cull.hlsli`, which both culling programs share: the simplest one whose difference is too small to see at that distance. Each LOD has its own indirect command.
 - **A debug view, "LODs"** (last in F7's order), colours each object by the LOD the camera uses: white LOD0, green 1, blue 2, orange 3, red 4, dark grey for a mesh without any.
 
 | View | A LOD may stray by |
@@ -297,7 +297,7 @@ The technical choices are delegated ones. Keeping the crowd out of GI is owner d
 - **A setting per mesh, `StaticMeshComponent::Bounce`:** Auto follows the rule above, On always keeps a mesh in, Off always leaves it out. Scene files without it read as Auto.
 - **What a unit carries follows it.** A mesh without a skin on an animated unit, such as a shield, is out too. Otherwise 5,000 moving shields would bring the cost back.
 - **Moving units no longer count as changes** (`VulkanGpuScene::PlanChanges`). They were more than the 4,096 changes a frame can list, so every level of the copy was filled again all the time.
-- **Too small to cast.** `Cull.comp.hlsl` leaves a mesh out of a shadow map when its box is under three of the map's texels there, corner to corner (`SmallestCasterTexels`). It holds for the sun's cascades and for local lights. `--lod-error 0` turns it off with the LODs.
+- **Too small to cast.** `Cull.hlsli` leaves a mesh out of a shadow map when its box is under three of the map's texels there, corner to corner (`SmallestCasterTexels`). It holds for the sun's cascades and for local lights. `--lod-error 0` turns it off with the LODs.
 - **Threads and processes:** the unit's mark is one bit in its record, and both tests run in the culling pass that runs anyway. There is nothing to move to a worker or a process.
 
 ### Results before the look round
@@ -369,7 +369,7 @@ Built on the laptop, not on the Mac first as decision 5 says, since the assistan
 
 1. **Read** every unit, in persistent-ID order, and sort everyone into a grid of 1.25 m cells, found by a hash.
 2. **The wish.** With a goal: straight there when nothing is in the way (looked at every 16 steps, spread by ID), else along the group's field. Without one: `DesiredVelocity`.
-3. **The others.** A unit slows before one it would run into, goes round it, and undoes 0.6 of an overlap a step. Units on their way to a goal keep to their right, so groups that meet pass in lanes. Those that have arrived make way for their own side. Fighters never walk into anyone they stand next to; units on their way do not press into their own side either when their goal says `KeepsApart`.
+3. **The others.** A unit slows before one it would run into, goes round it, and undoes 0.6 of an overlap a step. Units on their way to a goal keep to their right, so groups that meet pass in lanes. One within 2 m of its place makes way for those of its side with further to walk by more than 0.15 m, the arrival distance, and is walked into, not kept at a gap ([section 20](#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29)). Fighters never walk into anyone they stand next to; units on their way do not press into their own side either when their goal says `KeepsApart`.
 4. **The ground.** The step follows `WalkGrid`; walls, tall steps and steep slopes stop it.
 5. **Write** only what changed, each worker its own units.
 
@@ -421,7 +421,7 @@ A measuring harness, as Arena is, not a game. Rules are game code in `Games/Samp
 - **5,000 stay alive.** When a unit falls, another sets out from behind its army in the same step and walks around the stones there, where its company was last sent. The body lies for 4 seconds.
 - **Selecting and sending:** left-click a unit to select its company of 100, which gets an outline; left-click the ground to send it there. Both armies obey. Units that see an enemy on the way fight.
 - **Picking a unit** takes 0.1 ms, and the first pick in a scene 4 ms.
-- **The blow is a stand-in.** The Knight's clips have no melee attack and the model holds no weapon (section 3, point 6), so the units play `Throw`.
+- **The blow is a stand-in.** The Knight's clips have no melee attack and the model holds no weapon (section 3, point 6), so the units play `Throw`. *(2026-12-27: a sword, a shield and 22 melee clips came with [Characters](CharactersDesign.md#9-ch3-events-and-movement-from-the-clip-built-2026-12-27); the battle does not use them yet. 2026-12-28: it does, [section 14](#14-held-gear-for-a-crowd-2026-12-28).)*
 - **Only the first ranks fight;** those behind press on. Holding a formation, flanking and fleeing are rules a game would add.
 
 ### Spacing (2026-12-26, owner: "Widen the spacing")
@@ -490,6 +490,8 @@ With the tight spacing the close view took 98 frames a second, and depth and sce
 
 - **What would help the GPU further:** with the tight spacing, `--lod-error 4` instead of 1.5 took depth and scene from 6.8 to 3.8 ms, so its cost is triangles, many of them on units hidden behind others. Skipping hidden units on the GPU (occlusion culling) would save them at no cost to the look; it is not in this milestone's steps.
 
+*Corrected 2026-12-27: the clock is only a small part of it; see [section 13](#13-the-cpu-rows-brought-inside-2026-12-27).*
+
 ### Eight unit types (owner decision 4)
 
 Measured with the tight spacing. 10 s a view, at up to 1,635 MHz: 124 frames a second from above and 90 close; the slowest 5% take 10.8 and 12.3 ms. Whole frame on slow frames: GPU 7.5 and 12.2 ms, CPU 4.7 and 7.5. Animation is 0.7 and **1.6**, skinning 0.0 and 0.7. Graphics memory 0.76 and 0.86 GiB.
@@ -526,3 +528,456 @@ One run each, same settings, whole frame, typical / slow.
 
 - macOS and Linux: nothing of CR5 to CR9 has been built there.
 - A CPU trace of the close view, to confirm the clocks.
+
+## 13. The CPU rows brought inside (2026-12-27)
+
+CR9 left three CPU rows over their budget in the close view and one from above. All are inside now, by removing overhead: the look, the rules and the amount of work are the same.
+
+**The cause.** Timing each step with and without the workers in the same run showed that the workers often cost more than they saved. Close view, typical / slow, ms:
+
+| Step | One thread | Workers, before | Workers, now |
+| --- | --- | --- | --- |
+| Blending the moved transforms | 0.17 / 0.21 | **0.40 / 0.48** | 0.09 / 0.16 |
+| World transforms | 0.36 / 0.45 | 0.31 / 0.39 | 0.18 / 0.28 |
+| Render-world sync | 0.41 / 0.49 | 0.35 / 0.47 | 0.31 / 0.41 |
+
+- **A shared flag.** Every blended unit wrote "something moved" to one variable, so the cores passed its cache line around. It is written once now.
+- **Waking and waiting.** A parallel loop woke every worker itself and then waited for the last one to wake up and finish. The loop is rewritten ([JobSystemDesign.md](JobSystemDesign.md#the-parallel-loop-2026-12-27)).
+- **Large pieces.** Pieces of 512 and 1,024 units left the frame waiting for one slow core. They are 128 and 256 now.
+- **Repeated work.** The sync looked at every skinned unit twice, and the pose step looked up the same clip and skeleton for each unit in turn.
+
+**The exit run again,** one minute from each camera, same settings as section 12:
+
+| Row | High, before | High, now | Close, before | Close, now | Budget (slow) |
+| --- | --- | --- | --- | --- | --- |
+| CPU: simulation | 0.4 / 3.3 | 0.0 / 2.9 | 2.5 / **3.8** | 2.2 / 3.3 | 3.5 |
+| CPU: animation | 0.5 / 0.6 | 0.5 / 0.6 | 1.0 / **1.3** | 0.7 / 0.9 | 1.0 |
+| CPU: transforms and render-world sync | 1.0 / **1.2** | 0.5 / 0.7 | 1.4 / **1.7** | 0.6 / 0.8 | 1.0 |
+| CPU: whole frame | 2.8 / 5.5 | 1.9 / 4.6 | 5.3 / 7.7 | 4.1 / 5.6 | 8.0 |
+| Frame, slowest 5% / 1% | 12.3 / 13.1 | 12.7 / 13.3 | 11.6 / 13.6 | 11.4 / 13.6 | 16.6 / 20 |
+
+- **Part of the difference is the laptop, not the code.** The old build measured the same day was already better than on the 26th (close, 20 s: simulation 3.1, animation 0.98, transforms and sync 1.4). Old and new in turn, three rounds of 12 s, close, slow frames: transforms and sync 1.4 to 1.6 against 0.8 to 0.9, animation 1.0 to 1.1 against 0.8 to 1.0, simulation 3.0 to 3.3 against 2.8 to 3.2, whole CPU frame 6.1 to 6.9 against 5.0 to 5.7.
+- **The CPU's clock, measured this time:** the busiest core ran at 3.2 GHz from above and 2.7 GHz close in the exit run, and between 2.3 and 3.1 GHz over the day's close runs.
+- **One GPU row is over:** depth and scene in the close view, 5.55 against 5.5 ms, with the GPU at 1,250 to 1,380 MHz and 78 °C. Nothing here touched it; it is the warm GPU's variation of section 8. Skipping hidden units on the GPU (section 12) remains the real answer.
+- **Checked:** Debug and Release build without warnings; 22 of 22 CPU tests and the GPU test pass in both; the battle repeats exactly over 600 ticks; `Test-Smoke3D.py` passes. `JobSystemTests`, new, also ran clean under GCC's thread and address sanitizers, and the thread sanitizer catches a copy of the loop broken on purpose.
+
+## 14. Held gear for a crowd (2026-12-28)
+
+Every Battle unit now holds a sword on `handslot.r` and a shield on `handslot.l`, and swings `Melee_1H_Attack_Slice_Diagonal` for a blow: 10,000 held entities for 5,000 units. They are meshes without colliders.
+
+**Owner decision.** Held things stay entities and models of their own, which a game can swap at any time; nothing is merged into the unit's mesh ("the assets should be standalone itself / engine should not make limitation to things", 2026-12-28). The engine makes the path fast instead.
+
+**How it is kept cheap** (all delegated, by expandability: nothing limits what a game holds or how often it swaps it)
+
+- **Only what changed is looked at.** `Attachments` keeps its attachments and characters between updates and looks again only at entities whose `JointAttachmentComponent` was written, that left the scene or the pool, or whose parent changed. `Scene::GetHierarchyRevision` says whether any parent changed at all; only then are the parents checked, in parallel. `Registry` names `Attachments` a friend for the pool ticks.
+- **Only the chain is sampled.** Each clip keeps the samples of the joints from the root to the held ones, decoded once (`BoundClip::Frames`).
+- **One clip, from kept places.** For each clip the places of the held joints in the model are kept at 120 a second, with and without the clip's ground movement (`BoundClip::HeldFrames`). A unit that plays one clip without a fade or a graph interpolates two of them; fades and graphs pose the chain exactly, as before. At the clip's own 30 a second the hand was up to 3.7 cm off during a swing, as interpolating a place cuts across the arc the hand moves on; at 120 a second the worst over 18 seconds of the close view was 0.5 mm. A joint whose matrix has a shear is posed as the chain is.
+- **Drawn places without a world pass.** For the frame, `Attachments::Draw` writes the world transform of each held entity itself, as the world pass composes it (`Scene::ComposeLocal`), and `Restore` puts the step's back before the next world pass. Held entities with children are placed with their whole branch. Places are written unstamped, so the world pass never sees the drawn pose; entities with no step yet, as while editing, keep the old way.
+
+**Tried and dropped: placing held meshes on the GPU.** Held meshes went through the skinning path as rigid one-joint skins, so the CPU wrote nothing per frame. It was slower in every stage (close view, mean ms: animation 1.93 to 2.45, extract 1.19 to 1.31, preparation 0.32 to 0.42) and was reverted.
+
+**Where the time went** (close view, 30 s, mean ms, before the last two changes): a step spent 0.94 placing every attachment after the animators and 0.29 before physics; a frame spent 0.17 placing the drawn joints, 0.21 and 0.32 on the world passes after drawing and after restoring, 0.48 on skinned meshes and 0.70 on the render-world sync.
+
+**Results** (laptop, Release, 2560 × 1440, high, GI on, Fifo; slow frames, ms; `out/benchmark-battle-70hjh6dj`)
+
+| Row | No gear, close | Before, high / close | Now, high / close | Budget |
+| --- | --- | --- | --- | --- |
+| FPS | | 106.8 / 94.9 | 111.9 / 97.4 | 60 |
+| CPU: simulation | 3.41 | 4.67 / 7.60 | **3.66 / 6.01** | 3.5 |
+| CPU: animation | 0.95 | 1.26 / 2.28 | **1.14 / 2.35** | 1.0 |
+| CPU: transforms and render-world sync | 0.88 | — / 2.05 | **1.16 / 2.17** | 1.0 |
+| CPU: whole frame | 5.99 | 7.67 / 13.22 | 6.53 / **12.06** | 8.0 |
+
+- **The step's placing** fell from 0.65 to 0.40 ms (high) and from 1.11 to 0.75 ms (close) on average with the kept places.
+- **The drawn places** saved under 0.1 ms, not the 0.6 ms expected: the units are interpolated, so after drawing the world pass recomputes every unit, and with it what each one holds, whichever way the drawn places were written.
+- **The GPU clock** was not recorded in this run (idle at 210 MHz before it). The GPU rows are not touched by this work.
+- **Checked:** Debug and Release build without warnings; 23 of 23 CPU tests pass in Debug, and `AnimationGraphTests`, `HierarchyTests` and `AnimationRuntimeTests` in Release; in frames of an 18-second recording of the close view the swords and shields sit in the hands, with nothing left behind or floating.
+
+**The CPU rows with gear.** Simulation and the two frame rows were over their budget with gear in both views, and the whole CPU frame in the close view. The owner chose to place held things on the step only when something needs them there (section 15).
+
+## 15. Held things placed on the step only when needed (2026-12-28)
+
+**Owner decision** (2026-12-28, "Step gear only when needed", over a higher budget for armies with gear): a held thing is placed on the fixed step only when something needs it there. Otherwise only what is drawn follows the joint, and the step spends nothing on it.
+
+**The rule** (`JointAttachmentComponent`). The step places a held entity when:
+- it has a collider, or something below it has one;
+- another held entity is above or below it; or
+- `PlaceOnStep` is set, for game rules that read where it is.
+
+Any other held entity keeps the place of the last drawn frame: game code finds it, and its world transform, where that frame had them, and `JointPlaceComponent::Stepped` holds that place too. `Scene::GetWorldTransform` composes it from the character's current transform instead, so the two differ by as far as the character moved since that frame. The Battle's swords and shields have no colliders, so none of them is placed on the step; the Characters scene's swords have their blade boxes and still are, while its shields are not.
+
+**How it is built** (delegated)
+- `Attachments::FindSteps` decides per attachment, in parallel, walking the branch below without a stack. It counts per character how many it places. A character with none is not posed on the step.
+- It runs again only when attachments come or go, a parent changes, or a collider is added, removed or written.
+- `Draw` writes a held entity that is not placed on the step, and its world, for good: there is nothing for `Restore` to put back.
+- Nested attachments are always placed on the step, so what is drawn of them keeps the order of section 14.
+
+**Results** (laptop, Release, 2560 × 1440, high, GI on, Fifo; slow frames, ms; GPU at 1,035 to 1,395 MHz and up to 75 °C; `out/benchmark-battle-vbc1saja`)
+
+| Row | No gear, close | Section 14, high / close | Now, high / close | Budget |
+| --- | --- | --- | --- | --- |
+| FPS | | 111.9 / 97.4 | 114.0 / 99.4 | 60 |
+| CPU: simulation | 3.41 | 3.66 / 6.01 | 3.41 / **5.12** | 3.5 |
+| CPU: animation | 0.95 | 1.14 / 2.35 | **1.07 / 1.89** | 1.0 |
+| CPU: transforms and render-world sync | 0.88 | 1.16 / 2.17 | **1.15 / 1.91** | 1.0 |
+| CPU: whole frame | 5.99 | 6.53 / 12.06 | 6.21 / **10.33** | 8.0 |
+
+- **The step's animation work** fell from 0.75 to 0.45 ms on average in the close view (0.40 to 0.29 from above); what is left is the animators and following changes to the attachments.
+- **The frame** gained too: with nothing to put back, `Restore` does not run, and the close view's animation and sync rows fell by 0.3 to 0.5 ms.
+- **The high view's simulation** is inside its budget now. The close view's simulation and whole CPU frame, and both frame rows in both views, are still over.
+- **Checked:** Debug and Release build without warnings; 23 of 23 CPU tests pass in Debug, and `AnimationGraphTests`, `HierarchyTests`, `AnimationRuntimeTests` and `SceneFileTests` in Release; the Characters scene's saved attachments load without the new field. With the collider view on, the practising pair's blade boxes follow their swords, and swords and shields stay in the hands. The Battle's repeat check was not run: no rule reads its gear.
+
+## 16. The frame's cost of held gear (2026-12-28)
+
+A timer on each stage of the close view (30 s, mean ms, before → after) found the frame's gear cost spread over many stages, each of which touches all 10,000 held entities. Each was made cheaper (delegated):
+
+| Stage | Before | After | What changed |
+| --- | --- | --- | --- |
+| World pass before drawing | 0.39 | 0.35 | Held things placed only for drawing (`JointPlaceComponent::DrawnOnly`) are left to `Attachments::Draw`: the pass no longer recomputes them when their character moves. |
+| World pass after drawing | 0.32 | 0.28 | The same. |
+| Placing for drawing | 0.26 | 0.35 | It now writes those entities' worlds on every frame their character or joint moved. A crowd's poses change 30 times a second, but its units move on every frame, so the work moved here from the two passes. |
+| Finding the meshes below characters | 0.30 | 0.26 | `SkinnedMeshes` reads the component pools directly (`Registry` friend), not through a lookup per component. |
+| Regrouping skinned objects | 0.32 | 0.23 | Meshes a character carried in the last frame too are passed by (`CarriedOfIndex`). |
+| Step: placing attachments | 0.17 | 0.07 | The step returns at once when nothing is placed on it. |
+
+Almost every one of the 15,000 objects really moves on every frame of this battle, and the render-world sync places each one (0.34 ms).
+
+**Results** (laptop, Release, 2560 × 1440, high, GI on, Fifo; slow frames, ms; GPU at 1,260 to 1,635 MHz and up to 73 °C; `out/benchmark-battle-jmo28xr_`)
+
+| Row | Section 15, high / close | Now, high / close | Budget |
+| --- | --- | --- | --- |
+| FPS | 114.0 / 99.4 | 116.2 / 98.9 | 60 |
+| CPU: simulation | 3.41 / 5.12 | 3.26 / **4.93** | 3.5 |
+| CPU: animation | 1.07 / 1.89 | **1.12 / 2.08** | 1.0 |
+| CPU: transforms and render-world sync | 1.15 / 1.91 | 0.96 / **1.66** | 1.0 |
+| CPU: whole frame | 6.21 / 10.33 | 5.86 / **10.04** | 8.0 |
+
+- **From above,** only animation is over, by 0.12 ms.
+- **The close view** is over on all four rows. Its step is now mostly what it was without gear (physics 1.35 ms, game systems 0.69, animators 0.20 on average); the attachments' share is 0.3 ms, mostly following units as they die.
+- **Checked:** Debug and Release build without warnings; 23 of 23 CPU tests pass in Debug, and the animation, hierarchy, scene-file, registry and physics tests in Release. In recordings of the close view and the Characters scene, swords and shields stay in the hands and the blade boxes follow the swords.
+
+**The Knight's two body shapes** (owner's question, 2026-12-28). A Knight walks with one capsule (radius 0.35 m) and is hit on that capsule and on a sensor sphere on its head joint (radius 0.58 m), because its helmet is far wider than its body. In 33 seconds of the practising pair, all 19 blows touched only the helmet sphere and none the capsule; the other 9 were swings at the air by the Knight walking its round. One shape can do both jobs only if the walking capsule is as wide as the helmet. The owner chose that (2026-12-28): the Knight now walks and is hit on one capsule of radius 0.6 m reaching 2.4 m, which takes the same 19 blows ([CharactersDesign.md](CharactersDesign.md), section 10). Battle units already moved with one 0.65 m circle and have no hit shapes.
+
+## 17. CPU and GPU balance checkpoint (2026-12-28)
+
+The owner asked for a check of how work is split between the CPU and the GPU, now that a game can be made in the engine: engines that do most of their work on the CPU limited how far they could grow. Measured in the close view with the benchmark's settings (laptop, Release, 2560 × 1440, high, GI on, Fifo; `out/benchmark-battle-pi9ixzg3`, 99.1 FPS), with a temporary timer that recorded each stage's time on the main thread and the time the workers spent on its jobs.
+
+**The GPU sets the frame rate.** It was 99% busy at 1,410 MHz, 9.7 ms a frame against its 14 ms budget: scene 3.1, depth 2.3, shadows 1.3, reflections 1.0, everything else 2.0. The frame interval (10.0 ms) is the GPU's time.
+
+**The CPU is mostly idle, but its main thread waits.** The workers spent 12.4 ms on jobs per frame, about 1.2 of the 19 workers; with the main thread, about 2 of the laptop's 20 hardware threads were busy. The main thread's own path was 5.7 ms in a typical frame and 9.7 ms in a frame with a fixed step, which is what the over-budget CPU rows measure. The time is in serial code and in waiting for parallel stages, not in a lack of cores.
+
+| Stage (per frame unless noted, mean ms) | Main thread | Workers | How it scales |
+| --- | --- | --- | --- |
+| Step: physics and crowd movement | 1.67 a step | 7.13 a step | 5 threads' worth; must stay on the CPU (below) |
+| Step: game systems (`BattleUnits` 0.94) | 0.99 a step | 0.12 a step | one thread |
+| Step: attachments and animators | 0.59 a step | 0.30 a step | mostly one thread |
+| Blending units between steps, two world passes, placing held gear, putting them back | 1.28 | 3.22 | every moving object, every frame |
+| Poses | 0.50 | 0.81 | shared poses, 30 or 60 a second |
+| Skinned meshes | 0.59 | 1.85 | every character, every frame |
+| Render-world sync | 0.78 | 2.07 | every moving object, every frame |
+| Preparation and recording | 0.86 | | per draw, not per object |
+
+**What could move to the GPU**
+
+1. **Blending between steps and placing held things for drawing (recommended first).** Each frame the CPU blends 5,000 units between their last two steps, recomputes 15,000 world transforms, places 10,000 held things on the drawn pose, writes them all to the render world, and puts everything back: about 1.6 ms on the main thread and 4 ms of worker time, growing with every unit. The GPU already keeps each object's record and the previous frame's for motion vectors. If each record held the object's last two steps, and a held thing its parent object and its place on the joint, the GPU would blend and compose them in the pass that scatters the records, for well under 0.1 ms. The CPU would then write a unit only when a step moves it, and held gear only when its pose changes. Game code is unaffected: it reads the step's transforms, as now.
+2. **Poses on the GPU** (0.5 ms). Worth less now that poses are shared. The joint places that game code, colliders and events need would still be computed on the CPU.
+3. **Not to the GPU: physics and crowd movement.** Game rules read the results in the same step, and the determinism check needs the same results on every run; reading them back from the GPU would add a frame of delay, and GPU arithmetic differs between vendors. They already use 5 threads' worth of the workers.
+
+**On the CPU side.** Game systems run on one thread: `BattleUnits` takes 0.94 ms of each step for 5,000 units. A parallel view for game systems (`View::ParallelEach` on the job system, for work where each entity writes only its own components) would let game code use the idle workers, which fits the ECS goal and every genre that has many units.
+
+## 18. Blending on the GPU, held gear from its character, and parallel game systems (2026-12-28)
+
+The two changes section 17 recommended, built at the owner's request ("Build both, starting with the GPU part"), and the step costs they uncovered. All technical choices here are delegated, by business alignment and expandability.
+
+**Blending between steps on the GPU.** The CPU's world transforms now always hold the step's values; nothing is blended, written or put back on the CPU per frame.
+- The render world keeps a *motion* per moving root: its world at the start and the end of the latest step (`GpuMotion`, 96 bytes), found from `TransformInterpolator`'s entries. Each object that follows one has a *placement* (`GpuObjectPlacement`, 64 bytes): the motion, its offset below the root, and flags.
+- `Place.comp.hlsl` runs after the scatter and before culling. It blends each motion between its two steps (rotation by normalized lerp, scale and position by lerp; `BlendPlaces` is the CPU twin) and writes the object's rows and normal matrix. Motion vectors use the previous frame's rows, as before.
+- What the CPU still needs drawn places for (the camera, the listener, local lights, decals) asks `RenderWorld::GetDrawnDelta`. Picking and game code stay on the step's places.
+
+**Held gear placed from its character.** A held entity without children is drawn at its character's motion, times the joint the drawn pose gives, times its own transform: `Attachments::GetHeld` hands the joints to `RenderWorld::SetHeld`, which uploads them each frame (binding 14). The CPU no longer writes the drawn place of held gear or puts it back; `JointPlaceComponent::DrawnOnly` is gone. Held things with children keep the CPU path of section 14. Unlike the rigid one-joint skins section 14 dropped, this adds one matrix product per held object to a pass that already runs.
+
+**Parallel game systems.** `SystemContext::Parallel` lends game systems the shared workers (`Raven/Core/Parallel.hpp`). `View::EachInParallel` visits a view in runs of 64 entities on several threads; the function may write the visited entity's components and read what no call writes, and collects what it finds per run, merged in run order. A throwing body is rethrown on the calling thread, so the system is suspended as before. `BattleUnits` acts for all units this way; it checks an enemy's health, which only the later blows change, instead of its state.
+
+**What else the step spent, and the cuts** (close view, mean ms a step, from a temporary timer)
+
+| Part | Before | After | Change |
+| --- | --- | --- | --- |
+| Crowd movement | 1.13 | 0.68 | 64 units a job instead of 512: crowded parts of the field no longer leave one worker last |
+| `BattleUnits` | 0.89 | 0.54 | parallel view (the unit search's grid build, 0.12, stays serial) |
+| Interpolator before and after the steps | 0.30 | 0.23 | entries that exist are written on the workers |
+| Gear before physics, on steps where units die or arrive (1 in 3) | 0.65 slow | 0.46 slow | animators found again only when their pool changed; which gear the step places is found again only around what came or got a parent, and parents are read from the scene's nodes |
+
+Tried and dropped: waking every sleeping worker at once (every pass got slower: the workers queue on one lock), smaller pieces for the gear and animator passes, and reusing the last step's end as the next start for motions (no change). The passes that remain slow are short parallel loops whose workers have gone to sleep: waking them takes about 20 µs each, in a chain.
+
+**Results** (laptop, Release, 2560 × 1440, high, GI on, Fifo; slow frames, ms; GPU 1,230–1,455 MHz, 64–72 °C; `out/benchmark-battle-4cnzkl3_`)
+
+| Row | Section 16, high / close | Now, high / close | Budget |
+| --- | --- | --- | --- |
+| FPS | 117.4 / 100.0 | 116.7 / 99.8 | 60 |
+| CPU: simulation | 3.27 / 4.73 | **2.21 / 3.46** | 3.5 |
+| CPU: animation | 1.12 / 2.02 | 1.04 / 1.91 | 1.0 |
+| CPU: transforms and render-world sync | 1.25 / 1.96 | 1.35 / 2.16 | 1.0 |
+| CPU: whole frame | 5.79 / 9.39 | **4.91** / 8.30 | 8.0 |
+| GPU: depth and scene | 4.15 / 5.74 | 4.20 / 5.81 | 5.5 |
+| GPU: whole frame | 8.21 / 10.08 | 8.51 / 10.27 | 14.0 |
+
+- Simulation is inside its budget in both views; in the close view by 0.04 ms, and runs in a row varied from 3.21 to 3.57.
+- The GPU's placing pass is part of "depth and scene" and costs no measurable time there.
+- Still over: animation and transforms in both views, the whole CPU frame and depth-and-scene in the close view. Per frame in the close view (mean ms): poses 0.43, held gear for drawing 0.23, skinned meshes 0.49, world pass 0.28, render-world sync 0.85 (regrouping skins 0.25, written components 0.20, placements and motions 0.32).
+- **Checked:** Release builds without warnings; 24 of 24 tests pass, the determinism check among them; in a recording at a 10 Hz step the swords and shields stay in the hands, and the units, the Physics sample's bodies and the Characters pair with the collider view move smoothly between steps.
+
+## 19. The budget rule, the balance row and formations (2026-12-28)
+
+**The budget rule** (owner, 2026-12-28: fixed per-row limits read oddly with many rows; "for example, 8 rows' 25% - 2 rows"). The frame (slow 5% within 16.6 ms, slow 1% within 20 ms) and the GPU and CPU whole frames must always pass. Of the rows that share a whole out, a quarter, rounded down, may be over their own budget: with eleven (six GPU, five CPU, each "everything else" included), two. The rows say where to look; the wholes say what players get. `scripts/Benchmark3D.py battle` ends each view's table with the count and the verdict, and `results.json` keeps them (`passes`, `rows_over`, `rows_over_allowed`). Replayed on section 18's run: the high view passes (two rows over); the close view misses, with three rows over (animation, transforms, depth and scene) and the whole CPU frame at 8.30.
+
+**The balance row** (standing, from section 17; no budget). The job system adds up the time its workers spend on frame jobs (`JobSystem::GetFrameJobTime`), and the frame trace records each frame's share as `jobs_ns`. Under each view's table the benchmark prints a typical frame's split: the GPU's time and the main thread's, each as a share of the frame, the workers' time in threads' worth, and which side sets the frame rate. Every later milestone's exit reads it, so work that moves between the CPU and the GPU shows.
+
+**Step 1 so far** (the close view's rows; measured with a temporary timer, now removed). Three cuts were tried and taken back out, none gaining anything:
+- Keeping each character's walk down its model between frames. The walk was kept on 70% of frames and the gather cost the same, so the walk was not where its time goes.
+- Workers spinning 2 ms before they sleep instead of 20 µs. Every stage got slower.
+- Handling only the characters whose shared pose changed. About half of them change pose every frame, so at most half could be saved.
+
+Giving each drawn unit its pose slot on the GPU, so the CPU stops moving thousands of units between draw groups each frame, was weighed and not built. A shared pose's draw group also carries its culling box and the LODs it was skinned for, so the change reaches culling, three vertex programs and the motion vectors. It would save about 0.1 to 0.2 ms, which brings no row inside, and the owner had ruled out engine windows for now, so its look could not be checked. The next cut is chosen from a breakdown of the render-world sync and the step frames, measured in the next run with windows.
+
+**Formations** (approved plan of 2026-12-28; demo `out/suggestions/BattleFormations.html`). Built on Windows; it builds, but nothing has been run in the engine yet (the owner asked for no engine windows until the check at the end).
+- **Engine:**
+  - `PickHit` now comes for presses and releases of the left and right buttons, in order, with `Button`, `Released` and the pixel in the view (`ViewX`, `ViewY`).
+  - `GameServices::GetPresentedView` gives the camera view and size the picks used, for selecting in a box (`WorldPointToScreen`).
+  - `MatchPlaces` (`Raven/Math/PlaceMatching.hpp`) gives a group's members its new places without crossing: both are cut into rows along the facing, front first, and matched from one side to the other. Ties go by index, so every run matches alike.
+  - The Interaction sample reads left presses only.
+- **Companies:**
+  - A unit keeps its company's shape: files across (`Wide`), a facing, and its place, rank by rank from the front and from the left file.
+  - Its stance: guard by default; chase when ordered onto an enemy.
+  - `Marching` until it first reaches its place.
+  - The goal is the middle of the front rank (`PlaceInCompany`, `Samples/SampleComponents.hpp`).
+  - The generator sets the companies up this way, 10 by 10, with the same destinations as before.
+- **Orders** (`BattleCommand.cpp`):
+  - A left-click on a unit selects its company; a left drag selects, in a box, every company of the army with more units inside it.
+  - A right drag along the ground forms a front: the selected companies stand side by side, left to right as they stand now, sharing its width by their size, and face away from the camera.
+  - A right-click on the ground sends them in their shape, side by side across their way, facing where they go. Until 2026-12-29 a left-click on the ground sent them too; now it clears the selection ([section 20](#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29)).
+  - A right-click on an enemy sends them after it in the chase stance.
+  - The camera looks with the middle button here, since the right one gives orders (`FreeFly.cpp`).
+  - Each company's order is one record of the input stream. The order system matches its units to the new places with `MatchPlaces`, in the order of their persistent IDs.
+- **Group moves:** every unit walks at the same speed, so the slowest company's speed is everyone's.
+- **Fight rules** (`BattleUnits.cpp`):
+  - On the march a unit fights what it meets, within the 12 m sight, as before.
+  - Holding its place in the guard stance, it looks for enemies within 5 m of its place, lets go of one that draws it farther, and walks back.
+  - In a company that is fighting, its two outer files on each side look 12 m from their places, onto the enemy's side.
+  - The second rank strikes from 1.1 m farther away, past the man in front.
+  - At its place a unit faces the company's front.
+- **Keeping the shape** (`BattleFormation.cpp`, a fixed-step system between the units and the reinforcements):
+  - When a unit falls, the men behind it in its file step up.
+  - A file two shorter than the longest takes the longest file's rearmost man.
+  - A reinforcement joins the back of the shortest file.
+- **Checked without the engine:**
+  - Release builds without warnings.
+  - `MatchPlaces` turned a ten-man block a quarter turn with the front men in front, left to right.
+  - The generated Battle scene has the places, facings and destinations intended (`RavenSceneTool dump`).
+- **Not yet checked:**
+  - How the fight looks and feels.
+  - The drag and box in a real view.
+  - The determinism check with the new rules (`--repeat-check`).
+  - Their cost in the simulation row.
+
+*2026-12-29: the determinism check and the simulation row are checked in [section 20](#20-the-exit-check-at-a-frame-rate-cap-2026-12-28-and-29); the look and feel, the drag and the box are checked by hand there too.*
+
+**For the one run with windows** (all in one announced session): a timing breakdown of the close view's step frames for step 1's next cut; the Battle budget in both views; the full exit check of section 12 (a minute of fighting, `--repeat-check`, the 50k field, Overlook and Hall, `--wide`); and formations by hand, close up from several sides, in every order.
+
+## 20. The exit check at a frame-rate cap (2026-12-28 and 29)
+
+The run with windows that section 19 planned (owner: "approve all 4"): the breakdown of the close view, a cut, the Battle budget in both views and the full exit check of section 12. The laptop, Release, 2560 × 1440, high, GI on, Fifo, plugged in. Milliseconds, typical / slow (the slowest 5% start here).
+
+**Why the Battle is measured at 75 frames a second** (owner, 2026-12-28: "cap at 75 fps, for now"). The laptop's CPU and GPU share one power limit. Running free, the close view draws about 93 frames a second, the GPU takes about 100 W, and the CPU's clock falls from about 140% of its base to 65–70% (Windows' processor performance counter, logged each second through a run). Every CPU row then reads the throttle, not the work: the whole CPU frame was 9.23 ms on slow frames. Capped at 75, the CPU holds 115–120% and the same frame reads 5.75. `scripts/Benchmark3D.py battle` passes `--max-fps 75` by default (`--max-fps 0` for none) and records it in `results.json`. The cap's sleep overshoots by about a millisecond ([GpuDrivenDesign.md](GpuDrivenDesign.md#m3-exit-record-2026-11-23)), so the Battle draws 69.5 frames a second, 14.3 ms a frame, which is still inside the 16.6 ms the floor asks for. A cap of exactly 60, with the frame row judged by work time, was offered as the cleaner rule; it stays open for later.
+
+**What the close view's frame spends** (at the cap, mean / slow, from a temporary timer, now removed): world pass 0.31 / 0.46; poses 0.38; held gear for drawing 0.22; skinned meshes 0.44 (0.11 of it the serial placing of shared poses); render-world sync 0.89, of which placements 0.37 / 0.59, changed components 0.21 and regrouping skins 0.23. The job system's loops are short (185 µs on average) and the calling thread runs a quarter of their items, so the workers are not starved.
+
+**The cut: placements found again only where something changed.** The render world checked every slot against its inputs on every frame. On 46% of Battle frames it also found every slot's moving root again: deaths and reinforcements change the hierarchy, add and remove slots, and give or take motions. Now:
+- The scene keeps a journal of what was linked to or unlinked from a parent (`Scene::NoteRelinked`, the latest 65,536, numbered by a count that only grows). The render world walks only below those since its last Sync, and below what gained or lost a motion or became held or not.
+- Slots added, and the slot that takes a removed slot's place, are found again by number.
+- Otherwise only the slots whose transforms, joint places or sprites changed since the last Sync are checked. A change on an entity with children that is not their moving root, a journal that no longer reaches back far enough, or a frame on which `Attachments` moved joint places without a change tick (`RenderWorld::SetMovedUnstamped`, that frame and the next) falls back to the full parallel check.
+- A temporary cross-check compared the result with the full check on every frame: no difference over 1,500 Battle frames and in the Characters scenes, where held things with children take the fallback every frame, as intended. About six slots a frame are found again in the Battle, and no frame falls back.
+
+The transforms row did not move beyond run-to-run noise (1.44–1.52 on slow frames, against 1.49 before), although placements took 0.37 ms of it on average before. The row was not broken down again after the change, so where that time went is open. The change is kept because the check no longer grows with every drawn object on every frame.
+
+**An independent review of the change** (three reviewers from different angles, each finding checked by another: seven findings, several found twice, all confirmed). Fixed:
+- **Gear the step does not place, with children** (a torch with its flame, a shield made of several meshes, with no collider): `Attachments::Draw` moved its joint place each frame without a change tick, so the fast path kept its old place, and it would have stayed still against the body while the hand moved. Such gear keeps the drawn joint, so the change is now stamped as one; the frame then falls back to the full check, as before. No scene has such gear, so the cross-check could not meet it.
+- **A new slot's placement is uploaded** (`RenderWorld` Add and AddSprite). Before, a static object or sprite added at a slot a moving object had used was drawn with the old one's motion, and a reinforcement could be drawn through a fallen unit's place for a frame. This came with section 18's placements.
+- **An entity whose first step failed** (a recoverable error, FD-06) was never given its motion afterwards and was drawn without blending until another entity joined or left. The interpolator now counts an entry's first finished step as a change of who it follows. Also from section 18.
+- `RenderWorld::Clear` keeps a pending `SetMovedUnstamped`, as it keeps `SetMotion` and `SetHeld`; the fast path reuses the kept lists of changes instead of allocating each frame (coding rule 8); `UpdatePlacements` and `UpdateMotions` are split (rule 7); the Battle camera's middle button is in `GettingStarted.md` and section 19 (rule 3).
+
+After the fixes Release builds without warnings and its 24 tests pass, and Debug builds and its 23 CPU tests pass. The Battle has neither kind of gear nor failing steps, so its numbers below stand.
+
+**Results**
+
+| Row (slow frames) | Budget | High, 20 s | Close, 20 s | High, minute | Close, minute |
+| --- | --- | --- | --- | --- | --- |
+| **Frame, slowest 5% / 1%** | 16.6 / 20 | 15.13 / 15.57 | 15.16 / 15.51 | 15.14 / 15.48 | 15.14 / 15.42 |
+| GPU: skinning | 0.8 | 0.01 | 0.15 | 0.00 | 0.16 |
+| GPU: depth and scene | 5.5 | 3.26 | 5.43 | 3.30 | **5.80** |
+| GPU: sun shadows | 2.0 | 0.96 | 1.15 | 1.29 | 1.26 |
+| GPU: GI, voxel copy | 0.5 | 0 | 0 | 0 | 0 |
+| GPU: GI, probes and reflections | 2.0 | 1.00 | 1.39 | 1.33 | 1.49 |
+| GPU: everything else | 2.0 | 1.33 | 1.65 | 1.61 | 1.68 |
+| **GPU: whole frame** | 14.0 | 6.74 | 9.52 | 6.76 | 10.16 |
+| CPU: simulation | 3.5 | 2.53 | 2.57 | 2.64 | 3.09 |
+| CPU: animation | 1.0 | **1.14** | **1.30** | **1.18** | **1.84** |
+| CPU: transforms and render-world sync | 1.0 | **1.46** | **1.44** | **1.50** | **1.93** |
+| CPU: preparation and recording | 1.5 | 0.52 | 0.63 | 0.53 | 0.67 |
+| CPU: everything else | 1.0 | 0.06 | 0.06 | 0.08 | 0.06 |
+| **CPU: whole frame** | 8.0 | 5.50 | 5.74 | 5.64 | 7.37 |
+| Rows over, of 2 allowed | | 2, passes | 2, passes | 2, passes | **3, misses** |
+
+`out/benchmark-battle-i2a5o5h2` (20 s a view) and `out/benchmark-battle-qzmu2sl_` (the minute); GPU 1,635 MHz, 72 °C after the first and 76.6 °C after the second.
+
+**The close minute, split** (slow frames):
+
+| Close minute | Depth and scene | Animation | Transforms | CPU whole frame |
+| --- | --- | --- | --- | --- |
+| First 40 s | 5.82 | 1.36 | 1.52 | 5.91 |
+| Last 20 s | 5.76 | 2.11 | 2.25 | 8.22 |
+
+- **Depth and scene is at its limit, not over it by much:** 4.7–5.0 typical and 5.4–5.8 on slow frames in every capped run, the depth pass about 1.9 and the scene pass about 3.0 of it. Which side of 5.5 a run lands on depends on where the fight stands in view. As in section 12, its cost is the triangles of units hidden behind others.
+- **Animation and transforms are over in every run,** and they are the two rows the rule allows.
+- **After about 40 s of the close view the laptop is hot** (76.6 °C), and every CPU part grows 30–40% with the same units in view: the whole CPU frame of the last 20 s alone would be 8.22. Over the minute it is 7.37.
+
+**10,000 units, recorded only** (`--wide`, 12 s a view, `out/benchmark-battle-5y8r00v0`): 69.5 frames a second in both views, the frame's slowest 5% / 1% 15.15 / 15.57 from above and 15.18 / 15.55 close. Close, the GPU sets the rate (12.89 of 14.35 ms typical; depth and scene 9.81, GPU whole 15.15 on slow frames); from above, the CPU (8.01 typical, simulation 4.66 and whole 10.01 on slow frames). Graphics memory 0.59 and 0.81 GiB.
+
+**The exit (section 12's list)**
+
+| Exit | Result |
+| --- | --- |
+| A minute of battle, 5,000 kept alive by reinforcements | Yes, in both views |
+| Slowest 5% within 16.6 ms, slowest 1% within 20 | **Yes,** 15.1 / 15.5 in both views |
+| Every row recorded; at most a quarter over | From above, yes (2). Close, **no in the minute** (3: depth and scene 5.80); yes in the 20 s run (2) |
+| The same result twice | Yes: `--repeat-check 3600`, 3,600 ticks matched (`out/benchmark-battle-lwx9s34j`); again after the give-way change below (`out/benchmark-battle-fkqs6h69`) |
+| The 50k field, Overlook and Hall show no regression | Yes, see below |
+| LODs made with no hand work | Yes (section 6) |
+| One run at 10,000 | Recorded above |
+
+**The other scenes** (uncapped, as before):
+- **50k field, Fifo, one in five moving** (`out/benchmark-scale-tkes47xd`, three runs): CPU 2.07–2.31 / 2.44–2.77, GPU 7.90–8.18 / 8.76–9.14. Runs with the same settings read 9.2–9.4 / 9.8–10.0 GPU and 2.9–3.8 / 3.2–4.5 CPU before the Characters milestone and 8.9–9.2 / 9.5–9.8 and 3.0–4.1 / 3.3–4.7 after it ([CharactersDesign.md](CharactersDesign.md)), so nothing has regressed since. Section 12's 1.74 and 5.17 were measured with settings it does not record and are not comparable with these. With every object moving (`--animation all`, `out/benchmark-scale-x1bl93z2`): CPU 3.29–3.83 / 3.96–4.66, GPU 8.45–8.71 / 9.8–9.9.
+- **Overlook** (`out/benchmark-showcase-k8j7ag6c`): CPU 0.35–0.41 / 0.48–0.58, GPU 4.76–5.19 / 4.98–5.92, against section 12's 0.46 / 0.60 and 5.63 / 6.55.
+- **Hall:** CPU 0.29–0.34 / 0.43–0.45, GPU 6.18–6.20 / 7.05–7.22, against section 12's 0.31 / 0.39 and 5.78 / 6.57; the Characters milestone's runs read 6.0–6.2 / 6.9–7.0 GPU, so it is in line with them. Overlook against the same runs: 4.9–5.1 / 5.1–5.6.
+
+**Formations in the numbers:** the battle with them repeats exactly (above), and the simulation row stays inside its 3.5 ms in both views at the cap (2.5 to 3.1 on slow frames). Their own cost was not split out.
+
+**Changed on the way:** in the Battle the free camera looks with the middle mouse button, since the right one gives orders (`FreeFly.cpp`).
+
+**Formations by hand** (2026-12-29; laptop, Release, a 1920 × 1080 window, high, GI on, the 75 cap; `out/handcheck-formations-3` to `-5`, driven by a scratch script that sends the window Windows' mouse and key messages and copies its picture).
+- **No order could work: releases picked nothing.** Windows reported a button's release through `SetMouseButtonDown`, which carries the last cursor position but no framebuffer size, and the pick through the drawn frame refuses a frame of size zero. A click selected, since presses carry both, but every order waits for its release and was lost. Now `InputState::ReleaseMouseButton(MouseButtonPress)` gives a release its position as a press has it, and `Win32Window` sends every button-up message through it. A release on focus loss still has no position and picks nothing. macOS and Linux still report releases without one ([PlatformHandoff.md](PlatformHandoff.md), Mouse).
+- **Then every order works.** A click on a unit selects its company, and one left drag took 12 companies in a box. A right-drag forms a front: straight ranks facing away from the camera, with reinforcements joining at the back. A right-click on the ground moves a company at about 1.5 m/s, keeping its width and facing the way it walks. A right-click on an enemy chases it and fights. The middle button looks.
+- **Through a formed block was slow, and the rule that made it so is changed.** In run 3, a 12-company front 50 m wide stood in ranks on its right half in about 50 s, while the left half stood jammed shoulder to shoulder, facing every way, for about two minutes. A company sent out of a formed block was half inside after 31 s and mostly out after 61 s, about 0.3 m/s. Those it pushed more than 0.75 m off their places walked back and, no longer arrived, stopped making way, so they met it head on.
+  - The rule now (`CrowdMovers::MindOthers`): a unit within 2 m of its place makes way for one of its side with further to walk by more than the 0.15 m arrival distance. An arrived unit makes way for any that has not arrived, as before, and one walking back makes way for one passing through.
+  - No comfort gap is kept from one that makes way: it is walked into and pushed aside. Without this, a unit slowing over its last 0.6 m could stand 0.2 m off its place for good, held off by a neighbour standing within the 0.75 m it may be pushed before it walks back. `PhysicsTests`' crowd check found this.
+  - Run 5: a company sent out of a formed block, through the company beside it, is out in about 20 s and in ranks by 30 s. The company it passed through is shoved aside, walks back, and stands in ranks again by 60 s, leaving a clean gap where the first stood. A reinforcement crossing that block took about 45 s; reinforcements keep apart from their own side. A 5-company front stands in ranks by 30 s.
+  - In the same test, the old rule and the new one leave the 12 test units equally near their places, 0.27 m on average.
+- **The look, close up:**
+  - From the front, the ranks are regular and nearly all units face forward. A few inside a block face aside after being pushed.
+  - From above, the files are straight.
+  - A marching company keeps its files and faces the way it walks.
+- **Seen, not changed:**
+  - Places that fall on the rock the close cameras stand on leave units crowding round it.
+  - A left-click on the ground also sent the selection (section 19). From above, a click that missed a unit by a few centimetres, or landed on a moving one, gave an order the player did not mean. **Decided** (owner, 2026-12-29, the recommendation approved): the left button only selects, and a left-click on the ground clears the selection (`BattleCommand.cpp`).
+  - Reinforcements have no name, so the pick log shows an empty label.
+- **Checked after these changes:**
+  - Release builds without warnings and its 24 tests pass, Arena's determinism check among them. Debug builds and its 23 CPU tests pass.
+  - The Battle repeats exactly over 3,600 ticks (`out/benchmark-battle-fkqs6h69`). Its hash, 5cc213a8133a0a02, is new because the rule changes how units walk.
+  - The 20 s run passes in both views, with animation and transforms the two rows over (`out/benchmark-battle-6o8husuw`, table below). The GPU clock was not logged; it was at 64 °C just after.
+
+| Slow 5% / 1%, ms | From above | Close |
+| --- | --- | --- |
+| Frame interval | 15.11 / 15.42 | 15.12 / 15.35 |
+| GPU whole frame | 5.85 / 5.91 | 8.64 / 8.86 |
+| Depth and scene | 2.79 / 2.81 | 4.87 / 5.02 |
+| Simulation | 2.37 / 2.57 | 2.45 / 2.65 |
+| Animation | 1.04 / 1.20 (over) | 1.21 / 1.32 (over) |
+| Transforms and render-world sync | 1.34 / 1.46 (over) | 1.39 / 1.53 (over) |
+| CPU whole frame | 5.12 / 5.50 | 5.48 / 5.84 |
+
+**Decided** (owner, 2026-12-29: "Occlusion culling accepted"): the close view's depth and scene is to be cut by skipping units hidden behind others on the GPU (occlusion culling). This lifts the hold of [GpuDrivenDesign.md](GpuDrivenDesign.md) Q6, which waited for a measurement to miss on GPU time. The two other choices were simpler LODs for crowd units, which changes the look, and accepting the row as recorded.
+
+**Since:** occlusion culling is built and the close minute passes ([section 21](#21-occlusion-culling-2026-12-29)). Open: the owner's joint review.
+
+## 21. Occlusion culling (2026-12-29)
+
+The owner chose this for the close view's depth and scene (section 20, Decided). The way it works is a technical choice, made by business alignment and expandability and recorded as delegated. Hidden units should stop costing triangles. Nothing that can be seen may be left out, not even for one frame, because the look is checked close up.
+
+### How it works: two lists for the camera
+
+1. **Early list.** The camera's culling in the Prepare pass keeps only what the camera drew in the previous frame (a mark per object slot, `Seen`). The depth pass draws this list as before.
+2. **Depth pyramid.** A new compute pass, "Occlusion", reduces that depth to a pyramid of ten levels. Each level halves the last, and each texel keeps the farthest depth under it (reverse-Z: the smallest value). It is built in two dispatches of 16 × 16 threads, five levels each (`DepthPyramid.comp.hlsl`).
+3. **Late list.** The same pass culls the camera again with its own program (`CullLate.comp.hlsl`), into a second list with its own commands (view `LateCameraView`). Every object in the frustum is tested: its box goes through the matrix the depth was drawn with (TAA jitter included). The test widens the box's rectangle on screen by one pixel and takes the finest level on which it spans at most three texels each way, reading up to nine. The object is hidden only when its nearest corner is behind the farthest depth there. A box that crosses the camera's plane counts as seen. A visible object that was not in the early list goes into the late list. The test sets every object's mark for the next frame.
+4. **Late depth.** A new pass, "Late depth", draws the late list into the same depth. The scene pass then shades both lists with its equal-depth test.
+
+Why two lists and not last frame's depth alone: a unit that comes out from behind another is found in the same frame. The pyramid is made of this frame's own depth, so a camera cut, a resized window or the first frame shows everything. A wrong mark costs only time: an object marked seen is drawn early, and one marked unseen is tested late. So slot reuse, a new world or a garbage mark never hide anything.
+
+### What it keeps and what it changes
+
+- **The camera only.** Shadow cascades, local lights, the outline view and GI's voxel copy cull as before, so units hidden from the camera still cast shadows. Outlines are shown through occluders by design (`OutlineVisibility::Always`).
+- **Occluders.** Only what the depth pass draws: opaque meshes, not engine cut-outs or sprites. Cut-outs and sprites are tested like the rest.
+- **Boxes.** The same as frustum culling: a skinned unit's posed box, a material's vertex-offset bound, and the GPU's placed rows (section 18).
+- **Debug views.** Views without the depth prepass (unlit, normals, LODs, voxels) cull as before. The overdraw view now counts only the surfaces that are drawn.
+- **Counts.** `visible_meshes` now counts what is drawn, both lists together. The benchmark checks still hold: the wall layout has nothing hidden, and from above every unit is seen.
+- **Switch.** `--occlusion off` builds the old frame without the two passes, for A/B runs in one build (`RendererConfig::OcclusionCulling`).
+- **Budget.** The Battle's "Depth and scene" row adds "Occlusion" and "Late depth", so the saving is not moved to "Everything else".
+- **Rules.** It needs no Vulkan feature beyond what the renderer already uses: fixed-count commands (GpuDrivenDesign Q4) and no count buffer, so MoltenVK's path stays. The pyramid is a storage buffer, not images, so it takes no bindless elements and needs no mip levels in the render graph.
+- **Hot reload.** The pyramid program is in the GPU scene's reload group with Scatter, Place and Cull, and is checked against its interface.
+
+### Built (2026-12-29)
+
+- **Two culling programs** share `Cull.hlsli`. `Cull.comp.hlsl` culls every view but the late list and only reads the marks; `CullLate.comp.hlsl` culls the late list and writes them. With one program for both, synchronization validation reported a write-after-write between the Prepare pass's dispatches, since it counts a program's write to a buffer against every dispatch of that program.
+- **A barrier between the two Scatter dispatches** (objects, then placements) when both run. Validation found them writing the same rows without one. The gap dates from section 18's placements and is closed here.
+- **The test was tightened once.** The first version read two-by-two texels of the level where the box spans at most two, and from close it left out about 3% (10,742 to about 10,400). Reading up to three by three one level finer leaves out four units in five (below). The one-pixel margin is for lines: the wireframe view lights pixels up to half a pixel away. A quarter-pixel margin was tried and dropped for that view.
+- **An independent review** (the math, the synchronization and the wiring, each finding checked by a second reader) confirmed five problems, all fixed:
+  - the pyramid's level size was written twice; it is now `VulkanGpuScene::PyramidLevelSize`, named by `GpuScene.hlsli`;
+  - three functions had grown past the length rule and are split;
+  - the draw count and the culling time left out the late list;
+  - the benchmark let the two passes go missing even with occlusion on;
+  - two comments were stale.
+- **The benchmark's checks:** the two passes may be missing only with `--occlusion off`, and must then be. Both checks were seen to fail on a run of the wrong kind. The scale check's draw count counts two lists (9 shaded, 15 wireframe).
+
+### Checked
+
+- Release and Debug build without warnings. The 23 CPU tests pass in both.
+- Synchronization validation is clean on the Battle's close view through every F7 view, with occlusion on and off, and on Hall with TAA and with SMAA (`out/occlusion-validate-4`).
+- **The look** (laptop, Release, 2560 × 1440, high, GI on, TAA, the 75 cap):
+  - Still units and a still camera (`out/occlusion-look-3`): with and without occlusion, the pixels more than 16/255 apart are 0.013% of the frame from close and 0.13% from above, which is TAA's noise. The overdraw view shows the same surfaces.
+  - A fixed camera path through still units, stopping at nine places (`out/occlusion-look-6`): the frames match by eye. The differences after a move come from the camera stopping up to two pixels apart, since the keys are held for a time, not a distance.
+  - The camera under the ground: the ground hides everything (158 meshes drawn against 2,653), and the frames match (`out/occlusion-look-7`).
+  - The fighting battle with the camera moving through it (`out/occlusion-look-4`): no holes, and no units popping in.
+- **Left-click** (section 20, Decided): from above, a click on a unit selected its company, a click on the ground cleared the selection, and a second one did nothing (`out/click-check-3`).
+
+### Measured
+
+The A/B: 20 s per view, Release, `--occlusion off` against the default, in the same hour (GPU 1,395 to 1,635 MHz, 74 to 80 °C; `out/benchmark-battle-uqe3mn8x` on, `out/benchmark-battle-ngtmnh5t` off).
+
+| Typical / slow 5%, ms | Close, on | Close, off | From above, on | From above, off |
+| --- | --- | --- | --- | --- |
+| Meshes drawn (typical) | 2,353 | 10,360 | 15,065 | 15,089 |
+| Depth pass | 1.35 / 1.60 | 1.96 / 2.23 | 1.12 / 1.27 | 1.19 / 1.30 |
+| Occlusion + late depth | 0.10 / 0.14 | — | 0.09 / 0.10 | — |
+| Scene pass | 2.24 / 2.60 | 3.12 / 3.51 | 2.08 / 2.32 | 2.20 / 2.39 |
+| Depth and scene row | 3.70 / 4.32 | 5.08 / 5.75 (over) | 3.30 / 3.69 | 3.39 / 3.69 |
+| GPU whole frame | 7.63 / 9.08 | 9.08 / 10.18 | 6.84 / 8.00 | 7.12 / 8.10 |
+
+- From close, occlusion culling draws a quarter of the meshes and takes 1.4 ms off the row on slow frames. From above, where nothing is hidden, it costs nothing measurable.
+- **The other scenes** (`out/benchmark-scale-gvenksek`, `-x57e14le`, `out/benchmark-showcase-fc7pqsxv`): the 50k wall runs at 121 to 127 FPS, against M3's 126.5. The 50k field's GPU frame is 7.56 to 7.88 ms typical, against 7.90 to 8.18 on 2026-12-28. In Overlook and Hall the occlusion pass costs 0.07 ms. Their other differences from 2026-12-28 lie within the spread between runs, with other programs using the GPU.
+- **Warm, three rows over:** in all four 20 s runs, on and off alike, three rows were over: animation, transforms, and either GPU "everything else" or the depth row. The laptop was warm after the look checks, and the CPU rows read 20 to 40% above 2026-12-28's in both. So this is the machine's state, not occlusion culling. A minute run straight after, at 78 to 83 °C, read the same.
+
+**The exit's minute again** (cooled to 62 °C first, 78 °C after; `out/benchmark-battle-qmevmams`):
+
+| Row (slow 5%) | Budget | From above | Close | Close, section 20 |
+| --- | --- | --- | --- | --- |
+| **Frame, slowest 5% / 1%** | 16.6 / 20 | 15.12 / 15.37 | 15.11 / 15.29 | 15.14 / 15.42 |
+| GPU: depth and scene | 5.5 | 2.91 | 3.75 | **5.80** |
+| GPU: everything else | 2.0 | 1.30 | 1.41 | 1.68 |
+| **GPU: whole frame** | 14.0 | 6.12 | 7.60 | 10.16 |
+| CPU: simulation | 3.5 | 2.54 | 2.54 | 3.09 |
+| CPU: animation | 1.0 | **1.05** | **1.24** | **1.84** |
+| CPU: transforms and render-world sync | 1.0 | **1.42** | **1.46** | **1.93** |
+| **CPU: whole frame** | 8.0 | 5.38 | 5.71 | 7.37 |
+| Rows over, of 2 allowed | | 2, passes | 2, passes | **3, misses** |
+
+The close minute now passes the quarter rule: depth and scene is 3.75 on slow frames, 2 ms under its budget, and the GPU's whole frame falls from 10.16 to 7.60. Animation and transforms are the two rows over, as the rule allows. Section 12's exit list is met in both views.
+
+**10,000 units again, recorded only** (`--wide`, 12 s a view, cooled to 63 °C first, 72 °C after; `out/benchmark-battle-01_3kodw`): 69.3 and 69.5 frames a second; the frame's slowest 5% / 1% are 15.13 / 15.37 from above and 15.12 / 15.26 close. From close, depth and scene falls from section 20's 9.81 to 3.99 on slow frames, and the GPU's whole frame from 15.15 to 8.02. The CPU now sets the rate in both views: simulation is 4.40 against 3.5, and the whole CPU frame is 9.08 from above and 9.52 close, against 8.0. So the machine for 10,000 (owner decision 7) is now a question of CPU time, not GPU time.

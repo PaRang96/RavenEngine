@@ -1,4 +1,5 @@
 #include "Core/JobSystem.hpp"
+#include "Raven/Core/Parallel.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +19,9 @@ namespace Raven
 		constexpr std::chrono::microseconds SpinTime{ 20 };
 		// PAUSE instructions between clock reads, so reading the clock stays a small part of the spin.
 		constexpr int PausesPerCheck = 8;
+		// Sleeping workers a parallel loop's caller wakes itself; every worker that takes a job wakes one more while jobs
+		// are left.
+		constexpr std::uint32_t FirstWakes = 2;
 
 		void Pause() noexcept
 		{
@@ -68,33 +72,63 @@ namespace Raven
 			m_Wake.notify_one();
 	}
 
-	void JobSystem::SubmitRange(Function function, void* context, std::uint32_t first, std::uint32_t last)
+	void JobSystem::RunLoop(Loop& loop) noexcept
 	{
+		const Function help = [](void* context, std::uint32_t) noexcept
+		{
+			auto& joined = *static_cast<Loop*>(context);
+			joined.Drain();
+			if (joined.Helpers.fetch_sub(1, std::memory_order_acq_rel) == 1)
+			{
+				joined.Helpers.notify_all();
+				joined.Done.store(true, std::memory_order_release);
+			}
+		};
+		std::uint32_t queued = 0;
 		std::uint32_t sleeping = 0;
 		{
 			std::lock_guard lock(m_Mutex);
-			std::uint32_t index = first;
+			const auto wanted = std::min(loop.Count - 1, GetWorkerCount());
 			try
 			{
-				for (; index < last; ++index)
-					m_Frame.push_back({ function, context, index });
+				for (; queued < wanted; ++queued)
+					m_Frame.push_back({ help, &loop, queued });
 			}
 			catch (...)
 			{
-				// No worker can have taken these while the lock is held.
-				for (; index > first; --index)
-					m_Frame.pop_back();
-				throw;
+				// Out of memory: the helpers queued so far and this thread do the work.
 			}
-			m_FrameQueued.fetch_add(last - first, std::memory_order_release);
+			loop.Helpers.store(queued, std::memory_order_relaxed);
+			m_FrameQueued.fetch_add(queued, std::memory_order_release);
 			sleeping = m_Sleeping;
 		}
-		if (sleeping == 0)
-			return;
-		if (last - first == 1)
+		// The workers wake the rest: each wake-up costs this thread several microseconds.
+		for (auto wake = std::min({ queued, sleeping, FirstWakes }); wake > 0; --wake)
 			m_Wake.notify_one();
-		else
-			m_Wake.notify_all();
+		loop.Drain();
+		// Every index is taken. Helpers still in the queue have nothing left to do, so they leave it.
+		if (queued == 0)
+			return;
+		std::uint32_t unstarted = 0;
+		{
+			std::lock_guard lock(m_Mutex);
+			unstarted = static_cast<std::uint32_t>(std::erase_if(m_Frame,
+				[&](const Item& item) { return item.Context == &loop; }));
+			m_FrameQueued.fetch_sub(unstarted, std::memory_order_relaxed);
+		}
+		if (unstarted != 0 && loop.Helpers.fetch_sub(unstarted, std::memory_order_acq_rel) == unstarted)
+			return;
+		// The rest are finishing their last index, which is usually shorter than going to sleep.
+		for (const auto until = std::chrono::steady_clock::now() + SpinTime;
+			loop.Helpers.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < until;)
+			for (int pause = 0; pause < PausesPerCheck; ++pause)
+				Pause();
+		for (auto left = loop.Helpers.load(std::memory_order_acquire); left != 0;
+			left = loop.Helpers.load(std::memory_order_acquire))
+			loop.Helpers.wait(left, std::memory_order_acquire);
+		// The last helper is between its wake-up and Done for a few instructions at most.
+		while (!loop.Done.load(std::memory_order_acquire))
+			std::this_thread::yield();
 	}
 
 	bool JobSystem::TakeLocked(Item& item, bool background) noexcept
@@ -149,6 +183,7 @@ namespace Raven
 		{
 			Item item;
 			bool background = false;
+			bool more = false;
 			// Physics and layout submit many short jobs in bursts. Spinning briefly before sleeping
 			// catches the next one without an operating-system wake-up (about 20 us on Windows).
 			for (const auto until = std::chrono::steady_clock::now() + SpinTime;
@@ -173,8 +208,15 @@ namespace Raven
 						return;
 					continue;
 				}
+				more = !m_Frame.empty() && m_Sleeping > 0;
 			}
+			if (more)
+				m_Wake.notify_one();
+			const auto start = background ? std::chrono::steady_clock::time_point{} : std::chrono::steady_clock::now();
 			item.Run(item.Context, item.Index);
+			if (!background)
+				m_FrameJobTime.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
 			if (background)
 			{
 				{
@@ -185,5 +227,17 @@ namespace Raven
 				m_Wake.notify_one();
 			}
 		}
+	}
+
+	void ParallelWork::Run(std::uint32_t count, void (*run)(void* context, std::uint32_t index) noexcept, void* context)
+		const noexcept
+	{
+		if (!m_Jobs)
+		{
+			for (std::uint32_t index = 0; index < count; ++index)
+				run(context, index);
+			return;
+		}
+		m_Jobs->ParallelFor(count, [&](std::uint32_t index) noexcept { run(context, index); });
 	}
 }

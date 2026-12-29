@@ -105,6 +105,8 @@ namespace Raven
 		// CPU triangle positions, the full mesh's, share the exact replacement/retirement lifetime of GPU data.
 		std::vector<Vec3> PickVertices;
 		std::vector<std::uint32_t> PickIndices;
+		// A skinned mesh's influences, one per vertex, for picking it in its pose.
+		std::vector<SkinVertex> PickSkin;
 		MeshBounds LocalBounds;
 		// How many palette entries a skinned mesh's vertices name; 0 for a static mesh.
 		std::uint32_t PaletteSize = 0;

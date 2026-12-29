@@ -3,6 +3,7 @@
 #include "Core/JobSystem.hpp"
 #include "Raven/Assets/AssetStore.hpp"
 #include "Raven/Components/AnimatorComponent.hpp"
+#include "Raven/Components/JointAttachmentComponent.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Core/Log.hpp"
@@ -22,26 +23,6 @@ namespace Raven
 		// Characters go to the workers in runs, a few per thread, as poses do.
 		constexpr std::uint32_t RunsPerThread = 4;
 
-		// The inverse of an affine transform, or nothing for one that flattens a mesh, which draws nothing anyway.
-		std::optional<Mat4> TryInverseAffine(const Mat4& matrix) noexcept
-		{
-			Mat4 inverseTranspose;
-			if (!TryNormalMatrix(matrix, inverseTranspose))
-				return std::nullopt;
-			Mat4 result = Mat4::Identity();
-			for (std::size_t row = 0; row < 3; ++row)
-			{
-				float moved = 0.0f;
-				for (std::size_t column = 0; column < 3; ++column)
-				{
-					result(row, column) = inverseTranspose(column, row);
-					moved += result(row, column) * matrix(column, 3);
-				}
-				result(row, 3) = -moved;
-			}
-			return result;
-		}
-
 		std::uint64_t HashPlacement(const Mat4& matrix) noexcept
 		{
 			std::uint64_t hash = 0xcbf29ce484222325ull;
@@ -59,6 +40,14 @@ namespace Raven
 			return std::memcmp(&left, &right, sizeof(left)) == 0;
 		}
 
+		// The entity's component in `pool`, or null.
+		template<typename T>
+		const T* Find(const ECS::Detail::PoolView& pool, ECS::Entity entity) noexcept
+		{
+			const auto dense = pool.Find(entity);
+			return dense != ECS::Detail::PoolView::NoIndex && pool.Entities[dense] == entity ? &pool.At<const T>(dense) : nullptr;
+		}
+
 		// The simplest LOD that strays no farther than `error`.
 		std::uint32_t PickLod(const ModelSkin& skin, float error) noexcept
 		{
@@ -69,7 +58,7 @@ namespace Raven
 		}
 	}
 
-	void SkinnedMeshes::Gather(const Scene& scene, const ECS::Registry& registry, std::span<const PoseStore::Posed> characters,
+	void SkinnedMeshes::Gather(const Scene& scene, const Pools& pools, std::span<const PoseStore::Posed> characters,
 		Run& run) const
 	{
 		for (const auto& posed : characters)
@@ -83,7 +72,7 @@ namespace Raven
 			{
 				const auto& node = scene.m_Nodes[run.Walk.back()];
 				run.Walk.pop_back();
-				if (const auto* mesh = registry.TryGet<ECS::StaticMeshComponent>(node.Entity); mesh && mesh->Mesh.IsValid())
+				if (const auto* mesh = Find<ECS::StaticMeshComponent>(pools.Meshes, node.Entity); mesh && mesh->Mesh.IsValid())
 				{
 					auto& last = run.Last;
 					if (!last.Lease || !(last.Asset == mesh->Mesh.Id))
@@ -92,7 +81,7 @@ namespace Raven
 						last.Lease = scene.FindAsset(mesh->Mesh.Id);
 					}
 					if (last.Lease && last.Lease->GetSkin())
-						AddMesh(scene, registry, posed, node.Entity, *last.Lease, run);
+						AddMesh(scene, pools, posed, node.Entity, *last.Lease, run);
 					else
 						run.Carried.push_back(node.Entity);
 				}
@@ -100,15 +89,15 @@ namespace Raven
 				{
 					const auto entity = scene.m_Nodes[child].Entity;
 					// A child without a transform is not placed by this character, and another character poses its own.
-					if (registry.TryGet<ECS::TransformComponent>(entity) &&
-						!registry.TryGet<ECS::AnimatorComponent>(entity))
+					if (Find<ECS::TransformComponent>(pools.Transforms, entity) &&
+						!Find<ECS::AnimatorComponent>(pools.Animators, entity))
 						run.Walk.push_back(child);
 				}
 			}
 		}
 	}
 
-	void SkinnedMeshes::AddMesh(const Scene& scene, const ECS::Registry& registry, const PoseStore::Posed& posed, ECS::Entity entity,
+	void SkinnedMeshes::AddMesh(const Scene& scene, const Pools& pools, const PoseStore::Posed& posed, ECS::Entity entity,
 		const AssetLease& lease, Run& run) const
 	{
 		const auto& skin = lease.GetSkin();
@@ -127,14 +116,22 @@ namespace Raven
 		if (bound && !bound->Result)
 			return;
 		// Most of a character's nodes are joints without meshes, so only a mesh composes its way up to the character.
-		const auto* local = entity == posed.Entity ? nullptr : registry.TryGet<ECS::TransformComponent>(entity);
-		const bool direct = local && scene.FindNode(entity)->Parent == posed.Entity;
+		const auto* local = entity == posed.Entity ? nullptr : Find<ECS::TransformComponent>(pools.Transforms, entity);
+		// What a joint holds is placed by the joint too, which moves every frame.
+		const bool direct = local && scene.FindNode(entity)->Parent == posed.Entity &&
+			!Find<ECS::JointPlaceComponent>(pools.Places, entity);
 		if (!direct || !last.Placed || !SameTransform(*local, last.Local))
 		{
 			Mat4 toModel = Mat4::Identity();
 			for (auto at = entity; !(at == posed.Entity); at = scene.FindNode(at)->Parent)
-				toModel = registry.TryGet<ECS::TransformComponent>(at)->GetMatrix() * toModel;
-			last.ModelToMesh = TryInverseAffine(toModel);
+			{
+				toModel = Find<ECS::TransformComponent>(pools.Transforms, at)->GetMatrix() * toModel;
+				if (const auto* place = Find<ECS::JointPlaceComponent>(pools.Places, at))
+					toModel = place->Joint * toModel;
+			}
+			// One that flattens the mesh draws nothing anyway.
+			Mat4 inverse;
+			last.ModelToMesh = TryInverseAffine(toModel, inverse) ? std::optional(inverse) : std::nullopt;
 			last.Placement = last.ModelToMesh ? HashPlacement(*last.ModelToMesh) : 0;
 			last.Placed = direct;
 			if (direct)
@@ -218,7 +215,7 @@ namespace Raven
 
 	void SkinnedMeshes::Share(std::span<Run> runs, SkinFrame& frame)
 	{
-		++m_Frame;
+		frame.Number = ++m_Frame;
 		frame.Wearers.clear();
 		// Every place first learns the nearest character that shows it, then the missing skins are posed once.
 		for (auto& run : runs)
@@ -270,7 +267,8 @@ namespace Raven
 			const auto& place = m_Places[index];
 			auto& shared = frame.Shared[index];
 			const bool filled = shared.Id == place.Id && shared.Filled;
-			shared = { place.Id, place.Mesh, place.FirstLod, place.VertexCount, 0, 0, place.Bounds, filled };
+			shared = { place.Id, place.Mesh, place.FirstLod, place.VertexCount, 0, 0, place.Bounds, filled,
+				filled ? std::move(shared.Pose) : std::vector<SkinMatrix>() };
 		}
 		for (const auto& run : runs)
 			for (const auto& wear : run.Wears)
@@ -282,8 +280,9 @@ namespace Raven
 				shared.FirstMatrix = static_cast<std::uint32_t>(frame.Matrices.size());
 				shared.MatrixCount = static_cast<std::uint32_t>(skin.Palette.size());
 				frame.Matrices.resize(frame.Matrices.size() + skin.Palette.size());
-				shared.Bounds = PoseSkin(skin, *wear.Mesh.Bound->Result, wear.Mesh.Joints, wear.Mesh.ModelToMesh,
-					std::span(frame.Matrices).subspan(shared.FirstMatrix));
+				const auto matrices = std::span(frame.Matrices).subspan(shared.FirstMatrix);
+				shared.Bounds = PoseSkin(skin, *wear.Mesh.Bound->Result, wear.Mesh.Joints, wear.Mesh.ModelToMesh, matrices);
+				shared.Pose.assign(matrices.begin(), matrices.end());
 				m_Places[wear.Place].Bounds = shared.Bounds;
 			}
 	}
@@ -337,9 +336,13 @@ namespace Raven
 		}
 	}
 
-	void SkinnedMeshes::Update(const Scene& scene, const ECS::Registry& registry, const PoseStore& poses, SkinFrame& frame,
+	void SkinnedMeshes::Update(const Scene& scene, ECS::Registry& registry, const PoseStore& poses, SkinFrame& frame,
 		JobSystem* workers)
 	{
+		const Pools pools{ registry.GetPool(ECS::ComponentTraits<ECS::StaticMeshComponent>::Info),
+			registry.GetPool(ECS::ComponentTraits<ECS::TransformComponent>::Info),
+			registry.GetPool(ECS::ComponentTraits<ECS::AnimatorComponent>::Info),
+			registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info) };
 		std::swap(m_PreviousMeshes, frame.Meshes);
 		std::swap(m_PreviousMatrices, frame.Matrices);
 		for (auto& [key, binding] : m_Bindings)
@@ -372,7 +375,7 @@ namespace Raven
 			const auto last = static_cast<std::uint32_t>(std::uint64_t{ count } * (index + 1) / runs);
 			try
 			{
-				Gather(scene, registry, characters.subspan(first, last - first), run);
+				Gather(scene, pools, characters.subspan(first, last - first), run);
 			}
 			catch (...)
 			{

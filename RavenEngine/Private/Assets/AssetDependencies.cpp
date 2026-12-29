@@ -1,5 +1,6 @@
 #include "Assets/AssetDependencies.hpp"
 
+#include "Animation/AnimationGraph.hpp"
 #include "Assets/AssetKinds.hpp"
 #include "Audio/SoundEvent.hpp"
 #include "Renderer/MaterialFile.hpp"
@@ -45,6 +46,12 @@ namespace Raven
 	{
 		for (const auto& clip : event.Clips)
 			visit(clip, AssetKind::Audio);
+	}
+
+	void ExpandGraphClips(const AnimationGraph& graph, const std::function<void(AssetId, AssetKind)>& visit)
+	{
+		for (const auto& clip : graph.Clips)
+			visit(clip, AssetKind::Animation);
 	}
 
 	void ExpandMaterialDependencies(const MaterialDefinition& material, const std::function<void(AssetId, AssetKind)>& visit)

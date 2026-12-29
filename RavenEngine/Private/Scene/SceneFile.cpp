@@ -700,6 +700,13 @@ namespace Raven
 					const auto element = field.Size / count;
 					const auto* value = component.Values.data() + component.FieldOffset(index) + row * field.Size;
 					out += " |";
+					// Text, up to the 0 that ends it.
+					if (kind.Kind == FieldKind::Char && count > 1)
+					{
+						const auto* text = reinterpret_cast<const char*>(value);
+						out += ' ' + Quote({ text, std::find(text, text + count, '\0') });
+						continue;
+					}
 					for (std::uint32_t item = 0; item < count; ++item)
 						WriteElement(out, kind, value + item * element, element);
 				}
@@ -802,6 +809,14 @@ namespace Raven
 					auto& column = columns[index];
 					const auto start = column.size();
 					column.resize(start + field.Size);
+					if (field.Kind == FieldKind::Char && count > 1)
+					{
+						const auto characters = tokens.Next();
+						if (characters.size() > count)
+							Malformed("text longer than its field holds in line: " + std::string(line));
+						std::memcpy(column.data() + start, characters.data(), characters.size());
+						continue;
+					}
 					for (std::uint32_t item = 0; item < count; ++item)
 						ReadElement(tokens, *FindKind(field.Kind), column.data() + start + item * element, element);
 				}

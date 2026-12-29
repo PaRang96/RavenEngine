@@ -77,8 +77,10 @@ namespace Raven
 			std::uint32_t layers = ECS::AllPhysicsLayers) const override;
 		RAVEN_API std::optional<PhysicsHit> CastShape(const PhysicsShape& shape, Vec3 direction, float maxDistance,
 			std::uint32_t layers = ECS::AllPhysicsLayers) const override;
+		RAVEN_API std::span<const ECS::Entity> Overlap(ECS::Entity collider,
+			std::uint32_t layers = ECS::AllPhysicsLayers, QuerySensors sensors = QuerySensors::Skip) const override;
 		RAVEN_API std::span<const ECS::Entity> Overlap(const PhysicsShape& shape,
-			std::uint32_t layers = ECS::AllPhysicsLayers) const override;
+			std::uint32_t layers = ECS::AllPhysicsLayers, QuerySensors sensors = QuerySensors::Skip) const override;
 		RAVEN_API std::span<const UnitHit> FindNearestUnits(std::span<const UnitSearch> searches) const override;
 		RAVEN_API UnitsInRange FindUnitsInRange(std::span<const UnitSearch> searches) const override;
 		RAVEN_API std::optional<float> GetGroundHeight(float x, float y) const override;

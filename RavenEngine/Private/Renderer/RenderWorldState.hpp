@@ -23,6 +23,7 @@ namespace Raven
 	{
 		class Registry;
 	}
+	class TransformInterpolator;
 
 	// GPU record of one object slot (docs/GpuDrivenDesign.md, G2). Shaders/GpuScene.hlsli mirrors it.
 	struct GpuObjectData
@@ -47,6 +48,40 @@ namespace Raven
 	static_assert(std::is_trivially_copyable_v<GpuObjectData>);
 	static_assert(sizeof(GpuObjectData) == 128);
 	static_assert(offsetof(GpuObjectData, Group) == 112);
+
+	// Where an object is drawn while an entity at or above it moves between two steps (docs/CrowdsDesign.md,
+	// section 18): Place.comp.hlsl writes its record's rows as that entity's motion, blended by the frame, times the
+	// offset rows. Shaders/GpuScene.hlsli mirrors it.
+	struct GpuObjectPlacement
+	{
+		static constexpr std::uint32_t NoMotion = 0xffffffffu;
+		// The object's rows relative to the moving entity: the transforms and joint places between them, and a sprite's
+		// size and pivot.
+		std::array<Vec4, 3> OffsetRows{ Vec4{ 1, 0, 0, 0 }, Vec4{ 0, 1, 0, 0 }, Vec4{ 0, 0, 1, 0 } };
+		// The motion it follows, or NoMotion: the record's rows are then drawn as they are.
+		std::uint32_t Motion = NoMotion;
+		// RAVEN_PLACEMENT_* bits (Shaders/Raven/Limits.hlsli): a sprite keeps its texture rectangle in place of the
+		// normal matrix.
+		std::uint32_t Flags = 0;
+		// The held joint (RenderWorld::SetHeld) between the motion and the offset, or NoMotion for none.
+		std::uint32_t Joint = NoMotion;
+		std::uint32_t Padding = 0;
+	};
+
+	static_assert(std::is_trivially_copyable_v<GpuObjectPlacement>);
+	static_assert(sizeof(GpuObjectPlacement) == 64);
+	static_assert(offsetof(GpuObjectPlacement, Motion) == 48 && offsetof(GpuObjectPlacement, Joint) == 56);
+	inline constexpr std::uint32_t GpuPlacementSprite = 1;
+
+	// One moving entity's world at the start and the end of the latest step. Shaders/GpuScene.hlsli mirrors it.
+	struct GpuMotion
+	{
+		std::array<Vec4, 3> FromRows{};
+		std::array<Vec4, 3> ToRows{};
+	};
+
+	static_assert(std::is_trivially_copyable_v<GpuMotion>);
+	static_assert(sizeof(GpuMotion) == 96);
 
 	// GPU record of one material (docs/RenderingContentDesign.md, B0 contract 1). Shaders/GpuScene.hlsli
 	// mirrors it.
@@ -104,7 +139,8 @@ namespace Raven
 	static_assert(GpuMaterialLit == RAVEN_MATERIAL_LIT && GpuMaterialCutout == RAVEN_MATERIAL_CUTOUT &&
 		GpuObjectHidden == RAVEN_OBJECT_HIDDEN && GpuObjectNonFinite == RAVEN_OBJECT_NON_FINITE &&
 		GpuObjectNoShadow == RAVEN_OBJECT_NO_SHADOW && GpuObjectShadowOnly == RAVEN_OBJECT_SHADOW_ONLY &&
-		GpuObjectSkinned == RAVEN_OBJECT_SKINNED && GpuObjectNoBounce == RAVEN_OBJECT_NO_BOUNCE);
+		GpuObjectSkinned == RAVEN_OBJECT_SKINNED && GpuObjectNoBounce == RAVEN_OBJECT_NO_BOUNCE &&
+		GpuPlacementSprite == RAVEN_PLACEMENT_SPRITE);
 
 	// The key of a material without a file: the entity's inline MaterialComponent values. The color is
 	// compared by its bits, so equal values share an entry.
@@ -244,6 +280,61 @@ namespace Raven
 		std::vector<GpuObjectData> Objects;
 		std::vector<ECS::Entity> Entities;
 		std::vector<ObjectSource> Sources;
+		// Where each slot is drawn while something above it moves (docs/CrowdsDesign.md, section 18), parallel to Objects.
+		std::vector<GpuObjectPlacement> Placements;
+		std::vector<std::uint32_t> DirtyPlacements;
+		std::vector<std::uint8_t> PlacementDirtyFlags;
+		// The moving entities' two steps, in slots that stay put; a free slot has a null entity. Any change bumps the
+		// revision, and the renderer then uploads them whole.
+		std::vector<GpuMotion> Motions;
+		std::vector<ECS::Entity> MotionEntities;
+		std::vector<std::uint32_t> FreeMotions;
+		// Per entity index, its motion slot or NoSlot.
+		std::vector<std::uint32_t> MotionOfIndex;
+		std::uint64_t MotionsRevision = 0;
+		// What SetMotion gave: the entities that move between steps (null while nothing does), and how far the frame is
+		// between the two.
+		const TransformInterpolator* Moving = nullptr;
+		std::uint64_t MovingRevision = ~0ull;
+		// The interpolator's members the roots were found for.
+		std::uint64_t MembersSeen = ~0ull;
+		float Alpha = 1.0f;
+		// What SetHeld gave, the revision the motions were found for, and per entity index its held position or NoSlot.
+		// The joints are copied for the renderer on every Sync.
+		std::span<const ECS::Entity> HeldEntities;
+		std::span<const Mat4> HeldInput;
+		std::uint64_t HeldRevision = 0;
+		std::uint64_t HeldSeen = ~0ull;
+		std::vector<std::uint32_t> HeldOfIndex;
+		std::vector<std::uint32_t> HeldIndices;
+		std::vector<Mat4> HeldJoints;
+		// Per entity index, the interpolator entry the motions were last found with, or NoSlot; and the indices set.
+		std::vector<std::uint32_t> EntryOfIndex;
+		std::vector<std::uint32_t> EntryIndices;
+		// Kept between Syncs, so a steady scene allocates nothing: the live motion slots, which motion slots were met, and
+		// each worker run's placement changes.
+		std::vector<std::uint32_t> RootScratch;
+		std::vector<std::uint8_t> SeenScratch;
+		struct PlacementChanges
+		{
+			std::vector<std::uint32_t> Placed;
+			std::vector<std::uint32_t> Released;
+			bool Failed = false;
+		};
+		std::vector<PlacementChanges> ChangeScratch;
+		// Every slot's root is found again only after a rebuild, or when the scene no longer keeps who was linked elsewhere
+		// since the last Sync (RelinkedSeen); otherwise only the slots listed here: new ones, those at or below a moving
+		// entity that came, went or was linked elsewhere, and those held somewhere else. A slot may be listed twice.
+		bool RootsStale = true;
+		std::uint64_t RelinkedSeen = 0;
+		std::vector<std::uint32_t> FindSlots;
+		std::vector<std::uint32_t> FindWalk;
+		// Each held entity's position before the held list changed, and which entities were held.
+		std::vector<std::uint32_t> HeldBeforeOfIndex;
+		std::vector<std::uint32_t> HeldBeforeIndices;
+		// SetMovedUnstamped for this Sync, and whether it was set for the last one.
+		bool MovedUnstamped = false;
+		bool MovedUnstampedBefore = false;
 		// Mesh slot and sprite slot per entity index, or NoSlot: an entity may have both.
 		std::vector<std::uint32_t> SlotOfIndex;
 		std::vector<std::uint32_t> SpriteSlotOfIndex;
@@ -321,6 +412,9 @@ namespace Raven
 		// The entities SkinOfIndex names, and those it named before; both kept so a steady scene allocates nothing.
 		std::vector<ECS::Entity> SkinnedEntities;
 		std::vector<ECS::Entity> SkinnedBefore;
+		// Per entity index, 1 while a character carries its mesh without a skin (SkinWearer::NoSkin), as of the last Sync:
+		// such an object keeps its group and flags from frame to frame, and RegroupSkins passes it by.
+		std::vector<std::uint8_t> CarriedOfIndex;
 
 		void MarkDirty(std::uint32_t slot)
 		{
@@ -330,6 +424,16 @@ namespace Raven
 				return;
 			Dirty.push_back(slot);
 			DirtyFlags[slot] = 1;
+		}
+
+		void MarkPlacementDirty(std::uint32_t slot)
+		{
+			if (slot >= PlacementDirtyFlags.size())
+				PlacementDirtyFlags.resize(Placements.size(), 0);
+			if (PlacementDirtyFlags[slot])
+				return;
+			DirtyPlacements.push_back(slot);
+			PlacementDirtyFlags[slot] = 1;
 		}
 
 		void MarkMaterialDirty(std::uint32_t slot)
@@ -349,6 +453,10 @@ namespace Raven
 				if (slot < DirtyFlags.size())
 					DirtyFlags[slot] = 0;
 			Dirty.clear();
+			for (const auto slot : DirtyPlacements)
+				if (slot < PlacementDirtyFlags.size())
+					PlacementDirtyFlags[slot] = 0;
+			DirtyPlacements.clear();
 			for (const auto slot : DirtyMaterials)
 				if (slot < MaterialDirtyFlags.size())
 					MaterialDirtyFlags[slot] = 0;

@@ -253,6 +253,7 @@ namespace Raven
 		auto previous = std::exchange(m_Play, std::move(world));
 		m_Session.SetPlayWorld(m_Play.get());
 		previous.reset();
+		m_AnimationPreview.Stop();
 		m_PlayStarted = start;
 		Log(LogLevel::Info, std::format("Playing a copy of '{}' ({} entities, copied in {:.1f} ms); Ctrl+F8 stops, Shift+F8 "
 			"plays a fresh copy", SceneName(m_Session), entities, MillisecondsSince(start)));

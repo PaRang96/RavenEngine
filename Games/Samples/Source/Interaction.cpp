@@ -23,6 +23,9 @@ namespace Samples
 			bool changed = false;
 			for (const auto& pick : picks)
 			{
+				// A left press collects; releases and the right button do nothing here.
+				if (pick.Button != MouseButton::Left || pick.Released)
+					continue;
 				auto* pickup = scene.TryGet<PickupComponent>(pick.Entity);
 				if (!pickup || pickup->Collected)
 					continue;
@@ -75,7 +78,7 @@ namespace Samples
 			for (const auto& pick : context.Picks)
 			{
 				auto* state = scene.TryGet<SwitchComponent>(pick.Entity);
-				if (!state)
+				if (!state || pick.Button != MouseButton::Left || pick.Released)
 					continue;
 				state->Active = !state->Active;
 				++attempt.SwitchActivations;

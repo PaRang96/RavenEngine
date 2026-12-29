@@ -82,5 +82,8 @@ namespace Raven
 		// Pixels a mesh's simpler LOD may stray from the full mesh on screen (docs/CrowdsDesign.md, CR2), in place of the
 		// quality tier's; 0 draws every mesh in full, to compare with.
 		std::optional<float> LodError;
+		// Whether the camera leaves out what the depth it has drawn hides (docs/CrowdsDesign.md, section 21). Off draws
+		// every mesh in the frustum, without the passes that test them, to compare with.
+		bool OcclusionCulling = true;
 	};
 }

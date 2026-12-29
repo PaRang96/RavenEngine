@@ -405,8 +405,9 @@ namespace Raven
 		  m_FrameLayout(m_Device),
 		  m_Timeline(m_Device),
 		  m_Uploads(m_Device, m_PhysicalDevice, m_Timeline),
-		  m_GpuScene(m_Device, m_Timeline,
-			  m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Cull)),
+		  m_GpuScene(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
+			  { m_Shaders.Get(ShaderProgram::Scatter), m_Shaders.Get(ShaderProgram::Place), m_Shaders.Get(ShaderProgram::Cull),
+				  m_Shaders.Get(ShaderProgram::CullLate), m_Shaders.Get(ShaderProgram::DepthPyramid) }),
 		  m_Skinning(m_Device, m_Timeline, m_MeshPool, m_Shaders.Get(ShaderProgram::Skinning)),
 		  m_DepthRange(m_Device, m_Timeline, m_TextureDescriptors.GetBindlessLayout(),
 			  m_Shaders.Get(ShaderProgram::DepthRange)),
@@ -695,8 +696,9 @@ namespace Raven
 		publish("GPU scene", compute, [&](VulkanPipelineSwaps& swaps)
 		{
 			m_Skinning.PreparePipeline(WordsOf(m_Shaders, compute, ShaderProgram::Skinning), swaps);
-			m_GpuScene.ReplacePipelines(WordsOf(m_Shaders, compute, ShaderProgram::Scatter),
-				WordsOf(m_Shaders, compute, ShaderProgram::Cull));
+			m_GpuScene.ReplacePipelines({ WordsOf(m_Shaders, compute, ShaderProgram::Scatter),
+				WordsOf(m_Shaders, compute, ShaderProgram::Place), WordsOf(m_Shaders, compute, ShaderProgram::Cull),
+				WordsOf(m_Shaders, compute, ShaderProgram::CullLate), WordsOf(m_Shaders, compute, ShaderProgram::DepthPyramid) });
 		});
 		publish("Debug line", debugLines, [&](VulkanPipelineSwaps&)
 		{
@@ -1244,10 +1246,13 @@ namespace Raven
 				m_Probes.Forget(box.Min, box.Max);
 		if (metrics)
 		{
-			// Indirect commands and the blended draw; the wireframe view draws the mesh commands twice.
+			// Indirect commands and the blended draw; the wireframe view draws the mesh commands twice, and a frame that
+			// culls by occlusion draws the camera's commands once for each of its two lists (docs/CrowdsDesign.md,
+			// section 21).
 			const auto meshes = m_GpuScene.GetDrawCount() - m_GpuScene.GetSpriteCommandCount();
-			metrics->DrawCalls = meshes * (m_View == RenderView::Wireframe ? 2 : 1) + m_GpuScene.GetSpriteCommandCount() +
-				(m_GpuScene.GetBlendedCount() != 0 ? 1 : 0);
+			const std::uint32_t lists = m_Renderer && m_Renderer->Occludes(m_View) ? 2 : 1;
+			metrics->DrawCalls = lists * (meshes * (m_View == RenderView::Wireframe ? 2 : 1) +
+				m_GpuScene.GetSpriteCommandCount()) + (m_GpuScene.GetBlendedCount() != 0 ? 1 : 0);
 		}
 	}
 

@@ -6,6 +6,7 @@
 #include "Raven/Components/AnimatorComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
 #include "Raven/Scene/Scene.hpp"
+#include "Renderer/PosedSkins.hpp"
 
 #include <stdexcept>
 
@@ -16,6 +17,7 @@ namespace Raven
 		// Metres: a joint's cross is visible beside a human-sized character without hiding its bones.
 		constexpr float JointAxisLength = 0.04f;
 		constexpr std::uint32_t BoneColor = PackDebugColor(1.0f, 0.85f, 0.2f);
+		constexpr std::uint32_t BoundsColor = PackDebugColor(0.3f, 0.8f, 0.9f);
 		constexpr std::uint32_t AxisColors[3] = { PackDebugColor(1.0f, 0.2f, 0.2f), PackDebugColor(0.2f, 1.0f, 0.2f),
 			PackDebugColor(0.3f, 0.5f, 1.0f) };
 
@@ -74,5 +76,28 @@ namespace Raven
 		for (const auto& posed : poses.GetPosed())
 			if (const auto* world = scene.FindComponent<ECS::WorldTransformComponent>(posed.Entity))
 				AddSkeletonLines(**posed.Skeleton, posed.Joints, world->World, lines);
+	}
+
+	void AddSkinBounds(const Scene& scene, const PosedSkins& skins, std::vector<DebugLineVertex>& lines)
+	{
+		for (const auto& skin : skins.GetSkins())
+		{
+			const auto* placed = scene.FindComponent<ECS::WorldTransformComponent>(skin.Entity);
+			if (!placed)
+				continue;
+			const auto corner = [&](int index)
+			{
+				const auto& half = skin.Bounds.HalfExtent;
+				return Point(placed->World, skin.Bounds.Center + Vec3{ index & 1 ? half.X : -half.X, index & 2 ? half.Y : -half.Y,
+					index & 4 ? half.Z : -half.Z });
+			};
+			for (int from = 0; from < 8; ++from)
+				for (const int axis : { 1, 2, 4 })
+					if ((from & axis) == 0)
+					{
+						lines.push_back({ corner(from), BoundsColor });
+						lines.push_back({ corner(from | axis), BoundsColor });
+					}
+		}
 	}
 }

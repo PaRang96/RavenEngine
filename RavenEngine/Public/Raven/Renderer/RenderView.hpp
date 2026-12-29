@@ -24,7 +24,8 @@ namespace Raven
 		// The surface's roughness and metalness after its maps and decals, black 0 and white 1 (V10, T14).
 		Roughness,
 		Metallic,
-		// How many surfaces cover each pixel, hidden ones included, as a color scale (V10, T14).
+		// How many surfaces cover each pixel, hidden ones that culling keeps included, as a color scale (V10, T14); occlusion
+		// culling leaves out meshes the depth hides (docs/CrowdsDesign.md, section 21).
 		Overdraw,
 		// The voxel copy GI traces through, each voxel's colour shaded by its face (docs/GlobalIlluminationDesign.md,
 		// T8, G1). Needs the fragmentStoresAndAtomics device feature.

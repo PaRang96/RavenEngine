@@ -33,6 +33,13 @@ namespace Raven
 		struct PoseWriter final : acl::track_writer
 		{
 			JointPose* Poses = nullptr;
+			// Per joint, whether it is wanted; null for all of them.
+			const std::uint8_t* Wanted = nullptr;
+
+			constexpr bool Skips(std::uint32_t track) const { return Wanted && Wanted[track] == 0; }
+			constexpr bool skip_track_rotation(std::uint32_t track) const { return Skips(track); }
+			constexpr bool skip_track_translation(std::uint32_t track) const { return Skips(track); }
+			constexpr bool skip_track_scale(std::uint32_t track) const { return Skips(track); }
 
 			void RTM_SIMD_CALL write_rotation(std::uint32_t track, rtm::quatf_arg0 rotation)
 			{
@@ -144,13 +151,15 @@ namespace Raven
 		return output;
 	}
 
-	void CompressedClip::Sample(float time, std::span<JointPose> poses) const
+	void CompressedClip::Sample(float time, std::span<JointPose> poses, std::span<const std::uint8_t> wanted) const
 	{
 		if (Empty())
 			throw std::logic_error("CompressedClip::Sample: the clip is empty");
 		if (poses.size() != Joints)
 			throw std::invalid_argument("CompressedClip::Sample: " + std::to_string(poses.size()) + " poses for " +
 				std::to_string(Joints) + " joints");
+		if (!wanted.empty() && wanted.size() != Joints)
+			throw std::invalid_argument("CompressedClip::Sample: the wanted joints are not the clip's");
 
 		// Raven's frames sit 1/ClipSampleRate apart except the last, which sits at the clip's end; ACL's are all even. Time
 		// inside the last interval is stretched onto ACL's last even interval, so both interpolate between the same frames.
@@ -173,6 +182,7 @@ namespace Raven
 		context.seek(static_cast<float>(seconds), acl::sample_rounding_policy::none);
 		PoseWriter writer;
 		writer.Poses = poses.data();
+		writer.Wanted = wanted.empty() ? nullptr : wanted.data();
 		context.decompress_tracks(writer);
 	}
 }

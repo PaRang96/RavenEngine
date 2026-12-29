@@ -1,3 +1,4 @@
+#include "Animation/AnimationGraph.hpp"
 #include "Audio/SoundEvent.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Renderer/Shaders/ShaderLibrary.hpp"
@@ -103,7 +104,8 @@ namespace Raven
 			selected.push_back({ &*found, std::move(bytes) });
 		}
 
-		// A sound event plays its clips and a material samples its textures, so the player needs them too.
+		// A sound event and an animation graph play their clips and a material samples its textures, so the player
+		// needs them too.
 		for (const auto& id : std::set<AssetId>(requiredAssets))
 		{
 			const auto& record = project.Catalog.Get(id);
@@ -112,6 +114,8 @@ namespace Raven
 				ExpandSoundClips(ParseSoundEvent(Files::ReadBinary(path, 1024 * 1024), path), require);
 			else if (record.Kind == AssetKind::Material)
 				ExpandMaterialDependencies(ParseMaterial(Files::ReadBinary(path, 1024 * 1024), path), require);
+			else if (record.Kind == AssetKind::AnimationGraph)
+				ExpandGraphClips(ParseAnimationGraph(Files::ReadBinary(path, 1024 * 1024), path), require);
 		}
 
 		// raven-project 3 with a generated index (docs/RenderingContentDesign.md, B0 contract 9): the
