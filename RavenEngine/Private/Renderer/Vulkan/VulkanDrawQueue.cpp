@@ -31,7 +31,7 @@ namespace Raven
 	}
 
 	void BuildVulkanDrawQueue(VulkanDrawQueue& queue, const Mat4& view, const Mat4& projection,
-		const SceneLighting& lighting, const ShadowSettings& shadows, bool depthClamp, std::optional<ShadowFit> fit,
+		const SceneLighting& lighting, const ShadowSettings& shadows, bool depthClamp, std::optional<ShadowSpan> span,
 		const VulkanTemporalView& temporal, float seconds, float delta)
 	{
 		lighting.Validate();
@@ -60,7 +60,7 @@ namespace Raven
 		auto settings = shadows;
 		if (!(lighting.SunIlluminance > 0.0f))
 			settings.Cascades = 0;
-		queue.Shadows = ComputeShadowCascades(view, projection, direction, settings, depthClamp, fit);
+		queue.Shadows = ComputeShadowCascades(view, projection, direction, settings, depthClamp, span);
 		auto& frame = queue.Frame;
 		const auto& cascades = queue.Shadows;
 		for (std::uint32_t index = 0; index < MaxShadowCascades; ++index)

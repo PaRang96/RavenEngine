@@ -65,6 +65,11 @@
 #define RAVEN_LIGHT_SPOT 2
 #define RAVEN_LIGHT_RECT 3
 
+// Ambient occlusion's noise tile (docs/VisualQualityDesign.md, V7): the trace takes its slice and step offsets from the
+// texel's place in a tile this many texels on a side, and the blur averages a window of the same size, which holds every
+// place in the tile once. Odd, so the window has a centre; HLSL only.
+#define RAVEN_AMBIENT_TILE 5
+
 // Texels along each side of a local light's shadow tile (V6b).
 #define RAVEN_LOCAL_SHADOW_TILE 512
 // Frame view indices from here on draw a local light's shadow tile: the index less this one (V6b).

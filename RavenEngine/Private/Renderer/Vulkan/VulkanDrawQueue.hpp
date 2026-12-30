@@ -78,6 +78,6 @@ namespace Raven
 	// cluster slices).
 	void BuildVulkanDrawQueue(VulkanDrawQueue& queue, const Mat4& view, const Mat4& projection,
 		const SceneLighting& lighting = {}, const ShadowSettings& shadows = {}, bool depthClamp = false,
-		std::optional<ShadowFit> fit = std::nullopt, const VulkanTemporalView& temporal = {}, float seconds = 0.0f,
+		std::optional<ShadowSpan> span = std::nullopt, const VulkanTemporalView& temporal = {}, float seconds = 0.0f,
 		float delta = 0.0f);
 }

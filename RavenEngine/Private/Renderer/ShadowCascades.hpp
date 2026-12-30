@@ -26,7 +26,7 @@ namespace Raven
 		float BlendFraction = 0.1f;
 		// Texels along each side of one cascade's square in the shadow atlas.
 		std::uint32_t Resolution = 2048;
-		// Whether the cascades cover only the depth range the camera drew (ShadowFit), when it is known.
+		// Whether the cascades cover only the depth range the camera drew (ShadowSpan), when it is known.
 		bool FitToView = true;
 	};
 
@@ -38,20 +38,33 @@ namespace Raven
 		float Farthest = 0.0f;
 	};
 
-	// The range the cascades follow: everything drawn in the last few seconds. A unit passing the camera, or a gap to the
-	// horizon, moves a single frame's range by many steps, and each step gives every shadow other texels (CR4).
+	// The view depths the cascades cover, in metres along the camera's forward axis.
+	struct ShadowSpan
+	{
+		float Start = 0.0f;
+		float End = 0.0f;
+	};
+
+	// The span the cascades follow (CR4): everything drawn in the last few seconds, widened by a margin for the drawn
+	// range's age and rounded to steps of 2^(1/4), about a fifth. A unit passing the camera, or a gap to the horizon,
+	// moves a single frame's range by many steps, and each step gives every shadow other texels.
 	class ShadowFitHold
 	{
 	public:
-		// Widens at once to hold `drawn`; narrows once nothing in the last HoldSeconds to twice that needed the width.
-		ShadowFit Follow(ShadowFit drawn, float seconds) noexcept;
+		// Widens at once to hold `drawn`. Narrows once nothing in the last HoldSeconds to twice that needed the width, and
+		// then only where an end moves in by NarrowSteps steps or more: units walking past a low camera move the nearest
+		// depth back and forth by a step, which re-gridded every shadow every few seconds (docs/CrowdsDesign.md,
+		// section 8). No span when the projection cannot place the drawn depths.
+		std::optional<ShadowSpan> Follow(ShadowFit drawn, const Mat4& projection, float seconds) noexcept;
 		// After a cut, which shows another place.
 		void Reset() noexcept { *this = {}; }
 
 	private:
-		static constexpr float HoldSeconds = 2.0f;
+		static constexpr float HoldSeconds = 4.0f;
+		static constexpr int NarrowSteps = 2;
 		std::optional<ShadowFit> m_Current;
 		std::optional<ShadowFit> m_Before;
+		std::optional<ShadowSpan> m_Span;
 		float m_Age = 0.0f;
 	};
 
@@ -76,10 +89,9 @@ namespace Raven
 
 	// Splits the camera's view into cascades and fits each with a sphere whose size depends only on the
 	// camera's projection, centred on a texel of the cascade's grid, so the shadow neither shimmers when
-	// the camera moves nor changes size when it turns. With a fit, the split covers the drawn depth range,
-	// widened by a margin and rounded to steps of a fifth, so it changes only when the view changes
-	// noticeably. sunDirection is the sun's travel direction. Returns no cascades when the view or the
-	// direction cannot carry a shadow, or when everything drawn lies beyond the shadow's distance.
+	// the camera moves nor changes size when it turns. With a span (ShadowFitHold), the split covers it, within the
+	// camera's near plane and the shadow's distance. sunDirection is the sun's travel direction. Returns no cascades
+	// when the view or the direction cannot carry a shadow, or when everything drawn lies beyond the shadow's distance.
 	ShadowCascades ComputeShadowCascades(const Mat4& view, const Mat4& projection, Vec3 sunDirection,
-		const ShadowSettings& settings, bool depthClamp, std::optional<ShadowFit> fit = std::nullopt);
+		const ShadowSettings& settings, bool depthClamp, std::optional<ShadowSpan> span = std::nullopt);
 }

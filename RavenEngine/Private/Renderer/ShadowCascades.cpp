@@ -19,14 +19,36 @@ namespace Raven
 		}
 
 		// Fitted bounds move in steps of 2^(1/4), about a fifth, so small view changes keep the cascades.
+		constexpr float StepsPerOctave = 4.0f;
+
 		float StepDown(float value)
 		{
-			return std::exp2(std::floor(std::log2(value) * 4.0f) / 4.0f);
+			return std::exp2(std::floor(std::log2(value) * StepsPerOctave) / StepsPerOctave);
 		}
 
 		float StepUp(float value)
 		{
-			return std::exp2(std::ceil(std::log2(value) * 4.0f) / 4.0f);
+			return std::exp2(std::ceil(std::log2(value) * StepsPerOctave) / StepsPerOctave);
+		}
+
+		// Whole steps from low up to high, both on the steps' grid.
+		int StepsBetween(float low, float high)
+		{
+			return static_cast<int>(std::lround(std::log2(high / low) * StepsPerOctave));
+		}
+
+		// Raven's projections (Raven/Renderer/CameraView.hpp): perspective has -1 in row 3, column 2.
+		bool IsPerspective(const Mat4& projection)
+		{
+			return projection(3, 2) != 0.0f;
+		}
+
+		// Metres along the view axis to a raw reverse-Z depth of the projection: raw 1 is its near plane, 0 its far one.
+		std::optional<float> ViewDepthAt(const Mat4& projection, float raw)
+		{
+			const float depth = IsPerspective(projection) ? projection(2, 3) / (raw + projection(2, 2)) :
+				(projection(2, 3) - raw) / projection(2, 2);
+			return std::isfinite(depth) ? std::optional(depth) : std::nullopt;
 		}
 
 		struct Plane
@@ -116,7 +138,7 @@ namespace Raven
 		constexpr float FitFarMargin = 1.15f;
 	}
 
-	ShadowFit ShadowFitHold::Follow(ShadowFit drawn, float seconds) noexcept
+	std::optional<ShadowSpan> ShadowFitHold::Follow(ShadowFit drawn, const Mat4& projection, float seconds) noexcept
 	{
 		const auto hold = [](ShadowFit range, const std::optional<ShadowFit>& other)
 		{
@@ -129,11 +151,28 @@ namespace Raven
 			m_Age = 0.0f;
 		}
 		m_Current = hold(drawn, m_Current);
-		return hold(*m_Current, m_Before);
+		const ShadowFit held = hold(*m_Current, m_Before);
+		if (!(held.Nearest > 0.0f && held.Farthest > 0.0f && held.Nearest >= held.Farthest))
+			return std::nullopt;
+		const auto nearest = ViewDepthAt(projection, held.Nearest);
+		const auto farthest = ViewDepthAt(projection, held.Farthest);
+		if (!nearest || !farthest || !(*nearest > 0.0f) || !(*farthest >= *nearest))
+			return std::nullopt;
+		ShadowSpan span{ StepDown(*nearest * FitNearMargin), StepUp(*farthest * FitFarMargin) };
+		// A nearer start or a farther end is taken at once; a narrower one only once it moves in far enough.
+		if (m_Span)
+		{
+			if (span.Start > m_Span->Start && StepsBetween(m_Span->Start, span.Start) < NarrowSteps)
+				span.Start = m_Span->Start;
+			if (span.End < m_Span->End && StepsBetween(span.End, m_Span->End) < NarrowSteps)
+				span.End = m_Span->End;
+		}
+		m_Span = span;
+		return span;
 	}
 
 	ShadowCascades ComputeShadowCascades(const Mat4& view, const Mat4& projection, Vec3 sunDirection,
-		const ShadowSettings& settings, bool depthClamp, std::optional<ShadowFit> fit)
+		const ShadowSettings& settings, bool depthClamp, std::optional<ShadowSpan> span)
 	{
 		ShadowCascades result;
 		const auto count = std::min(settings.Cascades, MaxShadowCascades);
@@ -147,48 +186,29 @@ namespace Raven
 		const Vec3 forward{ -view(2, 0), -view(2, 1), -view(2, 2) };
 		const Vec3 position = (right * view(0, 3) + up * view(1, 3) - forward * view(2, 3)) * -1.0f;
 
-		// Raven's projections (Raven/Renderer/CameraView.hpp): perspective has -1 in row 3, column 2, and
-		// reverse-Z rows give the near and far planes back.
-		const bool perspective = projection(3, 2) != 0.0f;
-		float nearPlane = 0.0f;
-		float farPlane = 0.0f;
-		if (perspective)
-		{
-			nearPlane = projection(2, 3) / (1.0f + projection(2, 2));
-			farPlane = projection(2, 3) / projection(2, 2);
-		}
-		else if (projection(2, 2) != 0.0f)
-		{
-			farPlane = projection(2, 3) / projection(2, 2);
-			nearPlane = farPlane - 1.0f / projection(2, 2);
-		}
-		if (projection(0, 0) == 0.0f || projection(1, 1) == 0.0f || !std::isfinite(nearPlane) || !std::isfinite(farPlane) ||
-			!(farPlane > nearPlane) || !IsFinite(position))
+		// The near and far planes are the view depths at raw depths 1 and 0 (reverse-Z).
+		const bool perspective = IsPerspective(projection);
+		const auto nearPlaneDepth = ViewDepthAt(projection, 1.0f);
+		const auto farPlaneDepth = ViewDepthAt(projection, 0.0f);
+		if (projection(0, 0) == 0.0f || projection(1, 1) == 0.0f || !nearPlaneDepth || !farPlaneDepth ||
+			!(*farPlaneDepth > *nearPlaneDepth) || !IsFinite(position))
 			return result;
+		const float nearPlane = *nearPlaneDepth;
+		const float farPlane = *farPlaneDepth;
 		// Per metre of depth in perspective, or in metres for an orthographic view.
 		const float spreadX = 1.0f / std::abs(projection(0, 0));
 		const float spreadY = 1.0f / std::abs(projection(1, 1));
 		float distance = std::min(settings.Distance, farPlane);
 		if (!(distance > nearPlane))
 			return result;
-		// Metres along the view axis to a raw reverse-Z depth of this projection.
-		const auto depthAt = [&](float raw)
-		{
-			return perspective ? projection(2, 3) / (raw + projection(2, 2)) : (projection(2, 3) - raw) / projection(2, 2);
-		};
 		float start = nearPlane;
-		if (settings.FitToView && fit && fit->Nearest > 0.0f && fit->Farthest > 0.0f && fit->Nearest >= fit->Farthest)
+		if (settings.FitToView && span)
 		{
-			const float nearest = depthAt(fit->Nearest);
-			const float farthest = depthAt(fit->Farthest);
-			if (std::isfinite(nearest) && std::isfinite(farthest) && nearest > 0.0f && farthest >= nearest)
-			{
-				start = std::max(nearPlane, StepDown(nearest * FitNearMargin));
-				distance = std::min(distance, StepUp(farthest * FitFarMargin));
-				// Everything drawn is beyond the shadow's reach.
-				if (!(distance > start))
-					return result;
-			}
+			start = std::max(nearPlane, span->Start);
+			distance = std::min(distance, span->End);
+			// Everything drawn is beyond the shadow's reach.
+			if (!(distance > start))
+				return result;
 		}
 
 		// Split ends: logarithmic splits keep near cascades sharp, even ones keep far cascades useful.

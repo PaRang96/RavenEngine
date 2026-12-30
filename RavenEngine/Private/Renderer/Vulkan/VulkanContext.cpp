@@ -1300,13 +1300,13 @@ namespace Raven
 		// The cascades fit the depth ranges of the last frames whose reduction was read (T8).
 		if (cameraView->Cut)
 			m_ShadowFit.Reset();
-		std::optional<ShadowFit> fit;
+		std::optional<ShadowSpan> span;
 		if (const auto drawn = m_Renderer->GetDrawnDepthRange())
-			fit = m_ShadowFit.Follow({ drawn->Nearest, drawn->Farthest }, delta);
+			span = m_ShadowFit.Follow({ drawn->Nearest, drawn->Farthest }, cameraView->Projection, delta);
 		const auto temporal = NextTemporalView(m_RenderExtent, cameraView->Cut);
 		BuildVulkanDrawQueue(m_DrawQueue, view, cameraView->Projection, exposed, m_Tier.Sun,
 			m_PhysicalDevice.Has(VulkanFeature::DepthClamp),
-			fit, temporal, seconds, delta);
+			span, temporal, seconds, delta);
 		m_PreviousViewProjection = m_DrawQueue.UnjitteredViewProjection;
 		m_DrawQueue.Sharpening = m_Config.Graphics.Smoothing == AntiAliasing::Temporal ? m_Config.Graphics.Sharpening : 0.0f;
 		m_DrawQueue.DebugLines = debugLines.Tested;

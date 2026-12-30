@@ -2,10 +2,16 @@
 // "Practical Realtime Strategies for Accurate Indirect Occlusion", in the form of Intel's XeGTAO). For each texel
 // of the reduced image (half resolution at high quality, a quarter at low, V10) it reconstructs the surface from the
 // depth prepass, finds the highest horizon on either side along a few screen-space slices, and integrates the
-// cosine-weighted visible arc around the surface normal. The slice angle and step offsets turn every frame, so
-// temporal anti-aliasing averages the noise; the blur pass that follows removes most of it without temporal
-// anti-aliasing.
+// cosine-weighted visible arc around the surface normal. The slice angle and step offsets come from a small tile
+// (TileOffsets) that the blur pass's window holds whole, so the blur cancels the noise within one frame, on moving
+// units too, which temporal anti-aliasing cannot follow. Under temporal anti-aliasing they also turn every frame, so
+// it averages more angles where the history holds; otherwise the host sends frame 0 and they stay still.
 #include "Raven/Limits.hlsli"
+
+// TileOffsets visits every place in the tile once only when 3 shares no factor with the tile's size.
+#if RAVEN_AMBIENT_TILE % 2 == 0 || RAVEN_AMBIENT_TILE % 3 == 0
+#error RAVEN_AMBIENT_TILE must be odd and not a multiple of 3
+#endif
 
 [[vk::binding(0, 0)]] Texture2D<float4> RavenTextures[];
 [[vk::binding(0, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Output;
@@ -24,8 +30,10 @@ struct TraceConstants
 [[vk::push_constant]] TraceConstants Ao;
 
 static const float Pi = 3.14159265;
-// Slices per texel and steps along each side of a slice: 2 x 2 x 4 = 16 depth reads, XeGTAO's high preset.
-static const uint Slices = 2;
+// Slices per texel and steps along each side of a slice: 4 x 2 x 4 = 32 depth reads. Two slices left about 1.6 times the
+// noise on units close to the camera, which temporal anti-aliasing cannot average while they move; more steps did not
+// lower it (docs/VisualQualityDesign.md, V7, the noise tile of 2026-12-30).
+static const uint Slices = 4;
 static const uint Steps = 4;
 // The share of the radius over which an occluder's weight fades to nothing, so the effect has no hard edge.
 static const float FalloffShare = 0.615;
@@ -54,10 +62,17 @@ float3 ViewPosition(float2 pixel)
 	return float3(ndc.x * scale / Ao.Projection.x, ndc.y * scale / Ao.Projection.y, -depth);
 }
 
-// Interleaved gradient noise (Jimenez 2014): well spread across neighbouring pixels.
-float Noise(float2 pixel)
+// The slice and step offsets of a texel, each 0 to 1, from its place in a RAVEN_AMBIENT_TILE-wide tile. The two
+// diagonal counts give each of the tile's places its own pair, so the blur's window, as wide as the tile, holds every
+// slice offset and every step offset alike wherever it sits, and a smooth surface's noise averages out. Interleaved
+// gradient noise, used before, left diagonal stripes through the window (docs/VisualQualityDesign.md, V7, the noise
+// tile of 2026-12-30).
+float2 TileOffsets(uint2 texel)
 {
-	return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+	const uint tile = RAVEN_AMBIENT_TILE;
+	const uint slice = (texel.x + 2u * texel.y) % tile;
+	const uint step = (2u * texel.x + texel.y) % tile;
+	return (float2(slice, step) + 0.5) / float(tile);
 }
 
 float FastAcos(float x)
@@ -111,10 +126,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	const float falloffMul = -1.0 / falloffRange;
 	const float falloffAdd = (radius - falloffRange) / falloffRange + 1.0;
 
-	// The noise turns with the frame, by the golden ratio, so successive frames sample other angles.
+	// Under temporal anti-aliasing the offsets turn with the frame, by the golden ratio, so successive frames sample
+	// other angles; a turn moves every texel's alike, so each window still holds them evenly.
 	const float frameTurn = float(Ao.Frame % 64u) * 0.61803399;
-	const float sliceNoise = frac(Noise(float2(id.xy)) + frameTurn);
-	const float stepNoise = frac(Noise(float2(id.yx) + 17.0) + frameTurn);
+	const float2 offsets = frac(TileOffsets(id.xy) + frameTurn);
+	const float sliceNoise = offsets.x;
+	const float stepNoise = offsets.y;
 
 	float visibility = 0.0;
 	[unroll]

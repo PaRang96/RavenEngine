@@ -339,7 +339,7 @@ The owner did not accept the look: "Shadow jittering is still problem. Maybe... 
 | What was seen | Cause | Fix |
 | --- | --- | --- |
 | Dark, hard-edged shapes on the ground that jump as Knights near the camera walk, and black gaps between them | A Knight is about as wide as GI's probes are far apart. In the voxel copy it covered probes and switched them off (G8), and the ground between them took the light of the few left, up to a straight cell edge | Meshes of animated units, heroes too, stay out of the copy (`RenderWorldSync::BounceFlag`). `Bounce` On still puts one in |
-| Every shadow edge jitters while the camera moves among units | The cascades followed the nearest and farthest depth of single frames (`ShadowFit`). A unit passing the camera or a gap to the horizon moved that by many steps, and each step gives all shadows other texels | The cascades follow everything drawn in the last 2 to 4 seconds (`ShadowFitHold`): they widen at once and narrow late. A cut starts afresh |
+| Every shadow edge jitters while the camera moves among units | The cascades followed the nearest and farthest depth of single frames (`ShadowFit`). A unit passing the camera or a gap to the horizon moved that by many steps, and each step gives all shadows other texels | The cascades follow everything drawn in the last few seconds (`ShadowFitHold`): they widen at once and narrow late, an end only by two steps or more (close views, below). A cut starts afresh |
 | Units and their shadows move in steps | Shared poses came 30 times a second, every other frame at 60 FPS | 60 a second for units of at least 80 pixels, 30 below, 15 below 20 as before |
 
 **Measured,** the same frames before and after:
@@ -358,6 +358,11 @@ The owner did not accept the look: "Shadow jittering is still problem. Maybe... 
 - **Limits.** A rigid object that moves and is about a metre wide can still switch probes off as it passes; the Physics scene's showed no jump. `Bounce` Off is the way out. The cascades still change size when a view opens up, once. Above 60 FPS, crowd poses still hold for two frames or more.
 
 `out/suggestions/crowds/cr4-4-jitter-before-after.mp4` shows five seconds of the close view while the camera moves, before above and after below.
+
+**Close views (2026-12-30, delegated).** The owner: "when we are having a upper vision, we now don't see jittering shadow but when it's close enough, i see wave or noise in the shadow". Most of it was ambient occlusion's noise on moving units ([VisualQualityDesign.md](VisualQualityDesign.md#v7--ambient-occlusion-and-height-fog-2026-12-02), the noise tile). The cascades added the rest: with the camera low and looking down, the held range's near or far end stepped back and forth by one 2^(1/4) step as Knights walked past, and every re-fit moved every shadow edge at once. A diagnostic build, since removed, logged each change of the cascades.
+- `ShadowFitHold` now turns the held range into the span in metres, with the margins and steps `ComputeShadowCascades` used to apply. It widens at once, as before. It narrows an end only when the end moves in by `NarrowSteps` (2) steps or more, about 41%, and only once nothing in the last 4 to 8 seconds needed the width (`HoldSeconds` 4, from 2).
+- **Measured,** the same camera moves: looking down among the Knights, 17 re-fits in about 50 seconds before, 10 with the two-step rule alone, 3 with the longer hold, all in the first 17 seconds after the camera settled. In the close view behind the ranks, 2 both before and after: a Knight walking up to the camera widens the near end, and it narrows again once that Knight has gone, now 6 seconds later instead of 2.6.
+- **Cost:** after the view tightens, shadows keep the wider cascades, each texel up to about 19% larger, for 4 to 8 seconds.
 
 ## 9. CR5 and CR6: moving a crowd (built 2026-12-26)
 
