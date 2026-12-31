@@ -235,9 +235,8 @@ def configure_app(app, count, watching, animated):
         app.tap("Space")
 
 
-# F7's order (Private/Core/GameSession.cpp).
-VIEWS = ("shaded", "unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
-         "overdraw", "voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "LODs")
+# F7's order (Private/Core/GameSession.cpp), kept by Test-Live3D.py.
+VIEWS = SMOKE["VIEWS"]
 # The views drawn without the depth prepass, so without occlusion culling's second camera list
 # (VulkanFrameRenderer::UsesDepthPrepass; docs/CrowdsDesign.md, section 21).
 VIEWS_WITHOUT_PREPASS = {"unlit", "normals", "voxels", "LODs"}

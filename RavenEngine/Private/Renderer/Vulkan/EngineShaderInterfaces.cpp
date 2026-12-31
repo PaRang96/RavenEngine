@@ -37,7 +37,7 @@ namespace Raven
 			offsetof(FrameUniformData, Fog), offsetof(FrameUniformData, FogColor), offsetof(FrameUniformData, Outline),
 			offsetof(FrameUniformData, Mask), offsetof(FrameUniformData, MaskArea),
 			offsetof(FrameUniformData, VoxelLevels), offsetof(FrameUniformData, ProbeCascades), offsetof(FrameUniformData, Probes),
-			offsetof(FrameUniformData, Reflections) };
+			offsetof(FrameUniformData, Reflections), offsetof(FrameUniformData, ProbePlacements) };
 	}
 
 	// RavenFragmentInput in Raven/Material.hlsli, version 3 (B0 contract 1; docs/VisualQualityDesign.md, V2):

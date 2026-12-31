@@ -19,7 +19,7 @@
 [[vk::binding(1, 1)]] StructuredBuffer<RavenLightData> RavenLights;
 [[vk::binding(0, 2)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> Output;
 
-#include "Raven/Voxels.hlsli"
+#include "Raven/SceneTrace.hlsli"
 #include "Raven/Probes.hlsli"
 #include "VoxelLight.hlsli"
 #include "ReducedSurface.hlsli"
@@ -121,16 +121,16 @@ bool SunReaches(float3 surface, float3 n, float size)
 	return RavenVoxelSunReaches(surface, n, size);
 }
 
-// The light leaving a hit voxel that the view does not show, back along the ray.
-float3 UnseenLight(float3 origin, float3 direction, RavenVoxelHit hit)
+// The light leaving a hit surface that the view does not show, back along the ray.
+float3 UnseenLight(float3 origin, float3 direction, RavenSceneHit hit)
 {
 	const float3 surface = origin + direction * hit.Distance;
-	const float size = RavenFrameData.VoxelLevels[hit.Level].w;
+	const float size = RavenSceneSurfaceSize(hit);
 	const float facing = saturate(dot(hit.Normal, -RavenFrameData.SunDirection.xyz));
 	float3 light = RavenProbeIrradiance(surface, hit.Normal, -direction).Irradiance;
 	if (facing > 0.0 && SunReaches(surface, hit.Normal, size))
 		light += RavenFrameData.SunIlluminance.rgb * facing / RavenPi;
-	return RavenLoadVoxel(hit.Level, hit.Cell).rgb * light + RavenLoadVoxelEmission(hit.Level, hit.Cell);
+	return RavenSceneAlbedo(hit) * light + RavenSceneEmission(hit);
 }
 
 // Past the ray's reach, inside the copy: the light ahead, as the probes there hold it for a surface facing along the
@@ -256,8 +256,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 	}
 	// The cone grows no faster than the ray rises from its surface, or a coarser voxel around a grazing ray would hold
 	// the surface it left (G5b).
-	const RavenVoxelHit hit = RavenTraceVoxelCone(origin, direction, Reach, RavenFrameData.VoxelLevels,
-		min(Spread, 0.5 * rise), float4(surface.Normal, dot(surface.Normal, surface.Position)), voxel);
+	RavenSceneRay ray = RavenSceneRayFrom(origin, direction, Reach);
+	ray.Spread = min(Spread, 0.5 * rise);
+	ray.Own = float4(surface.Normal, dot(surface.Normal, surface.Position));
+	ray.OwnSize = voxel;
+	const RavenSceneHit hit = RavenTraceScene(ray);
 	if (!hit.Hit)
 	{
 		// Out of the copy, the sky; still inside it, the probes' light ahead.
@@ -267,7 +270,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 		return;
 	}
 	float3 light;
-	if (!SeenLight(origin + direction * hit.Distance, RavenFrameData.VoxelLevels[hit.Level].w, direction, light))
+	if (!SeenLight(origin + direction * hit.Distance, RavenSceneSurfaceSize(hit), direction, light))
 		light = UnseenLight(origin, direction, hit);
 	const float brightest = max(light.r, max(light.g, light.b));
 	light *= min(1.0, Brightest / max(RavenFrameData.Exposure.x * brightest, 1.0e-6));

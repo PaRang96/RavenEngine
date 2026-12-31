@@ -179,7 +179,7 @@ The engine places every LOD, its own and yours, where the difference is too smal
 | `lods 0.5 0.25 0.1` | LOD1 starts where the mesh takes half the screen's height, LOD2 at a quarter, LOD3 at a tenth. LODs left out keep the engine's place |
 | `lods off` | Always the full mesh |
 
-The size is the mesh's longest side as a share of the screen's height, at high quality on a 1440-pixel-high screen; lower quality and smaller screens switch earlier. The line covers the whole model, and shadows and GI follow it. Save the file and a running scene shows the change. F7's last view, *LODs*, colours each object by the LOD in use.
+The size is the mesh's longest side as a share of the screen's height, at high quality on a 1440-pixel-high screen; lower quality and smaller screens switch earlier. The line covers the whole model, and shadows and GI follow it. Save the file and a running scene shows the change. F7's *LODs* view, colours each object by the LOD in use.
 
 ## Skeletons and clips (2026-12-20)
 

@@ -8,11 +8,18 @@
 // cell lies from the world's origin along each axis, plus half of how much of the sky the probe sees around each
 // direction (G3); a slot whose tag does not match its cell's holds another cell's light, or none (0), and counts as
 // missing until it is updated.
+//
+// A probe need not sit on its grid point (GI-G steps 1 and 2). One with more than a quarter of its rays starting on or
+// inside geometry is switched off, and one too near a surface moves away from it, by at most RavenProbeMoveLimit of a
+// spacing; each probe's
+// placement (RavenProbePlacement) says where its maps were traced from and whether it is off. Readers keep the grid
+// point for the trilinear weights and the moved position for the direction and visibility toward a point, as DDGI does.
 #ifndef RAVEN_PROBES_HLSLI
 #define RAVEN_PROBES_HLSLI
 
 #include "Common.hlsli"
 #include "Limits.hlsli"
+#include "VoxelLevels.hlsli"
 
 static const int3 RavenProbeGrid = int3(RAVEN_PROBE_GRID_X, RAVEN_PROBE_GRID_Y, RAVEN_PROBE_GRID_Z);
 static const uint RavenProbesPerCascade = RAVEN_PROBE_GRID_X * RAVEN_PROBE_GRID_Y * RAVEN_PROBE_GRID_Z;
@@ -50,13 +57,17 @@ uint RavenProbeIndex(uint cascade, int3 slot)
 }
 
 // A probe's state word (VulkanProbes, G6), written by the CPU before the frame's update: how many updates it has blended
-// since a change reset it, and how many frames ago it was last updated.
+// since a change reset it, how many frames ago it was last updated, and whether its slot holds a cell it has not traced.
 struct RavenProbeState
 {
 	// Updates averaged since the probe was reset, up to 255.
 	uint History;
-	// Frames since its last update, up to 254; 255 for a probe never updated since its cell came into the grid.
+	// Frames since its last update, up to 254; 255 for a probe never updated since its cell came into the grid. The
+	// probes a frame updates read 0.
 	uint Age;
+	// The slot took its cell since its last update, or was never updated: where it traced from before belongs to
+	// another cell (RavenProbeTracedOffset).
+	bool New;
 };
 
 RavenProbeState RavenDecodeProbeState(uint word)
@@ -64,6 +75,7 @@ RavenProbeState RavenDecodeProbeState(uint word)
 	RavenProbeState state;
 	state.History = word & 0xFFu;
 	state.Age = (word >> 8) & 0xFFu;
+	state.New = (word & 0x10000u) != 0u;
 	return state;
 }
 
@@ -75,33 +87,52 @@ float RavenProbeKeep(RavenProbeState state)
 		min(RAVEN_PROBE_HYSTERESIS, float(state.History) / float(state.History + 1u));
 }
 
-// The distance moments of a probe switched off because it lies inside geometry (G8): a mean square below zero, which no
-// traced distances give. Every texel of its map holds them, so a filtered read returns them unchanged.
-static const float2 RavenProbeOffMoments = float2(0.0, -1.0);
-
-bool RavenProbeOff(float2 moments)
+// Where a probe's maps were traced from and whether it is switched off (GI-G steps 1 and 2): the blend writes one texel
+// per probe tile (RAVEN_PROBE_PLACEMENT_BINDING) and readers load it through the bindless array, after the tag in its
+// light map says the slot holds the cell (a slot that took another cell holds a placement that is not its own).
+struct RavenProbePlacement
 {
-	return moments.y < 0.0;
+	// From the grid point, in spacings.
+	float3 Offset;
+	// Too many of its rays started on or inside geometry (ProbeBlend.comp.hlsl, TouchingShare): it gives no light, and
+	// readers share its part among the cascade's other probes.
+	bool Off;
+};
+
+// The placement texel's alpha for a probe switched off; 0 for one on.
+static const float RavenProbeOffMark = 1.0;
+// The farthest a probe moves from its grid point, in spacings: under half, so it stays nearer its own point than any
+// other, as DDGI's 0.45.
+static const float RavenProbeMoveLimit = 0.45;
+// How far from its grid point a probe counts as moved, in spacings (the probe states view).
+static const float RavenProbeMovedOffset = 0.01;
+
+RavenProbePlacement RavenDecodeProbePlacement(float4 texel)
+{
+	RavenProbePlacement placement;
+	placement.Offset = texel.xyz;
+	placement.Off = texel.w >= 0.5 * RavenProbeOffMark;
+	return placement;
 }
 
-// Whether a point lies inside a covered voxel of the finest level holding it: a probe there sees only that voxel.
-// Include after Raven/Voxels.hlsli.
-#ifdef RAVEN_VOXELS_HLSLI
-bool RavenProbeInside(float3 position)
+// A slot's placement, through the bindless array (the frame's ProbePlacements).
+RavenProbePlacement RavenLoadProbePlacement(uint2 tile)
 {
-	for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
-	{
-		const float4 placement = RavenFrameData.VoxelLevels[level];
-		if (placement.w <= 0.0)
-			continue;
-		const float3 local = (position - placement.xyz) / placement.w;
-		if (any(local < 0.0) || any(local >= float(RAVEN_VOXEL_RESOLUTION)))
-			continue;
-		return RavenLoadVoxelWord(level, RavenVoxelBase(placement) + int3(floor(local))) != 0u;
-	}
-	return false;
+	const uint element = asuint(RavenFrameData.ProbePlacements.x);
+	return RavenDecodeProbePlacement(RavenTextures[element].Load(int3(tile, 0)));
 }
-#endif
+
+// The most clearance a probe needs, in spacings: well under RavenProbeMoveLimit, so a probe in coarse voxels still has
+// room to move.
+static const float RavenProbeClearanceLimit = 0.25;
+
+// How near a surface a probe may be, in metres (GI-G step 2): the voxel size where it is, finer than which the copy
+// cannot place a surface, and at most RavenProbeClearanceLimit of its spacing. 0 outside every level, where its rays
+// meet nothing near it.
+float RavenProbeClearance(float3 position, float spacing)
+{
+	return min(RavenVoxelSizeAt(position, RavenFrameData.VoxelLevels), RavenProbeClearanceLimit * spacing);
+}
 
 // The cell a slot holds this frame.
 int3 RavenProbeCell(uint cascade, int3 slot)
@@ -185,8 +216,10 @@ struct RavenProbeLight
 
 // One cascade's light at a point already moved off its surface (RavenProbeIrradiance): its eight probes around the
 // point, each weighted by where the point lies between them, by whether the surface faces it, and by whether it can
-// see the point (its distances, Chebyshev's bound as in DDGI). Probes inside geometry are left out (G8). The point must
-// lie inside the cascade's grid.
+// see the point (its distances, Chebyshev's bound as in DDGI). The weights between them come from the grid points; the
+// direction and distance toward the point from where each probe was traced (its placement). A probe switched off is
+// left out and its part shared among the others (G8, GI-G step 1); where all are off, the cascade covers nothing. The
+// point must lie inside the cascade's grid.
 RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 normal)
 {
 	const float spacing = RavenFrameData.ProbeCascades[cascade].w;
@@ -211,16 +244,17 @@ RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 norma
 			continue;
 		const float3 trilinear = lerp(1.0 - between, between, float3(offset));
 		const float share = trilinear.x * trilinear.y * trilinear.z;
-		const float3 toProbe = float3(cell) * spacing - biased;
+		result.Covered += share;
+		// A probe switched off gives nothing (G8, GI-G step 1); the cascade's other probes share its part.
+		const RavenProbePlacement placement = RavenLoadProbePlacement(tile);
+		if (placement.Off)
+			continue;
+		const float3 toProbe = (float3(cell) + placement.Offset) * spacing - biased;
 		const float distance = length(toProbe);
 		const float3 direction = toProbe / max(distance, 1.0e-4);
 		// The probe's mean distance and its square toward the point: past them, the point is likely hidden.
 		const float2 moments = RavenSampleProbeTile(distances, tile, RavenDistanceTile, RAVEN_PROBE_DISTANCE,
 			-direction).xy;
-		result.Covered += share;
-		// A probe inside geometry gives nothing (G8); the cascade's other probes share its part.
-		if (RavenProbeOff(moments))
-			continue;
 		// Probes behind the surface count little; a wrapped cosine keeps some light at grazing angles.
 		const float facing = (dot(direction, normal) + 1.0) * 0.5;
 		float weight = facing * facing + 0.2;
@@ -253,8 +287,14 @@ RavenProbeLight RavenProbeCascadeLight(uint cascade, float3 biased, float3 norma
 
 // The light the probes give a surface at position facing normal, seen from toViewer (unit length). The finest cascade
 // whose probes surround the point is read, and within a cell of its edge faded into the next, so the cascades show no
-// seam; where its probes are missing, the next fills in. The point moves a little off the surface and toward the viewer first, so a surface does not hide itself from
-// its probes.
+// seam; where its probes are missing, or all eight around the point are switched off, the next fills in (GI-G step 4).
+// The point moves off the surface and toward the viewer first, so a surface does not hide itself from its probes: by a
+// quarter of the cascade's spacing, and by at least one voxel of the copy where the point lies (GI-G step 3), since the
+// probes' distances end at the voxel that holds the surface, which reaches up to a voxel past it. That scale is split
+// between the normal (a fifth) and the viewer (the rest), so straight off the surface the point moves 0.2 to 1 of it,
+// by the view's angle. Each cascade's grid is placed as its level is, so the quarter spacing is the larger nearly
+// everywhere; the voxel decides near a grid's edge, where the levels' coarser steps leave the next level's voxels
+// inside it.
 RavenProbeLight RavenProbeIrradiance(float3 position, float3 normal, float3 toViewer)
 {
 	RavenProbeLight result;
@@ -263,13 +303,14 @@ RavenProbeLight RavenProbeIrradiance(float3 position, float3 normal, float3 toVi
 	result.Covered = 0.0;
 	if (asuint(RavenFrameData.Probes.x) == 0u)
 		return result;
+	const float voxel = RavenVoxelSizeAt(position, RavenFrameData.VoxelLevels);
 	float remaining = 1.0;
 	for (uint cascade = 0; cascade < RAVEN_PROBE_CASCADES && remaining > 1.0e-3; ++cascade)
 	{
 		const float spacing = RavenFrameData.ProbeCascades[cascade].w;
 		if (spacing <= 0.0)
 			break;
-		const float3 biased = position + (normal * 0.2 + toViewer * 0.8) * (0.25 * spacing);
+		const float3 biased = position + (normal * 0.2 + toViewer * 0.8) * max(0.25 * spacing, voxel);
 		const float3 local = (biased - RavenFrameData.ProbeCascades[cascade].xyz) / spacing;
 		const float3 room = min(local, float3(RavenProbeGrid - 1) - local);
 		const float inside = min(room.x, min(room.y, room.z));

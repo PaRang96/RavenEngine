@@ -29,7 +29,10 @@ namespace Raven
 	// slot the grid gave to another cell counts as missing until its turn comes (the maps' tags). Each probe has a state
 	// word the CPU keeps and uploads each frame (Raven/Probes.hlsli, G6): how many updates it has averaged since a change
 	// reset it, so a probe near a change follows it within a few updates and then settles, and how long ago it was
-	// updated, which the probe age view shows. Two passes at ambient
+	// updated, which the probe age view shows. The blend also classifies and moves each probe it updates (GI-G steps 1 and
+	// 2): its placement image says where each probe's maps were traced from and whether it is switched off, and a buffer
+	// where its next update traces from; the GPU alone keeps both, and a slot that takes a new cell starts from its grid
+	// point (the state word's New bit). Two passes at ambient
 	// occlusion's reduced size work on the view's surfaces: one lights them from the probes (ProbeLight.comp.hlsl, G3),
 	// one traces their glossy reflections through the voxel copy (Reflections.comp.hlsl, G5).
 	//
@@ -65,6 +68,10 @@ namespace Raven
 		static constexpr VkFormat IrradianceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 		static constexpr VkFormat DistanceStorageFormat = VK_FORMAT_R32_UINT;
 		static constexpr VkFormat DistanceSampledFormat = VK_FORMAT_R16G16_SFLOAT;
+		// Each probe's placement as half floats: its offset in spacings, and 1 in alpha where it is off.
+		static constexpr VkFormat PlacementFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+		// The state word's bit for a slot holding a cell it has not traced (Raven/Probes.hlsli, RavenProbeState::New).
+		static constexpr std::uint32_t NewCellBit = 1u << 16;
 
 		// ProbeUpdate.hlsli's push constants, shared by both update passes.
 		struct UpdateConstants
@@ -84,6 +91,8 @@ namespace Raven
 			Light,
 			// Frames since each probe's last update (the probe age view, G6).
 			Age,
+			// On its grid point, moved or switched off (the probe states view, GI-G step 1).
+			States,
 		};
 		struct ViewConstants
 		{
@@ -179,6 +188,8 @@ namespace Raven
 		// The atlases' bindless elements: the frame uniform's Probes.
 		std::uint32_t GetIrradianceElement() const noexcept { return m_Irradiance.Element; }
 		std::uint32_t GetDistanceElement() const noexcept { return m_Distance.Element; }
+		// The placement image's bindless element: the frame uniform's ProbePlacements.
+		std::uint32_t GetPlacementElement() const noexcept { return m_Placement.Element; }
 
 		// Outside rendering: traces and blends plan's updates, then makes the maps visible to later fragment and compute
 		// reads. The voxel copy is current by then.
@@ -235,7 +246,7 @@ namespace Raven
 		void UseView(PreparedView view) noexcept;
 		// Whether plan gives the slot at index of cascade a cell other than the one it held last frame, or clears it.
 		bool TakesNewCell(const Plan& plan, std::uint32_t cascade, std::uint32_t index) const noexcept;
-		// Moves both atlases to the general layout, cleared, the first time a frame uses them.
+		// Moves the atlases and the placement image to the general layout, cleared, the first time a frame uses them.
 		void RecordFirstUse(VkCommandBuffer commands) const;
 		void RecordClear(VkCommandBuffer commands) const;
 		void Destroy() noexcept;
@@ -253,7 +264,11 @@ namespace Raven
 		VkPipelineLayout m_UpdateLayout = VK_NULL_HANDLE;
 		Atlas m_Irradiance;
 		Atlas m_Distance;
+		// One texel per probe tile, so an atlas of tiles one texel wide.
+		Atlas m_Placement;
 		std::unique_ptr<VulkanBuffer> m_Rays;
+		// Where each probe's next update traces from (RAVEN_PROBE_MOVE_BINDING), which only the update passes use.
+		std::unique_ptr<VulkanBuffer> m_Moves;
 		// The probes' state words (RAVEN_PROBE_STATE_BINDING), and the words the frame being recorded uploads.
 		std::unique_ptr<VulkanBuffer> m_States;
 		mutable std::vector<std::uint32_t> m_Words;

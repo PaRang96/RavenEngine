@@ -87,6 +87,9 @@ struct RavenFrameRecord
 	// pass reflects the sky alone; Y how many of ambient occlusion's texels along each side one of its texels stands for
 	// (1, or 2 at medium quality, G6).
 	float4 Reflections;
+	// The probes' placements (GI-G steps 1 and 2, RavenProbePlacement): X the placement image's bindless element (asuint),
+	// 0 without probes.
+	float4 ProbePlacements;
 };
 
 // World to one shadow tile's clip space (V6b), as four columns.

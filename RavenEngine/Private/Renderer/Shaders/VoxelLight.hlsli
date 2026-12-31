@@ -2,8 +2,8 @@
 // rays (ProbeTrace.comp.hlsl); the reflections' share its parts (Reflections.comp.hlsl). Where a ray hits, the light leaving
 // the voxel toward it: its colour times the sun where the sun reaches it (a second walk toward the sun), the local lights
 // that reach it (a walk toward each), and the probes' own light there, which carries earlier bounces, plus the light the
-// voxel emits. Where it hits nothing, the sky. Include after the frame uniform, the local lights, Raven/Voxels.hlsli and
-// Raven/Probes.hlsli.
+// voxel emits. Where it hits nothing, the sky. Every walk goes through the tracer contract (Raven/SceneTrace.hlsli, GI-G
+// step 5). Include after the frame uniform, the local lights, Raven/SceneTrace.hlsli and Raven/Probes.hlsli.
 #ifndef RAVEN_VOXEL_LIGHT_HLSLI
 #define RAVEN_VOXEL_LIGHT_HLSLI
 
@@ -63,7 +63,7 @@ float3 RavenVoxelLocalLight(float3 surface, float3 n, float size)
 		if (irradiance <= 0.0)
 			continue;
 		const float reach = distance - max(light.Forward.w, 0.0) - 0.5;
-		if (reach > 0.0 && RavenTraceVoxels(start, l, reach, RavenFrameData.VoxelLevels).Hit)
+		if (reach > 0.0 && RavenSceneBlocked(start, l, reach))
 			continue;
 		result += light.Color.rgb * irradiance;
 	}
@@ -73,17 +73,16 @@ float3 RavenVoxelLocalLight(float3 surface, float3 n, float size)
 // Whether the sun reaches a voxel face: a walk toward it from the middle of the empty voxel in front of the face.
 bool RavenVoxelSunReaches(float3 surface, float3 n, float size)
 {
-	return !RavenTraceVoxels(surface + n * (0.5 * size), -RavenFrameData.SunDirection.xyz, RAVEN_VOXEL_TRACE_LIMIT,
-		RavenFrameData.VoxelLevels).Hit;
+	return !RavenSceneBlocked(surface + n * (0.5 * size), -RavenFrameData.SunDirection.xyz, RAVEN_VOXEL_TRACE_LIMIT);
 }
 
-// The light leaving a hit voxel back along the ray that found it, from origin along direction; with the light other
+// The light leaving a hit surface back along the ray that found it, from origin along direction; with the light other
 // surfaces bounce onto it, from the probes, where bounce is set.
-float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenVoxelHit hit, bool bounce)
+float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenSceneHit hit, bool bounce)
 {
 	const float3 surface = origin + direction * hit.Distance;
 	const float3 n = hit.Normal;
-	const float size = RavenFrameData.VoxelLevels[hit.Level].w;
+	const float size = RavenSceneSurfaceSize(hit);
 	const float facing = saturate(dot(n, -RavenFrameData.SunDirection.xyz));
 	float3 light = 0.0;
 	if (facing > 0.0 && RavenVoxelSunReaches(surface, n, size))
@@ -91,7 +90,7 @@ float3 RavenVoxelHitLight(float3 origin, float3 direction, RavenVoxelHit hit, bo
 	light += RavenVoxelLocalLight(surface, n, size);
 	if (bounce)
 		light += RavenProbeIrradiance(surface, n, -direction).Irradiance;
-	return RavenLoadVoxel(hit.Level, hit.Cell).rgb * light + RavenLoadVoxelEmission(hit.Level, hit.Cell);
+	return RavenSceneAlbedo(hit) * light + RavenSceneEmission(hit);
 }
 
 #endif

@@ -1564,7 +1564,7 @@ namespace Raven
 		if (view == RenderView::Voxels)
 			return m_Impl->m_Voxels.IsAvailable();
 		if (view == RenderView::Probes || view == RenderView::Reflections || view == RenderView::Indirect ||
-			view == RenderView::WithoutGlobalIllumination || view == RenderView::ProbeAge)
+			view == RenderView::WithoutGlobalIllumination || view == RenderView::ProbeAge || view == RenderView::ProbeStates)
 			return m_Impl->m_Probes.IsAvailable();
 		return view != RenderView::Wireframe || m_Impl->m_PhysicalDevice.Has(VulkanFeature::FillModeNonSolid);
 	}

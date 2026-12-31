@@ -14,6 +14,7 @@
 
 #include "Common.hlsli"
 #include "Limits.hlsli"
+#include "VoxelLevels.hlsli"
 
 [[vk::binding(RAVEN_VOXEL_ALBEDO + 0, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelAlbedo0;
 [[vk::binding(RAVEN_VOXEL_ALBEDO + 1, RAVEN_VOXEL_SET)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> RavenVoxelAlbedo1;
@@ -189,6 +190,8 @@ void RavenStoreVoxel(uint level, int3 worldCell, float3 color, float3 emission)
 struct RavenVoxelHit
 {
 	bool Hit;
+	// The ray started inside a covered voxel (GI-G step 1), and Distance is 0.
+	bool Inside;
 	// Metres along the ray; the trace's limit where it hit nothing.
 	float Distance;
 	uint Level;
@@ -212,6 +215,9 @@ struct RavenVoxelHit
 // own is the plane of the surface the ray left (its normal, and the plane's distance along it) and ownSize the voxel
 // size its start cleared. Where the ray enters a level with larger voxels near its start, the ones that plane passes
 // through count as empty: they hold the surface itself, which would show as a dark line along the level's edge.
+//
+// A ray that starts inside a covered voxel hits at once and is marked Inside, as a ray traced against triangles meets a
+// back face (GI-G step 1). Which side of the covered voxels is open the copy cannot tell: it holds surfaces, not solids.
 RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, float4 levels[RAVEN_VOXEL_LEVELS],
 	float spread, float4 own, float ownSize)
 {
@@ -219,6 +225,7 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 	const float ownReach = 0.5 * dot(abs(own.xyz), float3(1.0, 1.0, 1.0)) + 0.05;
 	RavenVoxelHit result;
 	result.Hit = false;
+	result.Inside = false;
 	result.Distance = limit;
 	result.Level = 0;
 	result.Cell = int3(0, 0, 0);
@@ -322,6 +329,8 @@ RavenVoxelHit RavenTraceVoxelCone(float3 origin, float3 direction, float limit, 
 					result.Normal = float3(0.0, 0.0, 0.0);
 					result.Normal[axis] = -float(step[axis]);
 				}
+				// No face crossed and no distance gone: the start's own voxel is covered.
+				result.Inside = axis == 3u && t <= 0.0;
 				return result;
 			}
 			axis = next.x < next.y ? (next.x < next.z ? 0u : 2u) : (next.y < next.z ? 1u : 2u);
@@ -344,21 +353,6 @@ RavenVoxelHit RavenTraceVoxels(float3 origin, float3 direction, float limit, flo
 {
 	// No surface to leave: no voxel is larger than its start cleared.
 	return RavenTraceVoxelCone(origin, direction, limit, levels, 0.0, 0.0, 1.0e9);
-}
-
-// The voxel size of the finest filled level holding a point, 0 outside every level.
-float RavenVoxelSizeAt(float3 position, float4 levels[RAVEN_VOXEL_LEVELS])
-{
-	for (uint level = 0; level < RAVEN_VOXEL_LEVELS; ++level)
-	{
-		const float size = levels[level].w;
-		if (size <= 0.0)
-			continue;
-		const float3 voxel = (position - levels[level].xyz) / size;
-		if (all(voxel >= 0.0) && all(voxel < float(RAVEN_VOXEL_RESOLUTION)))
-			return size;
-	}
-	return 0.0;
 }
 
 // What Voxelize.vert.hlsl writes and Voxelize.frag.hlsl reads: the lit stage's colour, UV, texture and material

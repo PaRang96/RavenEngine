@@ -949,6 +949,7 @@ namespace Raven
 			std::copy(probed.Placements.begin(), probed.Placements.end(), std::begin(frameData.ProbeCascades));
 			frameData.Probes = { std::bit_cast<float>(m_Probes.GetIrradianceElement()),
 				std::bit_cast<float>(m_Probes.GetDistanceElement()), 0.0f, 0.0f };
+			frameData.ProbePlacements = { std::bit_cast<float>(m_Probes.GetPlacementElement()), 0.0f, 0.0f, 0.0f };
 		}
 	}
 
@@ -1457,13 +1458,13 @@ namespace Raven
 				RecordSky(context);
 			m_Scene.RecordBlended(commands, context.Slot, overdraw ? *sprites.OverdrawBlend : *sprites.Blend, recording.Bindless,
 				frameSet, meshes.GetVertices(), meshes.GetIndices());
-			// The probe views' spheres over the shaded scene (G2, G6).
-			if (recording.View == RenderView::Probes || recording.View == RenderView::ProbeAge)
+			// The probe views' spheres over the shaded scene (G2, G6, GI-G step 1).
+			if (ShowsProbeSpheres(recording.View))
 			{
 				VulkanProbes::ViewConstants constants;
 				constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
 				constants.Shows = recording.View == RenderView::ProbeAge ? VulkanProbes::ViewShows::Age :
-					VulkanProbes::ViewShows::Light;
+					recording.View == RenderView::ProbeStates ? VulkanProbes::ViewShows::States : VulkanProbes::ViewShows::Light;
 				m_Probes.RecordView(commands, recording.Bindless, frameSet, constants);
 			}
 		}

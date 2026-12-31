@@ -383,18 +383,25 @@ def stage_reloads(run, warm_image):
                  b"Cull.comp.hlsl: Incompatible shader: set 0 binding 0 element stride 144")
 
 
+# F7's order (Private/Core/GameSession.cpp), from the shaded view; Benchmark3D.py reads it from here.
+VIEWS = ("shaded", "unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic",
+         "overdraw", "voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "LODs",
+         "probe states")
+# GI's views, which F7 skips without the voxel copy (VulkanContext::IsRenderViewAvailable).
+GI_VIEWS = ("voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "probe states")
+
+
 def render_views(run, warm_image):
     """F7 cycles every debug view once and returns to the shaded view."""
     app = run.app
     previous = warm_image
-    views = ["unlit", "normals", "wireframe", "shadow cascades", "ambient occlusion", "roughness", "metallic", "overdraw",
-             "voxels", "probes", "reflections", "indirect light", "without GI", "probe age", "LODs"]
+    views = list(VIEWS[1:])
     # A device without fillModeNonSolid (KosmicKrisp on macOS) has no wireframe view, and one without
     # fragmentStoresAndAtomics none of GI's views; F7 skips them.
     if app.count(b"Wireframe view unavailable") > 0:
         views.remove("wireframe")
     if app.count(b"Voxel copy, probes and their views unavailable") > 0:
-        for view in ("voxels", "probes", "reflections", "indirect light", "without GI", "probe age"):
+        for view in GI_VIEWS:
             views.remove(view)
     for view in views:
         count = app.count(b"Render view: ") + 1

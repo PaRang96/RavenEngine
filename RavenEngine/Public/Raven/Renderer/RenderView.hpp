@@ -48,5 +48,9 @@ namespace Raven
 		// Each mesh coloured by the LOD it draws (docs/CrowdsDesign.md, CR2): white in full, then green, blue, orange and
 		// red for LOD1 to LOD4; dark grey for a mesh without LODs.
 		Lods,
+		// The probe view's spheres coloured by each probe's placement: grey on its grid point, blue moved away from a
+		// surface, red switched off on or inside geometry (docs/GlobalIlluminationDesign.md, GI-G steps 1 and 2). Needs the
+		// voxel copy.
+		ProbeStates,
 	};
 }

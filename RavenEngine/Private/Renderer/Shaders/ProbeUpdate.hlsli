@@ -5,10 +5,24 @@
 
 #include "Raven/Limits.hlsli"
 
-// RAVEN_PROBE_RAYS rays per update, in update order: RGB the light arriving along the ray in cd/m², W how far it went.
+// RAVEN_PROBE_RAYS rays per update, in update order: RGB the light arriving along the ray in cd/m², W how far it went
+// (RAVEN_VOXEL_TRACE_LIMIT where it saw the sky). A ray that started inside geometry has no light, and W is
+// RavenProbeInsideRay (GI-G step 1).
 [[vk::binding(RAVEN_PROBE_RAY_BINDING, RAVEN_PROBE_SET)]] RWStructuredBuffer<float4> RavenProbeRays;
+// A ray's W where it started inside geometry: below every distance.
+static const float RavenProbeInsideRay = -1.0;
 // Each probe's state word (RavenProbeState), by RavenProbeIndex.
 [[vk::binding(RAVEN_PROBE_STATE_BINDING, RAVEN_PROBE_SET)]] StructuredBuffer<uint> RavenProbeStates;
+// Where each probe's next update traces from (GI-G step 2), by RavenProbeIndex: XYZ its offset from its grid point in
+// spacings, which the blend writes for the update after. A slot whose state says New holds another cell's.
+[[vk::binding(RAVEN_PROBE_MOVE_BINDING, RAVEN_PROBE_SET)]] RWStructuredBuffer<float4> RavenProbeMoves;
+
+// The offset an update traces a probe from, in spacings: where the last blend moved it, or its grid point for a cell
+// it has not traced.
+float3 RavenProbeTracedOffset(RavenProbeState state, uint index)
+{
+	return state.New ? float3(0.0, 0.0, 0.0) : RavenProbeMoves[index].xyz;
+}
 
 struct RavenProbeUpdateConstants
 {

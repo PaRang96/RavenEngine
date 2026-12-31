@@ -1,6 +1,6 @@
 # Global illumination: design note
 
-Status: **decided 2026-12-11** (owner: "Approve the suggestions", with "reflections should come together if possible"): GI-A (b), probe grids updated every frame; GI-B (ii), a voxel copy traced in compute, with (iv) as the trigger for hardware ray tracing; GI-C (b), diffuse GI **and glossy reflections** in this milestone (section 5, GI-C); GI-D (a), 2.0 / 1.0 ms / off for diffuse GI, with the reflections' own budget beside it (GI-F, 1.0 / 0.5 ms / off, confirmed the same day: "seems to be reasonable, for now"); GI-E (a), built directly, Mac first, one joint review. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, and section 9 holds the Mac's numbers from before GI, which the owner asked for on 2026-12-11 so that GI does not cost the Mac too much frame rate.
+Status: **decided 2026-12-11** (owner: "Approve the suggestions", with "reflections should come together if possible"): GI-A (b), probe grids updated every frame; GI-B (ii), a voxel copy traced in compute, with (iv) as the trigger for hardware ray tracing; GI-C (b), diffuse GI **and glossy reflections** in this milestone (section 5, GI-C); GI-D (a), 2.0 / 1.0 ms / off for diffuse GI, with the reflections' own budget beside it (GI-F, 1.0 / 0.5 ms / off, confirmed the same day: "seems to be reasonable, for now"); GI-E (a), built directly, Mac first, one joint review. Written on the Mac (planning decision 21 as amended 2026-12-10); the budgets are the Windows laptop's, and section 9 holds the Mac's numbers from before GI, which the owner asked for on 2026-12-11 so that GI does not cost the Mac too much frame rate. The long-term direction, layered GI, was decided on 2026-12-29 ([GI-G](#gi-g--the-long-term-direction--decided-2026-12-29)).
 
 Global illumination is the light that reaches a surface after bouncing off other surfaces: a sunlit floor brightening the ceiling above it, a red wall tinting what stands beside it, a room lit only through its door staying dark in its corners. The renderer's direction has named it since 2026-11-26 (planning decision 17, [FD-26](RenderingContentDesign.md#fd-26--lighting-in-v1)), and M8 built the path up to it ([VisualQualityDesign.md, section 10](VisualQualityDesign.md#10-after-m8-global-illumination)). The owner's order after M8 is the editor, global illumination, then skeletal animation; where this milestone sits against M10, the editor's panels, is decided at M9's joint review (ED-B).
 
@@ -110,6 +110,30 @@ Section 9 shows the M1 Pro running these scenes about four times slower than the
 | (a) **Built directly, Mac first, one joint review at the end, recommended** | As M9; the Mac checks each step against its guard, Windows measures through each pull request | The owner sees GI on screen only at the review, unless asked earlier |
 | (b) A review after the first visible result (G3) | The owner judges the look before the remaining steps | One more stop |
 
+### GI-G — The long-term direction · *decided 2026-12-29*
+
+The Battle's high view showed dark patches over the back rows with GI on (owner, 2026-12-29). Their cause and the fix are in section 11 ([the dark patches](#the-dark-patches-over-the-battles-back-rows-2026-12-29-windows)). The owner then asked for a direction that "should pursue the most promising solution even in the future". Two surveys compared five end states, each against published numbers from other engines; the comparison is in `out/suggestions/GIDirection.html` (local, with `GIDarkPatches.html` for the patches). The owner settled five decisions one at a time:
+
+| # | Topic | Decision |
+| --- | --- | --- |
+| 1 | End state | **Layered GI** (owner: "Go with layered GI"). Three layers, in the order a pixel uses them. A screen-probe final gather at high quality: one probe per 16 × 16 pixels, its rays traced through the screen first, then the voxel copy, then the world probes. The world probe cascades, made robust, as the far light, the cache and the fallback. A tracer behind one contract: the voxel walk today, a hardware ray query later only if it gives the same image. Weighed and not chosen: probes only (A), probes plus screen-space contact (B), hardware ray tracing first (D), and a surface-anchored cache instead of grid probes (E). |
+| 2 | When | Steps 1–5 below are built now, inside Crowds, because they fix the Battle. The gather (steps 6–7) is its own GI step after the Crowds exit, with its own measurement (owner: "After the Crowds exit"). |
+| 3 | Budget at high | Decided once the gather is measured on the laptop (owner: "Decide after measuring"). Until then GI-D's 2.0 ms and GI-F's 1.0 ms stand. The gather is built so that it can run at half or quarter resolution, so it can meet either answer. |
+| 4 | One look on every platform | Kept strict (owner: "Keep one look"): hardware ray tracing may only give the same answer faster. Reviewed when a Mac Vulkan driver offers ray queries or the target platforms change. |
+| 5 | Units in GI's light | Under the gather, units on screen darken and tint the ground and each other through its screen traces, at no cost per unit (owner: "Units shade the ground"). Until the gather exists they only receive light, as since CR4. Units stay out of the voxel copy. |
+
+**Build order.** Each step stays in the end state (the no-throwaway rule).
+1. **Classification.** A probe with more than a quarter of its rays starting on or inside geometry is switched off. This replaces G8's own-voxel test, which missed probes lying exactly on the ground; a covered own voxel now counts as every ray starting inside. The F7 probe states view shows each probe as valid, moved or off.
+2. **Relocation.** A probe nearer a surface than its clearance moves away from it, up to 45% of a cell, as DDGI does. It is switched off where that fails. One inside geometry stays off at its grid point: the voxel copy holds surfaces, not solids, so it cannot tell which way out is open. This also answers the slab seam G8 recorded as a known limit; the owner's hold on relocation of 2026-12-20 ("waits until a scene needs it") ends, since the Battle needs it.
+3. **The shading bias:** scaled to each cascade's spacing and at least one voxel of the surface's level (the offset's length; straight off the surface it moves 0.2 to 1 of that, by the view's angle).
+4. **The cascade blend zone:** at least one cell, with coarser cascades filling in where a finer one's probes are missing, or all eight around a point are off (one off probe's part goes to its cascade's others).
+5. **The tracer contract.** One interface takes a ray and returns whether and where it hits, the surface's normal and material, and whether it started inside geometry. The probes, the reflections and their shadow rays call it.
+6. **The gather prototype**, as the real pass behind the high tier, measured in the Battle (decision 3).
+7. **Tiers:** high runs the gather; medium the probes alone or the gather at quarter resolution; low stays off; the Mac takes quarter resolution if its guard needs it.
+8. **On a trigger:** a terrain heightfield for the far field, if many coarse probes stay off over open ground; a hardware ray query behind step 5's contract, kept only if its images match the voxel path within the engine's image check.
+
+Dropped from the first survey: a screen-space bounce pass (SSIL). The gather's screen traces replace it, so building it would break the no-throwaway rule.
+
 ## 6. Delegated technical choices (recorded for confirmation)
 
 These follow from the recommendations above and are the engineer's to decide; they are listed so the joint review can check them.
@@ -196,7 +220,8 @@ What this shows:
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | Light through thin walls | Bright seams indoors | The probes' distance maps (T2), probes moved out of walls, and a test room with 0.25 m walls in the exit check |
-| Probes inside geometry | Dark blotches | Probes that see mostly back faces are moved or switched off, as DDGI does (switching off built in G8: a probe whose own voxel is covered) |
+| Probes inside geometry | Dark blotches | Probes with more than a quarter of their rays starting on or inside a surface are switched off, and those nearer a surface than their clearance are moved away, as DDGI does (GI-G steps 1 and 2, 2026-12-29; G8's own-voxel test is replaced). Not caught: a probe in the empty middle of a solid thicker than its clearance, since the voxel copy holds surfaces, not solids |
+| Many still meshes about a unit's size | Mottled patches in the light on the ground near them, seen in shadow: the voxel copy holds each as a few blocks, which shade the probes and the reflections unevenly (the frozen Battle, 2026-12-31: [CrowdsDesign.md, section 8](CrowdsDesign.md#8-cr4-shadows-and-gi-for-a-crowd-built-2026-12-25)) | Animated units stay out (CR4), and `StaticMeshComponent::Bounce` set to Off leaves out others. The screen-probe gather (GI-G steps 6–7) gives such meshes their near light from the screen |
 | Slow settling | Light lags a fast change by a few frames | Changed areas first (T3); the debug view shows probe age |
 | The M1's compute throughput | The Mac's guard missed | Medium's settings on the Mac, decided by measurement at G2, recorded, and never applied on Windows |
 | Voxelizing without geometry shaders | Slow or holey voxel copies | Each triangle rasterized along all three axes (T4); measured at G1 before probes are built on it |
@@ -508,7 +533,7 @@ The field runs at 82–85 FPS at high and 94–96 FPS at medium. Every typical f
 **The test room.** `SamplesTool create-test-room` writes `Levels/TestRoom.ravenscene`: two closed 5 m rooms with 0.25 m walls, floor and roof under a midday sun. The west room has a 1500 lm lamp; the east room, where the camera stands, has only a glowing green panel (`Materials/Glow.ravenmaterial`, 150 cd/m²). The camera's exposure is EV 7, a brightly lit interior (`docs/LightingGuide.md`). With the lamp off (L) and the panel's `emissive-luminance` set to 0, the east room must be black: any light there came through a wall. J moves the local lights 1 m (Shift+J back), and `scripts/Benchmark3D.py gi-edits` times how fast GI follows each kind of edit.
 
 **The leak, and its fix (2026-12-20).** As built through G7, the closed room was lit by the daylight outside: its indirect light averaged 201 of 255 with every light inside off, with bright spots on a 1 m grid on the floor and ceiling. Two causes, both promised in section 10 and never built:
-- *Probes inside geometry.* Probes sit at whole metres, and a surface on a whole metre (the floor's top at 0 m, the roof's underside at 3 m) puts the probe inside a covered voxel. Every ray then starts inside the wall and comes back with meaningless light. Now the probe trace marks such a probe (its own voxel, in the finest level holding it, is covered), skips its rays' lighting, and the blend writes it switched off at once: a mean square distance below zero (`RavenProbeOffMoments`), which no traced distances give; one that comes back on starts its maps afresh. Readers leave a switched-off probe out and share its part among the cascade's other probes; only where all eight are off does the coarser cascade take over.
+- *Probes inside geometry.* Probes sit at whole metres, and a surface on a whole metre (the floor's top at 0 m, the roof's underside at 3 m) puts the probe inside a covered voxel. Every ray then starts inside the wall and comes back with meaningless light. Now the probe trace marks such a probe (its own voxel, in the finest level holding it, is covered), skips its rays' lighting, and the blend writes it switched off at once: a mean square distance below zero (`RavenProbeOffMoments`), which no traced distances give; one that comes back on starts its maps afresh. Readers leave a switched-off probe out and share its part among the cascade's other probes; only where all eight are off does the coarser cascade take over. (Replaced on 2026-12-29 by GI-G steps 1 and 2: the tracer contract's Inside flag, the touching rule and the placement image's off mark.)
 - *Hidden probes still counted.* A probe whose distance map says the point is hidden kept at least 5% of its weight, which a thin wall's many hidden probes add up past. Now the weight has no floor, and below 0.2 it falls off with its cube, as DDGI's does.
 
 The empty-block skip (G7) was suspected too, from live shader edits whose readings came before the probes settled: a shader reload keeps the probes' history. A CPU copy of the walk gave the same hits with and without the skip on 200,000 rays, including probes on voxel faces, so it was left unchanged.
@@ -716,3 +741,48 @@ CPU tests pass 16 of 16 in Release, and `Test-Live3D.py` passes with its validat
 ### The showcase scenes today (2026-12-27, Windows)
 
 High, 2560 × 1440, GI on, two 10 s runs each, after Crowds and with programs open on the desktop: Overlook 128–132 FPS with the GPU at 5.6–5.9 ms typical and 6.3–6.9 on slow frames; Hall 112–117 FPS at 6.9–7.2 and 8.0–8.6. Every frame stays far inside 16.6 ms. Open: the owner's look review and pan check.
+
+### The dark patches over the Battle's back rows (2026-12-29, Windows)
+
+**The report.** From the Battle's high view with GI on, the back rows of each army stood on dark patches that no caster explains (owner, with a screenshot). GI off has none.
+
+**The cause.** Probes sit at whole cells, so a probe layer lies exactly on the Battle's ground at z = 0. A probe there has the empty voxel above the ground as its own, so G8's test (`RavenProbeInside`, its own voxel covered) passes it as valid. Yet every ray that leaves it downward crosses into the ground's voxel at once: about half its rays come back at distance 0 with the ground's dark inside instead of light. The 1 m cascade near the camera hid this where finer probes outweighed them; the patches lie where the 4 m and 16 m cascades light the far rows (the cascade view, `out/gi-lab-paused-cascades`).
+
+**What was tried.** Each variant ran as a shader copy against the live Battle paused at load, high, the same view (`out/gi-lab-paused`). The number is how much darker the patch is than the rows beside it, in brightness of 255, on the left and right army:
+
+| Variant | Left | Right |
+| --- | --- | --- |
+| GI as built | 21.1 | 15.6 |
+| GI off | 13.9 | 7.4 |
+| No visibility test | 21.2 | 14.2 |
+| Ground-layer probes skipped | 9.7 | 3.2 |
+| Only the lower layer of each cell | 19.3 | 13.3 |
+| Only the upper layer | 7.9 | 5.6 |
+| Inside test dropped (every ray at distance 0 marks the probe) | 12.3 | 5.6 |
+| Probes moved half a cell | 11.4 | 6.3 |
+| **A probe with more than a quarter of its rays at distance 0 switched off** | **8.7** | **3.7** |
+
+The last is DDGI's rule for probes that see back faces, read through the voxel copy: it removed the patches on screen, and the remaining numbers are below GI off's because the rows themselves differ with GI. In Hall and Overlook it changed 0.26% and 0.04% of shaded pixels by more than 8 of 255. In the Battle benchmark, run back to back with the build before it, GI's row read 0.95 / 1.01 ms (typical / slow frames) in the high view against 1.08 / 1.23 ms before, and 1.21 / 1.31 against 1.34 / 1.53 in the close view (the GPU at 1,410–1,635 MHz and warm, 78–83 °C): no cost. GI-G's first step builds this rule into the engine, with relocation after it ([its record](#gi-g-steps-15--robust-probes-2026-12-29-windows)).
+
+### GI-G steps 1–5 — robust probes (2026-12-29, Windows)
+
+**Built** (`ProbeBlend.comp.hlsl`, `ProbeTrace.comp.hlsl`, `Raven/Probes.hlsli`, `Raven/SceneTrace.hlsli`, `VulkanProbes`):
+- *Classification (step 1).* A ray touches when it meets a surface where it starts, or nearer than `TouchingDistance` (0.1) of the probe's clearance, or starts inside geometry (the tracer's Inside flag). More than `TouchingShare` (a quarter) of touching rays switch the probe off; once off it comes back below `ReturnShare` (an eighth), so a probe near the line does not flicker. It replaces G8's own-voxel test and `RavenProbeOffMoments`.
+- *Relocation (step 2).* The clearance is the voxel size at the probe, at most `RavenProbeClearanceLimit` (a quarter) of its spacing. A probe nearer a surface than that moves away from the surfaces it sees, by no more than the room on the far side leaves; one farther than `MoveBackFrom` (1.5) clearances from everything moves back toward its grid point, keeping `MoveBackKeep` (1.25); never past `RavenProbeMoveLimit` (0.45 spacing). A placement image (one RGBA16F texel per probe tile) says where each probe's maps were traced from and whether it is off; a move buffer says where its next update traces. The CPU state word's New bit (bit 16) marks a slot holding a cell it has not traced, which traces from its grid point. A probe traced more than `RestartMove` (0.05 spacing) from where its maps were traced starts them afresh. Readers keep the grid point for the trilinear weights and use the traced position for direction and visibility, as DDGI does.
+- *The bias (step 3)* is scaled by max(a quarter spacing, the voxel size at the point). *The blend zone (step 4)* is the existing one-cell fade; a switched-off probe's part goes to its cascade's other probes, and the coarser cascade fills in where all eight are off.
+- *The tracer contract (step 5).* `Raven/SceneTrace.hlsli`: `RavenTraceScene` takes a `RavenSceneRay` and returns a `RavenSceneHit` (hit, inside, distance, normal, where its material lies); `RavenSceneBlocked` answers shadow rays; the material and surface size are read through it. The probes, the reflections and the light their hits get call only it; the voxel view keeps the raw walk.
+- *F7's probe states view* (after LODs): grey on its grid point, blue moved, red off, dim magenta not yet held. F7's order now has one home for the scripts, `VIEWS` in `scripts/Test-Live3D.py`, which `Benchmark3D.py` reads.
+
+**Delegated technical choices** (recorded for confirmation):
+- *A probe inside geometry does not move out.* It is switched off and goes back to its grid point. The voxel copy holds surfaces, not solids, so it cannot tell which side of a covered voxel is open: the independent review showed that the nearest way out leads under a floor whenever the floor lies in the voxel above a probe layer. DDGI decides this with back faces, which a future triangle tracer behind the contract could give.
+- *A ray at distance 0 touches whatever the clearance.* The first build missed the Battle's patches (21.2 / 17.1): the 4 m and 16 m probes under the back rows sit on the far face of the copy's coarsest level, which moves in 16 m steps. `RavenVoxelSizeAt` leaves that face out, so their clearance read 0, yet their rays walk into the level from there and meet the ground at once. A shader copy with this rule alone measured 8.4 / 3.5 before it was built in.
+- Not caught, as before: a probe in the empty middle of a solid thicker than its clearance.
+
+**Review.** An independent review with an adversarial check of each finding (three reviewers: shader logic, Vulkan and interfaces, contract and documents) confirmed nine findings and refuted none: the way out above; `Test-Live3D.py`'s F7 list, which would have failed the live check on the new view; two unnamed constants; and five comments or document lines that said more than the code. All are fixed.
+
+**Checks** (Release, 2560 × 1440, high, the scenes paused or still; `out/gi-robust-2`):
+- The Battle's high view: the patches are gone, 9.1 / 3.2 against 21.2 / 17.1 before (the lab rule's 8.7 / 3.7). The close and middle views look as before; their captures differ between runs too much for a pixel count, since the units' poses differ.
+- Overlook: 0.04% of shaded pixels change by more than 8 of 255. Hall: 1.6% shaded and 7.7% in the indirect view, by eye the same picture.
+- Flicker: in every scene, indirect-light frames two seconds apart differ on 0.4–1.7% of pixels by more than 8 of 255 (TAA's jitter and the turning rays). The build before was not measured this way.
+- The test room's lights-off reading (G8) was not repeated: L switches the local lights, but the room's glowing panel stays lit.
+- The Battle benchmark (`out/benchmark-battle-6zmssj2q`): GI's row reads 0.98 / 1.11 ms (typical / slow frames) in the high view and 1.23 / 1.34 ms in the close view, against 1.08 / 1.23 and 1.34 / 1.53 ms before the change, and 0.95 / 1.01 and 1.21 / 1.31 ms for the lab rule alone. Placement and moving cost up to 0.1 ms over the lab rule, and the total is still below the build before. The GPU clock under load was not recorded (345 MHz and 70 °C at idle right after). Both views hold 69 FPS at the 75 FPS cap; the frame and both whole frames are inside their budgets; the CPU's animation and transform rows stay over, as recorded for CR9.

@@ -216,7 +216,7 @@ namespace Raven
 		// Cycles the lit-mesh debug views (docs/HotReloadDesign.md, H3).
 		if (requests.CycleRenderView)
 		{
-			constexpr std::array<std::pair<RenderView, const char*>, 16> views{ {
+			constexpr std::array<std::pair<RenderView, const char*>, 17> views{ {
 				{ RenderView::Shaded, "shaded" }, { RenderView::Unlit, "unlit" },
 				{ RenderView::Normals, "normals" }, { RenderView::Wireframe, "wireframe" },
 				{ RenderView::ShadowCascades, "shadow cascades" }, { RenderView::AmbientOcclusion, "ambient occlusion" },
@@ -224,7 +224,8 @@ namespace Raven
 				{ RenderView::Overdraw, "overdraw" }, { RenderView::Voxels, "voxels" },
 				{ RenderView::Probes, "probes" }, { RenderView::Reflections, "reflections" },
 				{ RenderView::Indirect, "indirect light" }, { RenderView::WithoutGlobalIllumination, "without GI" },
-				{ RenderView::ProbeAge, "probe age" }, { RenderView::Lods, "LODs" } } };
+				{ RenderView::ProbeAge, "probe age" }, { RenderView::Lods, "LODs" },
+				{ RenderView::ProbeStates, "probe states" } } };
 			auto index = static_cast<std::size_t>(m_Renderer.GetRenderView());
 			do
 				index = (index + 1) % views.size();

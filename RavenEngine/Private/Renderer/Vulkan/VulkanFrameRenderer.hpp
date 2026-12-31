@@ -495,7 +495,7 @@ namespace Raven
 		static bool MeasuresExposure(RenderView view) noexcept
 		{
 			return view == RenderView::Shaded || view == RenderView::ShadowCascades || view == RenderView::Wireframe ||
-				view == RenderView::Probes || view == RenderView::ProbeAge;
+				ShowsProbeSpheres(view);
 		}
 		// What the frame uniform's debug word asks the shaded program for: the views that draw with the shaded
 		// pipelines and change only what RavenShade returns (T14).
@@ -512,11 +512,16 @@ namespace Raven
 			default: return VulkanFrameDebugView::None;
 			}
 		}
+		// The views that draw GI's probes as spheres over the shaded scene (G2, G6, GI-G step 1).
+		static bool ShowsProbeSpheres(RenderView view) noexcept
+		{
+			return view == RenderView::Probes || view == RenderView::ProbeAge || view == RenderView::ProbeStates;
+		}
 		// Whether the view draws the shaded scene, perhaps with something over it: the probe views' spheres, or the shaded
 		// scene without GI.
 		static bool ShadesLikeShaded(RenderView view) noexcept
 		{
-			return view == RenderView::Probes || view == RenderView::ProbeAge || view == RenderView::WithoutGlobalIllumination;
+			return ShowsProbeSpheres(view) || view == RenderView::WithoutGlobalIllumination;
 		}
 		// Whether the view's meshes draw prepassed (the views that draw with the shaded pipelines, and the overdraw view,
 		// which counts what they shade).
@@ -535,8 +540,8 @@ namespace Raven
 		// The views that show GI's parts, which turn them on at any tier (T8).
 		static bool ShowsGlobalIllumination(RenderView view) noexcept
 		{
-			return view == RenderView::Voxels || view == RenderView::Probes || view == RenderView::Reflections ||
-				view == RenderView::Indirect || view == RenderView::ProbeAge;
+			return view == RenderView::Voxels || view == RenderView::Reflections || view == RenderView::Indirect ||
+				ShowsProbeSpheres(view);
 		}
 		// Whether the frame keeps the voxel copy current: the tier keeps it (T7), or a GI view shows it.
 		bool KeepsVoxels(RenderView view) const noexcept
