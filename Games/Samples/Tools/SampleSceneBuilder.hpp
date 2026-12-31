@@ -48,7 +48,7 @@ namespace Samples
 		void Group(const std::string& name, const Raven::ECS::TransformComponent& transform);
 		void Mesh(const std::string& name, Raven::AssetId mesh, const Raven::ECS::TransformComponent& transform,
 			Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
-			Raven::ECS::MeshShadows shadows = Raven::ECS::MeshShadows::On);
+			Raven::ECS::MeshShadows shadows = Raven::ECS::MeshShadows::On, Raven::ECS::MeshBounce bounce = Raven::ECS::MeshBounce::Auto);
 		void Parent(const std::string& child, const std::string& parent);
 		// A model's node hierarchy as entities (docs/RenderingContentDesign.md, FD-23): a group named `name`
 		// placed by `transform`, and below it one entity per node, "<name>/<node path>", with the node's
@@ -63,10 +63,10 @@ namespace Samples
 			const std::vector<std::pair<std::string, Raven::Vec4>>& tints = {});
 		// A model as one mesh for each of its materials (ModelDescription::Merged; docs/CrowdsDesign.md, CR2), "<name>/<n>" below
 		// a group named `name`, for crowds. Not animated leaves out a character's skeleton: it stands in its bind pose, and
-		// every such one draws the same vertices.
+		// every such one draws the same vertices. bounce goes to every mesh (StaticMeshComponent::Bounce).
 		void MergedModel(const std::string& name, const Raven::ModelDescription& model,
 			const Raven::ECS::TransformComponent& transform, Raven::Vec4 tint, const Raven::ECS::MaterialComponent& material,
-			bool animated = true);
+			bool animated = true, Raven::ECS::MeshBounce bounce = Raven::ECS::MeshBounce::Auto);
 		// The character `name` (a Model or MergedModel with joints) plays the clip `clip` of the model file `file`, which may be another
 		// file on the same rig (docs/SkeletalAnimationDesign.md, A2), looping.
 		void Play(const std::string& name, const std::filesystem::path& file, const std::string& clip);

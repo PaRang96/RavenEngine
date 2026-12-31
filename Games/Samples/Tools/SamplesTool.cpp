@@ -1318,7 +1318,9 @@ transition Hit -> Calm at end fade 0.2
 		throw std::invalid_argument("The battle view must be high, close or middle");
 	}
 
-	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate).
+	// Frozen, the units stand in their bind pose without skeletons, which measures drawing alone (CR2's gate). They stay out of
+	// GI's voxel copy as animated units do (StaticMeshComponent::Bounce), so its light is the battle's: still meshes are kept,
+	// and 5,000 of them, coarse blocks in the copy, left blotches in the ground's bounce light (docs/CrowdsDesign.md, section 8).
 	// Wide, the armies are twice as wide: 10,000 units, which is recorded and has no budget (CR9).
 	// With the cast, decision 1's 50 characters walk in front of the cameras near the fight (docs/CharactersDesign.md, CH6); the
 	// units whose place they take stay out.
@@ -1415,7 +1417,8 @@ transition Hit -> Calm at end fade 0.2
 				continue;
 			const auto name = (west ? "west-" : "east-") + std::to_string(index % (ranks * files));
 			scene.MergedModel(name, knight, Pose({ x, y, 0 }, { 1, 1, 1 }, { 0, 0, -side * HalfTurn / 2 }),
-				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen);
+				west ? Vec4{ 1.0f, .72f, .68f, 1 } : Vec4{ .68f, .8f, 1.0f, 1 }, material, !frozen,
+				frozen ? ECS::MeshBounce::Off : ECS::MeshBounce::Auto);
 			const float start = random.Next(0.0f, startSpread);
 			if (frozen)
 				continue;

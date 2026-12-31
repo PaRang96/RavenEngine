@@ -65,13 +65,14 @@ namespace Samples
 	}
 
 	void SampleSceneBuilder::Mesh(const std::string& name, AssetId mesh, const ECS::TransformComponent& transform,
-		Vec4 tint, const ECS::MaterialComponent& material, ECS::MeshShadows shadows)
+		Vec4 tint, const ECS::MaterialComponent& material, ECS::MeshShadows shadows, ECS::MeshBounce bounce)
 	{
 		const auto entity = Create(name);
 		ECS::StaticMeshComponent component;
 		component.Mesh.Id = mesh;
 		component.Tint = tint;
 		component.Shadows = shadows;
+		component.Bounce = bounce;
 		m_Registry.Add(entity, transform);
 		m_Registry.Add(entity, component);
 		m_Registry.Add(entity, material);
@@ -131,7 +132,8 @@ namespace Samples
 	}
 
 	void SampleSceneBuilder::MergedModel(const std::string& name, const ModelDescription& model,
-		const ECS::TransformComponent& transform, Vec4 tint, const ECS::MaterialComponent& material, bool animated)
+		const ECS::TransformComponent& transform, Vec4 tint, const ECS::MaterialComponent& material, bool animated,
+		ECS::MeshBounce bounce)
 	{
 		Group(name, transform);
 		if (animated && model.Skeleton.IsValid())
@@ -150,7 +152,7 @@ namespace Samples
 				own.Lit = true;
 			}
 			const auto child = name + "/" + std::to_string(index);
-			Mesh(child, merged.Mesh, {}, tint, own);
+			Mesh(child, merged.Mesh, {}, tint, own, ECS::MeshShadows::On, bounce);
 			Parent(child, name);
 		}
 	}
