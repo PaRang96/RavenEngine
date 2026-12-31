@@ -1025,7 +1025,7 @@ The owner's one review of Crowds (decision 8), item by item; the list of seven c
 
 ## 23. LOD layers 1 and 2 (2026-12-31)
 
-Built on Windows as the joint review's item 6 ordered ([section 22](#22-joint-review-2026-12-31)); layer 3 waits for the owner's answers on the store's place and size limit. Technical choices were delegated and judged by business alignment and expandability.
+Built on Windows as the joint review's item 6 ordered ([section 22](#22-joint-review-2026-12-31)); layer 3 waited for the owner's answers on the store's place and size limit (given on 2027-01-01, [section 24](#24-lod-layer-3-the-derived-data-store-2027-01-01)). Technical choices were delegated and judged by business alignment and expandability.
 
 **Layer 1, faster LOD making.**
 - `KeepVisibleTriangles` (`Private/Assets/VisibleSurface`) draws its 32 views in 8 groups, each with its own buffers made before the loop; a triangle is kept when any group saw it, so grouping cannot change the result. `MeasureLods` (`Private/Assets/MeshLods`) measures each artist LOD both ways as separate jobs and keeps the first exception. Both run on `JobSystem::ParallelFor` when given workers. The engine's own simplification stays one chain, as before, so the accepted look does not change.
@@ -1035,9 +1035,45 @@ Built on Windows as the joint review's item 6 ordered ([section 22](#22-joint-re
 
 **Layer 2, artist LODs as separate files.**
 - `Knight_LOD1.fbx` beside `Knight.fbx` is its LOD1 (`LodFileLevel`): the same format (`.gltf` and `.glb` as one), the same name before `_LOD`, any case in `_LOD`, LOD1 to LOD4. The development import records it as `lod-file 1 "Knight_LOD1.fbx"` in the sidecar (`LodSettings::Files`), the scan lists no LOD file as a model (`IsLodFile`, decided by `LodFileLevel` over the folder so both always agree), the player manifest carries the lines, and packaging copies the files beside the model.
-- Decoding (`AddLodFiles` in `AssetStore.cpp`, `AppendLodVersion` in `ModelLods.cpp`) reads each file's same part and appends it as the next simpler LOD: its vertices after the mesh's, its skin's joints matched to the mesh's palette by name path and bind (`SameBind`), new entries added within the 256-joint limit. A merged material part is matched by its material's name, since files number materials apart. A part a file lacks keeps its more detailed versions; a model with `_LOD` nodes and LOD files, or a LOD file with LODs inside, is refused with a message naming the file. `BuildMeshLods` then measures and orders them like a node's LODs; a `lods` line with sizes skips measuring. The files and the bytes read are the asset's watched inputs, so saving one reloads the model.
+- Decoding (`AddLodFiles`, since layer 3 in `MeshImport.cpp`; `AppendLodVersion` in `ModelLods.cpp`) reads each file's same part and appends it as the next simpler LOD: its vertices after the mesh's, its skin's joints matched to the mesh's palette by name path and bind (`SameBind`), new entries added within the 256-joint limit. A merged material part is matched by its material's name, since files number materials apart. A part a file lacks keeps its more detailed versions; a model with `_LOD` nodes and LOD files, or a LOD file with LODs inside, is refused with a message naming the file. `BuildMeshLods` then measures and orders them like a node's LODs; a `lods` line with sizes skips measuring. The files and the bytes read are the asset's watched inputs, so saving one reloads the model.
 - Checked with a probe on a copy of the Knight: a glb `_LOD1` shares the model's 20 joints; an FBX copy of the same Knight binds the same joints at other matrices and adds its own 20, which draws correctly at the cost of more matrices (that is why a LOD file must now be in the model's format); a `lods 0.4` line keeps its file line and skips measuring; a wrongly cased name stays a model of its own in both the scan and the import.
 
 **Review.** A review of both layers found nine defects (ten reports, two the same), all fixed: a publish failure in `Acquire` left an asset loading forever; a rejected scene left LOD helpers on frame workers (the stop source above); the scan and the import disagreed on letter case; a `lods` line dropped earlier `lod-file` lines; merged material parts were matched by number; a part missing from a LOD file failed the whole part; the LOD files' bytes were not given to the watch; a moved comment; and four functions this step grew past 80 lines were split under coding rule 7 (`ScanContent` into `ContentScan`, `ParseSidecar`'s model lines, `StagePlayerContent`'s per-asset step, and `SceneProject::Decode`'s records, settings and scene list). The CPU and GPU tests pass in Debug (24 of 24); the GPU tests load Arena scenes through the new prefetch.
 
 **Not checked:** a look at artist-made LOD files in a running scene (the project has none yet), and macOS and Linux, which follow through the same code.
+
+## 24. LOD layer 3: the derived-data store (2027-01-01)
+
+Built on Windows as the third LOD layer of the joint review's item 6 ([section 22](#22-joint-review-2026-12-31)), and FD-35 (c) for meshes ([FutureDecisions.md](FutureDecisions.md#fd-35--the-derived-data-cache-and-cooking-for-players)). The owner settled the two questions it raised on 2027-01-01, both with "Approve the recommendation": the store is a per-user cache folder, movable by a setting; and it has no size cap, removes entries unused for 30 days (adjustable), and can be cleared by a command. Technical choices were delegated and judged by business alignment and expandability.
+
+**What it is.** A made mesh (decoded, merged with its LOD files, its LODs made and measured) is kept as an entry filed by a key, the text of everything it was made from:
+- the versions of the importer (`ImporterVersion::Fbx`), the stored layout, meshoptimizer, ufbx and cgltf, and the engine's vertex sizes;
+- the part, the `lods` settings, and the size and digest of the model, of each LOD file and of each glTF buffer either of them reads, named by the sidecar's or the model's own text, never by the name on disk.
+
+Any change to any of them makes a new key. An old entry is never read again, so there is nothing to invalidate. MikkTSpace has no version mark, so swapping it bumps `ImporterVersion::Fbx`, as its update script now says. The key text is kept inside the entry and compared on every read, so two keys that hash alike cannot be confused, and a digest of the payload catches a damaged file, which is then made again.
+
+**Where.** Development and staged runs read and write `%LOCALAPPDATA%\RavenEngine\DerivedData` (the per-user data folder on macOS and Linux), shared by every game and checkout on the machine. `RAVEN_DERIVED_DATA` moves it, and must be an absolute folder. `RAVEN_DERIVED_DATA_DAYS` changes the 30 days. A writable store removes entries unused for that long once a day, on a thread of its own; each read marks an entry used. `RavenSceneTool clear-derived-data` removes the entries, unfinished writes and the cleanup's marker, and nothing else in the folder. `stage-player` writes each mesh's entry into the package's `Content/DerivedData`, reusing this machine's entries, and a packaged player only reads it.
+
+**Code.**
+- `Private/Assets/DerivedData` holds the store: the entry format, atomic writes, the sweep and the clear.
+- `Private/Assets/MeshImport` holds `ImportMesh`, the one path for development loads, reloads and packaging, together with the key and the stored mesh's format. The LOD-file code moved there from `AssetStore.cpp`.
+- `ListModelBuffers` names a glTF's external buffers as cgltf finds them. A buffer is now a watched input of the model's meshes, skeleton and clips, so saving a `.bin` reloads them, and packaging copies it. Packaged `.gltf` models with a `.bin` could not load before, a defect this step found.
+- `AssetStore` and `SceneProject` take `AssetServices` (the workers and the store) when they are made. `GameSession` owns the store and takes the workers in its constructor. This also fixes a gap left by layer 1: the start scene loaded before the session had its workers, so its assets were not loaded side by side.
+
+**Measured** in Release on the laptop:
+- **Knight.glb** (best of 5): made in 28–29 ms; read back in 0.9 ms by a new process. The first read of a newly written entry took about 150 ms once, which looks like the virus scanner checking a new file.
+- **Packaging** Characters and Sponza (107 meshes, 17 MB of entries): 4.6 s with an empty store, 1.9 s reusing it. Both packages were identical.
+- **A player's 107 meshes**, read on one thread: 2.6 s made, 1.0 s from the package. Most of what is left is reading Sponza's 9.5 MB buffer for each part's key.
+- **The Sponza scene's start**, the whole process with a one-tick run: 4.2 s before this step, 2.3 s with an empty store (the workers now load the start scene), 1.4 s with the store filled. When a mesh is made, its buffers are read again to make sure no export changed them meanwhile; that costs about 0.4 s of the empty-store start, once per machine.
+
+**Review.** A first review of the step confirmed four defects, all fixed:
+- the reload watch could not read a buffer over 64 MB;
+- the key and the decode read a buffer at different moments, so a re-export in between could keep a mesh under the old bytes' key;
+- the key named the model's file as found on disk, whose letter case a package may not keep;
+- the clear command removed everything in the folder.
+
+It also confirmed two robustness fixes: the folder setting is now read as a path through the platform layer, so a folder name outside the system code page works; and the cleanup thread's error message can no longer end the program. Rule fixes: one shared byte reader and writer (`Core/ByteFormat.hpp`) and one unfinished-save mark (`Files::UnfinishedSaveMark`); packaging copies `ImportMesh`'s own input list; the cgltf version reaches the key from CMake; stale comments were fixed; and functions this step grew were split (`StagePlayerContent`, the tool's and the host's `main`). A second review of the fixes found two more, also fixed: the larger buffer limit reached the watched model file itself, and a buffer two files share was listed twice, which made the watch start without its baseline; it also corrected four sentences of these notes. The CPU and GPU tests pass in Debug (24 of 24), and Release builds clean.
+
+**Not checked:** artist LOD files in a running scene (the project has none yet), the Battle scene's load time on its own, and macOS and Linux, which build the new POSIX file in CI.
+
+**Left as it was:** the "next edit of the asset system" row in `TODO.md`'s code-quality table. It is a batch of about ten earlier findings, including a measurement of Sponza's loading and reloading, and is larger than this step. Layers 1 to 3 edited the asset system without taking it, so when it runs is the owner's call.

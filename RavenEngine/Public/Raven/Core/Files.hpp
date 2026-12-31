@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <span>
 #include <vector>
 
@@ -18,4 +19,6 @@ namespace Raven::Files
 	// Same-directory exclusive temporary file followed by replacement; throws without truncating the destination.
 	// Atomic visibility on the supported local filesystem, not a power-loss durability guarantee.
 	RAVEN_API void WriteAtomic(const std::filesystem::path& path, std::span<const std::byte> bytes);
+	// What WriteAtomic adds to a file's name until the file is complete: a crash may leave such a file behind.
+	inline constexpr std::string_view UnfinishedSaveMark = ".raven-save-";
 }

@@ -69,7 +69,7 @@ namespace Raven
 		RAVEN_API static SceneProjectDefinition Decode(std::span<const std::byte> bytes,
 			const std::filesystem::path& path, bool createSidecars);
 		RAVEN_API SceneProject(VulkanContext& renderer, std::filesystem::path contentRoot,
-			bool watchProject = false, bool watchMeshes = false, bool watchTextures = false);
+			bool watchProject = false, bool watchMeshes = false, bool watchTextures = false, AssetServices services = {});
 		RAVEN_API ~SceneProject();
 		RAVEN_API const AssetCatalog& GetCatalog() const noexcept;
 		RAVEN_API AssetStore& GetAssets() noexcept;

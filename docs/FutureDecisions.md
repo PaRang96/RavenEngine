@@ -543,6 +543,8 @@ Later, by trigger (music or long ambience): compressed audio and streaming. Game
 | (b) A development-only disk cache | Faster cold starts. | Players still import; packaging remains a separate code path. |
 | (c) One content-addressed store: development sessions read and write it, and packaging copies the entries a profile needs | One pipeline for both; players need no importers; the keys already exist. | Cache location, size limits and cleanup must be decided; a stale-cache bug becomes possible, so the importer version discipline matters. |
 
+*Decided (c) and built for meshes on 2027-01-01 as LOD layer 3 ([CrowdsDesign.md, section 24](CrowdsDesign.md#24-lod-layer-3-the-derived-data-store-2027-01-01)). Owner: a per-user cache folder, movable by a setting; no size cap; entries unused for 30 days removed, adjustable, and a command that clears it. Textures, skeletons and clips still decode at load; they join the store when their import cost shows (block-compressed textures, FD-21).*
+
 ### FD-36 — Module unload on Linux and macOS
 
 **Unverified** until the first Linux build: on Linux a `dlclose` may leave the library mapped (unique symbols, thread-local destructors), and a second load could then bind to the first generation's data.

@@ -174,21 +174,28 @@ namespace Raven
 
 
 	// The limits every model format shares (owner decision Q1, 2026-12-02; docs/AssetSystem.md lists them for
-	// designers). Shipped games decode models at load too (no content cook), so these bound players' memory.
+	// designers). Packaged games read their meshes made (docs/CrowdsDesign.md, section 24) but still decode skeletons
+	// and clips at load, so these bound making a mesh and a player's memory.
 	// Triangles per model file: the same 300k-triangle building loads as glTF and as FBX. A model at the limit
 	// takes about 2.9 GB of corners (16M x 3 x 60 bytes) while it is welded.
 	inline constexpr std::size_t MaxModelTriangles = 16 * 1024 * 1024;
 	// The model file itself (.fbx, .gltf, .glb with its embedded buffers); a .gltf's external .bin buffers have
-	// their own, larger limit (GltfModel.cpp).
+	// their own, larger limit (MaxModelBufferBytes, below).
 	inline constexpr std::size_t MaxModelFileBytes = 64 * 1024 * 1024;
+	// Each external buffer of a glTF model (ListModelBuffers).
+	inline constexpr std::size_t MaxModelBufferBytes = 1024ull * 1024 * 1024;
 
 	// Every model format by extension (.fbx, .gltf, .glb): the same calls FbxMesh.hpp and GltfModel.hpp make
-	// for one format.
+	// for one format. IsModelFile says whether a file's extension is one of them.
+	RAVEN_API bool IsModelFile(const std::filesystem::path& path);
 	RAVEN_API std::vector<std::byte> ReadModelBytes(const std::filesystem::path& path);
 	RAVEN_API ModelMesh DecodeModelMesh(std::span<const std::byte> bytes, const std::filesystem::path& path,
 		std::string_view part = {});
 	RAVEN_API std::vector<ModelFileNode> ReadModelNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	RAVEN_API std::vector<std::string> ListModelParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	// The other files a model reads its data from: a glTF's external buffers; none for FBX.
+	RAVEN_API std::vector<std::filesystem::path> ListModelBuffers(std::span<const std::byte> bytes,
+		const std::filesystem::path& path);
 	// The file's skeleton; no joints for a file without bones.
 	RAVEN_API ModelSkeleton ReadModelSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	// The names of the file's animations, in file order; a repeated name gets "#2", as nodes do.

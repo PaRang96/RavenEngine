@@ -5,6 +5,7 @@
 #include "Raven/Core/UserData.hpp"
 #include "Renderer/SceneLightingBuild.hpp"
 #include "Assets/AssetDependencies.hpp"
+#include "Assets/DerivedData.hpp"
 #include "Assets/AssetPath.hpp"
 #include "Renderer/MaterialFile.hpp"
 #include "Renderer/Vulkan/VulkanTexture.hpp"
@@ -109,7 +110,7 @@ namespace Raven
 		}
 	}
 
-	GameSession::GameSession(VulkanContext& renderer, GameInstance& game, const ApplicationConfig& config)
+	GameSession::GameSession(VulkanContext& renderer, GameInstance& game, const ApplicationConfig& config, JobSystem* workers)
 		: m_Renderer(renderer),
 		  m_Game(game),
 		  m_Options(config.GameOptions),
@@ -119,8 +120,10 @@ namespace Raven
 		  m_AntiAliasingFromCommandLine(config.AntiAliasingFromCommandLine),
 		  m_SharpeningFromCommandLine(config.SharpeningFromCommandLine),
 		  m_RenderScaleFromCommandLine(config.RenderScaleFromCommandLine),
+		  m_DerivedData(config.DerivedDataRoot.empty() ? nullptr : std::make_unique<DerivedDataStore>(config.DerivedDataRoot,
+			  config.WriteDerivedData, config.WriteDerivedData ? DevelopmentUnusedDays() : 0)),
 		  m_Project(renderer, ResolveContentRoot(config.ContentRoot), config.WatchContent, config.WatchContent,
-			  config.WatchContent),
+			  config.WatchContent, AssetServices{ workers, m_DerivedData.get() }),
 		  m_Session(std::make_unique<SceneSession>(m_Project,
 			  [this](std::span<const std::byte> bytes, const std::filesystem::path&, const AssetCatalog& catalog)
 			  {
@@ -128,7 +131,8 @@ namespace Raven
 					  throw std::runtime_error("not a scene file; convert it with RavenSceneTool");
 				  return BuildScene(SceneFile::Decode(bytes), m_Game.GetRegistry(), catalog, m_LoadingStartScene);
 			  }, config.StartScene)),
-		  m_Commands(m_Session->GetActive())
+		  m_Commands(m_Session->GetActive()),
+		  m_Parallel(workers)
 	{
 		m_LoadingStartScene = false;
 		// The game's starting graphics settings replace the engine's; the command line keeps its fields, and the
@@ -696,12 +700,6 @@ namespace Raven
 		UI::Ui& ui = m_Ui ? static_cast<UI::Ui&>(*m_Ui) : static_cast<UI::Ui&>(noUi);
 		return SystemContext{ scene.GetAccess(), input, actions, stream, time, m_Picks,
 			physics, noEvents, m_Commands, *this, m_PresentationRandom, ui, m_Parallel };
-	}
-
-	void GameSession::SetWorkers(JobSystem* workers) noexcept
-	{
-		m_Parallel = ParallelWork(workers);
-		m_Project.GetAssets().UseWorkers(workers);
 	}
 
 	void GameSession::SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer)

@@ -4,6 +4,7 @@
 #include "GameBuildConfig.hpp"
 
 #include "Raven/Core/Application.hpp"
+#include "Assets/DerivedData.hpp"
 #include "Core/LogSession.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Core/PathText.hpp"
@@ -284,6 +285,44 @@ namespace
 		return result;
 	}
 
+	// Where the session keeps its files. Players write to the OS per-user folder; development keeps its data in the
+	// ignored build tree, so test runs never touch a player's profile (docs/GameServicesDesign.md, FD-33).
+	void ChooseFolders(ApplicationConfig& config, const std::optional<PlayerLaunch>& player, const std::string& game,
+		const std::filesystem::path& executableDirectory, const std::filesystem::path& userSettings)
+	{
+		if (player)
+			config.UserDataRoot = Paths::GetUserDataDirectory() / player->DataFolder;
+		else if (GameBuild::Enabled)
+			config.UserDataRoot = std::filesystem::path(GameBuild::Root) / "out" / "User" / game;
+		else
+			config.UserDataRoot = executableDirectory / "User" / game;
+		config.UserDataRoot = config.UserDataRoot.lexically_normal();
+		// Made meshes (docs/CrowdsDesign.md, section 24): a player reads the copy packaging put in its content; development
+		// and staged runs make them once into the user's own folder, which every game and checkout shares.
+		if (player)
+			config.DerivedDataRoot = config.ContentRoot / "DerivedData";
+		else if (const auto folder = FindDevelopmentDerivedData())
+		{
+			config.DerivedDataRoot = *folder;
+			config.WriteDerivedData = true;
+		}
+		// Development keeps the engine's keys in the user's own Raven folder, shared by every game, and the game's editor
+		// settings in its folder under version control (docs/EditorDesign.md, section 3.3).
+		if (!player)
+		{
+			try
+			{
+				config.UserSettingsRoot = userSettings.empty() ? Paths::GetUserDataDirectory() / "RavenEngine" : userSettings;
+			}
+			catch (const std::exception& error)
+			{
+				Log(LogLevel::Warning, std::string("No folder for the user's settings: ") + error.what());
+			}
+			if (GameBuild::Enabled)
+				config.GameSettingsRoot = (std::filesystem::path(GameBuild::Root) / "Games" / game).lexically_normal();
+		}
+	}
+
 	// FD-06's fatal tier (docs/DataModelDesign.md): the error is logged, then a player's game ends through the
 	// crash handler, which writes a report with the log and tells the player where it is (docs/ReleaseDesign.md,
 	// C3), instead of the window closing with no message. Development runs just return the error. The dump then
@@ -435,30 +474,7 @@ int main(int argc, char* argv[])
 		config.WatchContent = develop;
 		config.WatchShaders = develop;
 		config.DeveloperInput = !playerBuild;
-		// Players write to the OS per-user folder; development keeps its data in the ignored build tree,
-		// so test runs never touch a player's profile (docs/GameServicesDesign.md, FD-33).
-		if (playerBuild)
-			config.UserDataRoot = Paths::GetUserDataDirectory() / player->DataFolder;
-		else if (GameBuild::Enabled)
-			config.UserDataRoot = std::filesystem::path(GameBuild::Root) / "out" / "User" / game;
-		else
-			config.UserDataRoot = executableDirectory / "User" / game;
-		config.UserDataRoot = config.UserDataRoot.lexically_normal();
-		// Development keeps the engine's keys in the user's own Raven folder, shared by every game, and the game's editor
-		// settings in its folder under version control (docs/EditorDesign.md, section 3.3).
-		if (!playerBuild)
-		{
-			try
-			{
-				config.UserSettingsRoot = userSettings.empty() ? Paths::GetUserDataDirectory() / "RavenEngine" : userSettings;
-			}
-			catch (const std::exception& error)
-			{
-				Log(LogLevel::Warning, std::string("No folder for the user's settings: ") + error.what());
-			}
-			if (GameBuild::Enabled)
-				config.GameSettingsRoot = (std::filesystem::path(GameBuild::Root) / "Games" / game).lexically_normal();
-		}
+		ChooseFolders(config, player, game, executableDirectory, userSettings);
 		// The determinism check runs the staged game unchanged, with a fixed seed and no user data, so
 		// nothing outside the scene and its input differs between its two runs.
 		if (config.DeterminismTicks != 0)

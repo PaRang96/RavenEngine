@@ -306,9 +306,9 @@ namespace Raven
 
 	struct SceneProject::Impl
 	{
-		Impl(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
+		Impl(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures, AssetServices services)
 			: Root(std::filesystem::absolute(std::move(root)).lexically_normal()), Path(Root / "Project.ravenproject"),
-			  Current(SceneProject::Decode(ReadProjectInputs(Path), Path, watch)), Assets(renderer, Root, meshes, textures),
+			  Current(SceneProject::Decode(ReadProjectInputs(Path), Path, watch)), Assets(renderer, Root, meshes, textures, services),
 			  Settings(Current.Settings)
 		{
 			if (watch)
@@ -332,8 +332,9 @@ namespace Raven
 		const ProjectSettings Settings;
 	};
 
-	SceneProject::SceneProject(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures)
-		: m_Impl(std::make_unique<Impl>(renderer, std::move(root), watch, meshes, textures)) {}
+	SceneProject::SceneProject(VulkanContext& renderer, std::filesystem::path root, bool watch, bool meshes, bool textures,
+		AssetServices services)
+		: m_Impl(std::make_unique<Impl>(renderer, std::move(root), watch, meshes, textures, services)) {}
 	SceneProject::~SceneProject() = default;
 	const AssetCatalog& SceneProject::GetCatalog() const noexcept { return m_Impl->Current.Catalog; }
 	AssetStore& SceneProject::GetAssets() noexcept { return m_Impl->Assets; }

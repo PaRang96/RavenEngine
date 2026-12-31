@@ -21,6 +21,9 @@ namespace Raven
 	ModelMesh DecodeGltfMesh(std::span<const std::byte> bytes, const std::filesystem::path& path, std::string_view part = {});
 	std::vector<ModelFileNode> ReadGltfNodes(std::span<const std::byte> bytes, const std::filesystem::path& path);
 	std::vector<std::string> ListGltfParts(std::span<const std::byte> bytes, const std::filesystem::path& path);
+	// The external buffer files the model reads, as cgltf finds them: each URI that is neither data nor a URL, decoded
+	// and joined to the model's folder.
+	std::vector<std::filesystem::path> ListGltfBuffers(std::span<const std::byte> bytes, const std::filesystem::path& path);
 
 	// Skeletons and clips (docs/SkeletalAnimationDesign.md, A1): the joints are every skin's joints with their
 	// ancestors; clips are the file's animations, with LINEAR, STEP and CUBICSPLINE samplers. Morph-target weights

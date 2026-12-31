@@ -20,4 +20,4 @@ endforeach()
 
 include("${CMAKE_CURRENT_LIST_DIR}/VendorCopy.cmake")
 raven_vendor_copy(MikkTSpace "${source}" ${kept_files})
-message(STATUS "Next: record the commit and hashes in ThirdParty/MikkTSpace/README.md")
+message(STATUS "Next: record the commit and hashes in ThirdParty/MikkTSpace/README.md, and bump ImporterVersion::Fbx in RavenEngine/Private/Core/ImporterVersions.hpp so stored meshes are made again")

@@ -30,6 +30,7 @@
 namespace Raven
 {
 	class GameInstance;
+	class DerivedDataStore;
 	class JobSystem;
 	class PhysicsWorld;
 	class RenderWorld;
@@ -70,7 +71,9 @@ namespace Raven
 	class GameSession final : private GameServices
 	{
 	public:
-		GameSession(VulkanContext& renderer, GameInstance& game, const ApplicationConfig& config);
+		// The workers outlive the session; its assets, runtime-only ones included (docs/RenderingContentDesign.md, FD-22),
+		// load on them from the start scene on.
+		GameSession(VulkanContext& renderer, GameInstance& game, const ApplicationConfig& config, JobSystem* workers);
 		~GameSession();
 		GameSession(const GameSession&) = delete;
 		GameSession& operator=(const GameSession&) = delete;
@@ -150,8 +153,6 @@ namespace Raven
 		AnimationEvents& GetAnimationEvents() noexcept { return m_AnimationEvents; }
 		// The host's text stack and UI contexts (docs/UIDesign.md): the game's, which systems declare into,
 		// and the developer overlay's. Without them, systems get a UI that draws nothing.
-		// Runtime-only asset IDs load on these workers (docs/RenderingContentDesign.md, FD-22); they outlive the session.
-		void SetWorkers(JobSystem* workers) noexcept;
 		void SetUi(Text::TextSystem* text, UI::UiContext* game, UI::UiContext* editor, UI::UiContext* developer);
 		// The host's pick world (FD-34). Without one, nothing is picked.
 		void SetPicking(PickWorld* picking) noexcept { m_Picking = picking; }
@@ -225,6 +226,9 @@ namespace Raven
 		// True while the start scene loads: a broken asset is skipped there instead of ending the start (FD-06).
 		// Declared before m_Session, whose constructor loads that scene.
 		bool m_LoadingStartScene = true;
+		// Made meshes (docs/CrowdsDesign.md, section 24), as the config names them; declared before the project that
+		// reads them.
+		std::unique_ptr<DerivedDataStore> m_DerivedData;
 		SceneProject m_Project;
 		AudioPlayer m_Audio;
 		std::unique_ptr<SceneSession> m_Session;
@@ -303,7 +307,7 @@ namespace Raven
 		// Seeds the random numbers and runtime entity IDs whenever a scene starts (FD-48).
 		std::uint64_t m_SimulationSeed = 0;
 		SimulationRandom m_Random;
-		// The shared workers lent to game systems (SystemContext::Parallel); none until SetWorkers.
+		// The shared workers lent to game systems (SystemContext::Parallel).
 		ParallelWork m_Parallel;
 		// Control and Update draw from this one, so cosmetic randomness never shifts the simulation.
 		SimulationRandom m_PresentationRandom{ SeedFromOs() };

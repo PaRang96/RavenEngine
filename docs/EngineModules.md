@@ -8,7 +8,7 @@ Since M6A (2026-11-24, [DataModelDesign.md](DataModelDesign.md)) the engine and 
 | `RavenEngine` | `RavenEngine.exe` | The generic host ([Private/Host](../RavenEngine/Private/Host/RavenEngine.cpp)): runs one game root with `--game <Name>` (default `Samples`) |
 | `<Name>Game` | `<Name>.dll` | One game module per `Games/<Name>`, built by a standalone child project that links the completed engine import library |
 | `<Name>Tool` | `<Name>Tool.exe` | Optional tools of a game root (`Games/<Name>/Tools/*.cpp`), for example the Samples scene generators |
-| `RavenSceneTool` | `RavenSceneTool.exe` | Generic scene file commands: `validate`, `dump`, `apply`, `position`/`rotation`/`scale`, `stage-player` |
+| `RavenSceneTool` | `RavenSceneTool.exe` | Generic scene file commands: `validate`, `dump`, `apply`, `position`/`rotation`/`scale`, `stage-player`, `clear-derived-data` |
 | `RavenShaders` | Validated SPIR-V under `Shaders/<config>/` | Build dependency of `RavenCore` |
 | `RavenContent` | Runtime copies beside the executable | Stages engine shaders and licenses under `Content/`, and each game's content under `Games/<Name>/Content/` |
 

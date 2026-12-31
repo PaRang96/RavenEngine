@@ -97,7 +97,9 @@ A `.ravenscene` file ([SceneFile](../RavenEngine/Public/Raven/Scene/SceneFile.hp
 | `dump <scene> [<text>]` | Lossless text form (`raven-scene-text 1`), to a file or the console |
 | `apply <text> <scene>` | Writes the text form back as a binary scene |
 | `position\|rotation\|scale <scene> <label> <X> <Y> <Z>` | Edits the labeled entity's `TransformComponent` |
-| `stage-player <destination> --scene <UUID>... [--asset <UUID>...]` | Copies the selected scenes and every asset they reference (from their `AssetRef` fields) for a player |
+| `stage-player <destination> --scene <UUID>... [--asset <UUID>...]` | Copies the selected scenes and every asset they reference (from their `AssetRef` fields) for a player, with each model's LOD files and glTF buffers and each mesh made in `DerivedData` ([CrowdsDesign.md, section 24](CrowdsDesign.md#24-lod-layer-3-the-derived-data-store-2027-01-01)) |
+
+`RavenSceneTool clear-derived-data`, with no content root, empties the derived-data store ([AssetSystem.md](AssetSystem.md#made-meshes-are-kept-2027-01-01)).
 
 The Samples game's tool-made scenes are regenerated with `SamplesTool create-puzzle|create-collection|create-physics <output>` and `SamplesTool create-benchmark <output> <mesh-count>`.
 

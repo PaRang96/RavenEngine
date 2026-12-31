@@ -14,6 +14,7 @@
 namespace Raven
 {
 	class AssetCatalog;
+	class DerivedDataStore;
 	class JobSystem;
 	class VulkanContext;
 	class VulkanTexture;
@@ -106,13 +107,22 @@ namespace Raven
 		std::size_t Loaded = 0;
 	};
 
+	// What an asset store loads with, fixed for its life; both outlive it.
+	struct AssetServices
+	{
+		// The engine's shared workers, for Request and Prefetch; none loads on the calling thread.
+		JobSystem* Workers = nullptr;
+		// Where meshes are read from once made, and kept (docs/CrowdsDesign.md, section 24); none makes them each time.
+		const DerivedDataStore* DerivedData = nullptr;
+	};
+
 	// Main/render-thread cache of weak entries. Leases own resources, not the cache.
 	// The renderer outlives this service and every lease.
 	class AssetStore
 	{
 	public:
 		RAVEN_API AssetStore(VulkanContext& renderer, std::filesystem::path contentRoot,
-			bool watchMeshes = false, bool watchTextures = false);
+			bool watchMeshes = false, bool watchTextures = false, AssetServices services = {});
 		RAVEN_API ~AssetStore();
 		// Loads on the calling thread; an asset still loading on the workers is waited for, or loaded here if no worker
 		// has started it. Scenes preload what they reference this way.
@@ -126,8 +136,6 @@ namespace Raven
 		// lives; once the asset has no lease (a scene that was not built), its LOD work stops early. Errors are left for
 		// Acquire to report; without workers it does nothing.
 		RAVEN_API AssetLease Prefetch(const AssetCatalog& catalog, AssetId id, AssetKind kind) noexcept;
-		// The engine's shared workers for Request; they must outlive this store.
-		RAVEN_API void UseWorkers(JobSystem* workers) noexcept;
 		// Why `id` cannot be acquired as `kind` because of the data (unregistered ID, wrong kind or
 		// missing file), or null when Acquire may proceed. Decode and GPU failures still throw.
 		RAVEN_API const char* FindReferenceError(const AssetCatalog& catalog, AssetId id, AssetKind kind) const;

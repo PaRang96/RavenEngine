@@ -4,8 +4,7 @@
 #include "Assets/AssetPath.hpp"
 #include "Assets/ManagedAsset.hpp"
 #include "Assets/MeshLods.hpp"
-#include "Assets/ModelLods.hpp"
-#include "Assets/GltfModel.hpp"
+#include "Assets/MeshImport.hpp"
 #include "Assets/ImageSource.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/ImporterVersions.hpp"
@@ -42,6 +41,23 @@ namespace Raven
 		std::vector<std::byte> ReadAsset(const std::filesystem::path& path)
 		{
 			return Files::ReadBinary(path, LowercaseExtension(path) == ".hdr" ? Images::MaxSkyFileBytes : 64 * 1024 * 1024);
+		}
+
+		// What a model's watch reads: the model and its LOD files within a model file's limit, as their first loads do, and
+		// their glTF buffers within a buffer's larger one.
+		std::vector<std::byte> ReadModelInput(const std::filesystem::path& path)
+		{
+			return Files::ReadBinary(path, IsModelFile(path) ? MaxModelFileBytes : MaxModelBufferBytes);
+		}
+
+		// A skeleton's or clip's glTF buffers, read before it decodes, as its watched inputs, so saving one reloads it.
+		void AddBufferInputs(std::span<const std::byte> model, const std::filesystem::path& path, DecodedAsset& result)
+		{
+			for (auto& buffer : ListModelBuffers(model, path))
+			{
+				result.InputContents.push_back(Files::ReadBinary(buffer, MaxModelBufferBytes));
+				result.Inputs.push_back(std::move(buffer));
+			}
 		}
 
 		// A material shader (B0 contract 7): compiled from its HLSL in development, or loaded as the SPIR-V a
@@ -130,69 +146,12 @@ namespace Raven
 			return shader;
 		}
 
-		// Which part of a LOD file stands for a part of its model: a node by its name path, a merged material part by its
-		// material's name (the files number their materials apart), the whole model as itself. Nothing where the file has
-		// none, and that LOD is left out for the part, as a node without a LOD version is.
-		std::optional<std::string> LodFilePart(const std::string& part, std::span<const std::byte> model,
-			const std::filesystem::path& modelPath, std::span<const std::byte> file, const std::filesystem::path& filePath)
-		{
-			if (part.empty())
-				return part;
-			if (!part.starts_with('#'))
-			{
-				const auto parts = ListModelParts(file, filePath);
-				return std::find(parts.begin(), parts.end(), part) != parts.end() ? std::optional(part) : std::nullopt;
-			}
-			// Merged material parts are glTF's: "#material/none" for meshes without one, "#material/<n>" otherwise.
-			const auto materials = PartMaterials(ReadModelNodes(file, filePath));
-			if (part == MergedPartPath(-1))
-				return std::find(materials.begin(), materials.end(), -1) != materials.end() ? std::optional(part) : std::nullopt;
-			const auto& own = ReadGltfMaterials(model, modelPath).Materials;
-			const auto& theirs = ReadGltfMaterials(file, filePath).Materials;
-			const auto index = part.substr(part.rfind('/') + 1);
-			const auto material = static_cast<std::size_t>(std::stoul(index));
-			if (material >= own.size())
-				return std::nullopt;
-			const auto named = [&](const GltfMaterial& entry) { return entry.Name == own[material].Name; };
-			const auto found = std::find_if(theirs.begin(), theirs.end(), named);
-			if (found == theirs.end())
-				return std::nullopt;
-			if (std::count_if(own.begin(), own.end(), named) > 1 || std::count_if(theirs.begin(), theirs.end(), named) > 1)
-				throw std::runtime_error(PathToUtf8(filePath.filename()) + " and its model must name their materials apart: \"" +
-					own[material].Name + "\" repeats");
-			const auto mapped = static_cast<std::int32_t>(found - theirs.begin());
-			return std::find(materials.begin(), materials.end(), mapped) != materials.end() ? std::optional(MergedPartPath(mapped))
-				: std::nullopt;
-		}
-
-		// A model's LOD files (docs/CrowdsDesign.md, section 23): the same part of each, in order, as its next simpler LODs.
-		// The files and what was read of them become the asset's inputs, so saving one reloads it.
-		void AddLodFiles(ModelMesh& mesh, std::span<const std::byte> model, const std::filesystem::path& path,
-			const std::string& part, const LodSettings& lods, DecodedAsset& result)
-		{
-			if (lods.Off || std::ranges::all_of(lods.Files, [](const std::string& file) { return file.empty(); }))
-				return;
-			if (!mesh.Lods.empty())
-				throw std::runtime_error(PathToUtf8(path.filename()) + " has LODs in the file and in separate files; keep one "
-					"kind");
-			for (const auto& file : lods.Files)
-			{
-				if (file.empty())
-					continue;
-				const auto lodPath = path.parent_path() / PathFromUtf8(file);
-				auto bytes = ReadModelBytes(lodPath);
-				if (const auto lodPart = LodFilePart(part, model, path, bytes, lodPath))
-					AppendLodVersion(mesh, DecodeModelMesh(bytes, lodPath, *lodPart), lodPath);
-				result.Inputs.push_back(lodPath);
-				result.InputContents.push_back(std::move(bytes));
-			}
-		}
-
 		// A model part decodes its node's mesh, a model's skeleton and clips theirs; every other asset its whole file
 		// (FD-23). The file's bytes are kept with the result, moved rather than copied, so a large file is not held twice
 		// while it decodes.
 		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path, AssetKind kind,
-			const std::string& part = {}, const LodSettings& lods = {}, std::stop_token stop = {}, JobSystem* workers = nullptr)
+			const std::string& part = {}, const LodSettings& lods = {}, std::stop_token stop = {}, JobSystem* workers = nullptr,
+			const DerivedDataStore* store = nullptr)
 		{
 			DecodedAsset result;
 			result.Bytes = std::move(file);
@@ -200,16 +159,23 @@ namespace Raven
 			result.BytesHash = ReloadService::HashContent(bytes);
 			const auto extension = LowercaseExtension(path);
 			if (kind == AssetKind::Skeleton)
+			{
+				AddBufferInputs(bytes, path, result);
 				result.Data = ReadModelSkeleton(bytes, path);
+			}
 			else if (kind == AssetKind::Animation)
+			{
+				AddBufferInputs(bytes, path, result);
 				// Compressed here, on the loader, from the samples and its own file's skeleton (T3).
 				result.Data = MakeAnimationClip(ReadModelSkeleton(bytes, path), DecodeModelClip(bytes, path, part));
-			else if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
+			}
+			else if (IsModelFile(path))
 			{
-				auto mesh = DecodeModelMesh(bytes, path, part);
-				AddLodFiles(mesh, bytes, path, part, lods, result);
-				BuildMeshLods(mesh, lods, workers, stop);
-				result.Data = std::move(mesh);
+				// From the derived-data store when it holds the mesh (docs/CrowdsDesign.md, section 24).
+				auto mesh = ImportMesh(bytes, path, part, lods, store, workers, stop);
+				result.Inputs = std::move(mesh.Inputs);
+				result.InputContents = std::move(mesh.InputContents);
+				result.Data = std::move(mesh.Mesh);
 			}
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
 				result.Data = Images::DecodeTextureImage(bytes, path);
@@ -291,6 +257,7 @@ namespace Raven
 			// Stop is the asset's: once its last lease is gone, nothing waits, and the LOD work ends early.
 			JobSystem* Workers = nullptr;
 			std::stop_token Stop;
+			const DerivedDataStore* Store = nullptr;
 			std::optional<DecodedAsset> Decoded;
 			std::string Error;
 			double DecodeMs = 0.0;
@@ -305,7 +272,7 @@ namespace Raven
 				const auto start = std::chrono::steady_clock::now();
 				try
 				{
-					Decoded = DecodeAsset(ReadAsset(Source), Source, Kind, Part, Lods, Stop, Workers);
+					Decoded = DecodeAsset(ReadAsset(Source), Source, Kind, Part, Lods, Stop, Workers, Store);
 				}
 				catch (const std::exception& error)
 				{
@@ -363,9 +330,9 @@ namespace Raven
 
 	struct AssetStore::Impl
 	{
-		Impl(VulkanContext& renderer, std::filesystem::path root, bool meshes, bool textures)
+		Impl(VulkanContext& renderer, std::filesystem::path root, bool meshes, bool textures, AssetServices services)
 			: Renderer(renderer), Root(std::filesystem::absolute(std::move(root))),
-			  WatchMeshes(meshes), WatchTextures(textures) {}
+			  WatchMeshes(meshes), WatchTextures(textures), Workers(services.Workers), DerivedData(services.DerivedData) {}
 
 		~Impl()
 		{
@@ -458,7 +425,8 @@ namespace Raven
 			const auto& record = result->Record;
 			result->Source = ResolveAssetPath(Root, record.SourcePath);
 			if (!decoded)
-				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part, record.Lods, {}, workers);
+				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part, record.Lods, {}, workers,
+					DerivedData);
 			if (record.Kind == AssetKind::Mesh)
 			{
 				const auto& mesh = std::get<ModelMesh>(decoded->Data);
@@ -521,11 +489,12 @@ namespace Raven
 				result->Watch = std::make_unique<SettledFileWatch<DecodedAsset>>(result->Source, AssetKindName(record.Kind),
 					mesh ? ImporterVersion::Fbx : sound ? ImporterVersion::Audio : material ? ImporterVersion::Material
 					: shader ? ImporterVersion::Hlsl : sky ? ImporterVersion::Sky
-					: graph ? ImporterVersion::AnimationGraph : ImporterVersion::Png, ReadAsset,
-					[kind = record.Kind, part = record.Part, lods = record.Lods](std::span<const std::byte> bytes, const std::filesystem::path& path,
-						std::stop_token stop)
+					: graph ? ImporterVersion::AnimationGraph : ImporterVersion::Png, mesh ? ReadModelInput : ReadAsset,
+					[kind = record.Kind, part = record.Part, lods = record.Lods, store = DerivedData](std::span<const std::byte> bytes,
+						const std::filesystem::path& path, std::stop_token stop)
 					{
-						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, kind, part, lods, stop);
+						return DecodeAsset(std::vector<std::byte>(bytes.begin(), bytes.end()), path, kind, part, lods, stop, nullptr,
+							store);
 					}, std::move(decoded->Bytes), false, result->BytesHash, std::move(decoded->Inputs),
 					std::move(decoded->InputContents));
 				Log(LogLevel::Info, "Watching asset " + id.ToString() + " " + PathToUtf8(result->Source));
@@ -541,7 +510,9 @@ namespace Raven
 		// Starts an asset's load on the workers (Request, Prefetch); `parallel` lets it use frame workers too.
 		std::shared_ptr<ManagedAsset> Start(const AssetCatalog& catalog, AssetId id, AssetKind kind, JobSystem* parallel);
 
-		JobSystem* Workers = nullptr;
+		JobSystem* const Workers;
+		// Made meshes (docs/CrowdsDesign.md, section 24); null for none.
+		const DerivedDataStore* const DerivedData;
 		struct Pending
 		{
 			std::weak_ptr<ManagedAsset> Asset;
@@ -581,8 +552,9 @@ namespace Raven
 		m_Impl->Changes.clear();
 	}
 
-	AssetStore::AssetStore(VulkanContext& renderer, std::filesystem::path root, bool meshes, bool textures)
-		: m_Impl(std::make_unique<Impl>(renderer, std::move(root), meshes, textures)) {}
+	AssetStore::AssetStore(VulkanContext& renderer, std::filesystem::path root, bool meshes, bool textures,
+		AssetServices services)
+		: m_Impl(std::make_unique<Impl>(renderer, std::move(root), meshes, textures, services)) {}
 	AssetStore::~AssetStore() = default;
 
 	AssetLease AssetStore::Acquire(const AssetCatalog& catalog, AssetId id, AssetKind kind)
@@ -658,6 +630,7 @@ namespace Raven
 		load->Lods = asset->Record.Lods;
 		load->Workers = parallel;
 		load->Stop = asset->LoadStop.get_token();
+		load->Store = DerivedData;
 		Loads.push_back({ asset, load });
 		auto job = std::make_unique<LoadJob>(LoadJob{ load, Tracker, asset });
 		Tracker->Running.fetch_add(1, std::memory_order_relaxed);
@@ -674,11 +647,6 @@ namespace Raven
 		job.release();
 		entry = asset;
 		return asset;
-	}
-
-	void AssetStore::UseWorkers(JobSystem* workers) noexcept
-	{
-		m_Impl->Workers = workers;
 	}
 
 	const char* AssetStore::FindReferenceError(const AssetCatalog& catalog, AssetId id, AssetKind kind) const

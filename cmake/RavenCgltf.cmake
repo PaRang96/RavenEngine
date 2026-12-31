@@ -17,4 +17,6 @@ function(raven_add_cgltf)
     raven_check_version(cgltf ${RAVEN_CGLTF_VERSION} "${CMAKE_MATCH_1}")
     add_library(RavenCgltf INTERFACE)
     target_include_directories(RavenCgltf SYSTEM INTERFACE "${RAVEN_CGLTF_ROOT}")
+    # Stored meshes name the reader that made them (Private/Assets/MeshImport.cpp), so a new release makes them again.
+    target_compile_definitions(RavenCgltf INTERFACE RAVEN_CGLTF_VERSION_TEXT="${RAVEN_CGLTF_VERSION}")
 endfunction()

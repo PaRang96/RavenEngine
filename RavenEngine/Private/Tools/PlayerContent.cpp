@@ -8,6 +8,8 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/AssetPath.hpp"
 #include "Assets/ContentIndex.hpp"
+#include "Assets/DerivedData.hpp"
+#include "Assets/MeshImport.hpp"
 #include "Scene/ProjectText.hpp"
 #include "Raven/Assets/AssetId.hpp"
 #include "Raven/Core/PathText.hpp"
@@ -19,6 +21,7 @@
 #include <cstring>
 #include <iomanip>
 #include <locale>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -76,9 +79,10 @@ namespace Raven
 			manifest << '\n';
 		}
 
-		// Puts one asset's files where the player reads them: a material shader compiled, every other file copied, with a
-		// model's LOD files beside it.
-		void StageAsset(const AssetRecord& record, const std::filesystem::path& source, const std::filesystem::path& destination)
+		// Puts one asset's files where the player reads them: a material shader compiled, every other file copied, with the
+		// files a model reads beside it and a mesh's derived data in the package's store.
+		void StageAsset(const AssetRecord& record, const std::filesystem::path& source, const std::filesystem::path& destination,
+			const DerivedDataStore* development, const DerivedDataStore& package)
 		{
 			const auto target = destination / PlayerPath(record);
 			std::filesystem::create_directories(target.parent_path());
@@ -107,11 +111,41 @@ namespace Raven
 			}
 			const auto file = ResolveAssetPath(source, record.SourcePath);
 			std::filesystem::copy_file(file, target, std::filesystem::copy_options::skip_existing);
-			// A model's LOD files sit beside it, in the player too.
-			for (const auto& lod : record.Lods.Files)
-				if (!lod.empty())
-					std::filesystem::copy_file(file.parent_path() / PathFromUtf8(lod), target.parent_path() / PathFromUtf8(lod),
-						std::filesystem::copy_options::skip_existing);
+			// The other files a model reads sit beside it, in the player too: a mesh's LOD files and the glTF buffers of each
+			// (ImportMesh's inputs), or a skeleton's or clip's buffers. A mesh also ships made, so the player never makes
+			// its LODs (docs/CrowdsDesign.md, section 24); one this machine made before is reused.
+			std::vector<std::filesystem::path> beside;
+			if (record.Kind == AssetKind::Mesh)
+			{
+				auto mesh = ImportMesh(ReadModelBytes(file), file, record.Part, record.Lods, development);
+				if (!package.Write(mesh.Key, EncodeStoredMesh(mesh.Mesh)))
+					throw std::runtime_error("Cannot keep the made mesh of " + PathToUtf8(record.SourcePath) + " in " +
+						PathToUtf8(package.GetRoot()));
+				beside = std::move(mesh.Inputs);
+			}
+			else if (record.Kind == AssetKind::Skeleton || record.Kind == AssetKind::Animation)
+				beside = ListModelBuffers(ReadModelBytes(file), file);
+			for (const auto& other : beside)
+			{
+				const auto relative = other.lexically_normal().lexically_relative(file.parent_path());
+				if (relative.empty() || *relative.begin() == "..")
+					throw std::runtime_error(PathToUtf8(record.SourcePath) + " reads " + PathToUtf8(other) + ", outside its folder");
+				std::filesystem::create_directories((target.parent_path() / relative).parent_path());
+				std::filesystem::copy_file(other, target.parent_path() / relative, std::filesystem::copy_options::skip_existing);
+			}
+		}
+
+		// Stages every required asset, with the meshes' derived data in the package's own store, filled from this
+		// machine's store where it has the entries.
+		void StageAssets(const SceneProjectDefinition& project, const std::filesystem::path& source,
+			const std::filesystem::path& destination, const std::set<AssetId>& assets)
+		{
+			std::optional<DerivedDataStore> development;
+			if (const auto folder = FindDevelopmentDerivedData())
+				development.emplace(*folder, true, DevelopmentUnusedDays());
+			const DerivedDataStore package(destination / "DerivedData", true, 0);
+			for (const auto& id : assets)
+				StageAsset(project.Catalog.Get(id), source, destination, development ? &*development : nullptr, package);
 		}
 	}
 
@@ -176,8 +210,7 @@ namespace Raven
 
 		if (!std::filesystem::create_directory(destination))
 			throw std::invalid_argument("Player content destination must be a new directory");
-		for (const auto& id : requiredAssets)
-			StageAsset(project.Catalog.Get(id), source, destination);
+		StageAssets(project, source, destination, requiredAssets);
 		for (const auto& scene : selected)
 		{
 			const auto target = destination / scene.Description->SourcePath.lexically_normal();

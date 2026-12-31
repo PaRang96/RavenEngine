@@ -4,8 +4,10 @@
 #include "PlayerContent.hpp"
 #include "ProjectUpgrade.hpp"
 #include "Assets/ContentIndex.hpp"
+#include "Assets/DerivedData.hpp"
 
 #include "Raven/Core/Files.hpp"
+#include "Raven/Core/PathText.hpp"
 #include "Raven/Math/Transform.hpp"
 #include "Raven/Scene/SceneFile.hpp"
 #include "Raven/Scene/SceneProject.hpp"
@@ -18,6 +20,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -82,12 +85,19 @@ namespace
 			}
 		throw std::invalid_argument("The stored transform has no field " + std::string(field));
 	}
-}
 
-int main(int argc, char** argv)
-{
-	try
+	// The commands that work on stores rather than one scene: the derived-data store and a content root's project and
+	// models. Nothing when the arguments name none of them.
+	std::optional<int> RunStoreCommand(int argc, char** argv)
 	{
+		// Empties the derived-data store (docs/CrowdsDesign.md, section 24); its entries are made again when used.
+		if (argc == 2 && std::string_view(argv[1]) == "clear-derived-data")
+		{
+			const auto folder = DevelopmentDerivedDataFolder();
+			const auto removed = ClearDerivedData(folder);
+			std::cout << "Removed " << removed << " files from " << PathToUtf8(folder) << '\n';
+			return 0;
+		}
 		if (argc == 3 && std::string_view(argv[2]) == "upgrade-project")
 		{
 			std::cout << UpgradeProject(std::filesystem::absolute(argv[1])) << '\n';
@@ -115,11 +125,21 @@ int main(int argc, char** argv)
 			std::cout << RenamePart(std::filesystem::absolute(argv[1]) / std::filesystem::path(argv[3]), argv[4], argv[5]) << '\n';
 			return 0;
 		}
+		return std::nullopt;
+	}
+}
+
+int main(int argc, char** argv)
+{
+	try
+	{
+		if (const auto result = RunStoreCommand(argc, argv))
+			return *result;
 		if (argc < 4)
 			throw std::invalid_argument("Usage: RavenSceneTool <Content-root> "
 				"<validate|dump|apply|position|rotation|scale|stage-player> <scene-or-destination> [arguments] | "
 				"<Content-root> <upgrade-project|list> | <Content-root> import-model <model.fbx> | "
-				"<Content-root> rename-part <model.fbx> <old name path> <new name path>");
+				"<Content-root> rename-part <model.fbx> <old name path> <new name path> | clear-derived-data");
 		const auto root = std::filesystem::absolute(argv[1]);
 		const std::string_view command(argv[2]);
 		const std::filesystem::path input(argv[3]);

@@ -54,7 +54,7 @@ namespace Raven::Files
 		for (int attempt = 0; attempt < 16; ++attempt)
 		{
 			temporary = target;
-			temporary += ".raven-save-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+			temporary += std::string(UnfinishedSaveMark) + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
 				"-" + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
 			file.open(temporary, std::ios::binary | std::ios::out | std::ios::noreplace);
 			if (file) break;

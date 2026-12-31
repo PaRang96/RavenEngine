@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stop_token>
 
@@ -10,6 +11,10 @@
 // shared POSIX code under Platform/Posix/, and the polling watch under Platform/Fallback/.
 namespace Raven::Platform
 {
+	// The folder or file an environment variable names, in the OS's own encoding of paths; nothing when it is unset or
+	// empty.
+	std::optional<std::filesystem::path> GetEnvironmentPath(const char* name);
+
 	// Replaces `target` with `temporary` atomically, after flushing it to disk, so a crash leaves
 	// either the old file or the new one.
 	void ReplaceSavedFile(const std::filesystem::path& temporary, const std::filesystem::path& target);

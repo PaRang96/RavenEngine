@@ -53,7 +53,7 @@ Both fixtures were exported with Blender 5.2.3 LTS as selected mesh objects, wit
 
 The importer accepts one static mesh object per FBX and checks the existing 16-bit index limit. *Since M6B's B7 (2026-11-28), a file may hold several mesh nodes: its own ID draws them merged, and each node is a part with its own ID from the sidecar's part table ([RenderingContentDesign.md, B7](RenderingContentDesign.md#b7--models-with-parts-2026-11-28)); indices are 32-bit since M2.* Material assignment comes from the level file. *Skeletons, skins and clips are read since A1 (2026-12-20, [below](#skeletons-and-clips-2026-12-20)).* Initial loads are synchronous and cached for the renderer's lifetime. Startup and reload both pass bounded file bytes to the same private FBX decoder, which returns Raven vertex and index arrays. Only the decoder implementation uses ufbx types.
 
-**Model limits (owner decision Q1, 2026-12-02).** FBX and glTF models share one triangle limit, 16,777,216 (16M) per model file, so the same model loads in either format. The model file itself (`.fbx`, `.gltf`, or `.glb` with its embedded buffers) may be up to 64 MiB, and each external `.bin` buffer of a `.gltf` up to 1 GiB. Models decode at load in shipped games too, and a model at the triangle limit takes about 2.9 GB of memory while it loads. The limits are `MaxModelTriangles` and `MaxModelFileBytes` in `Private/Assets/ModelFile.hpp`.
+**Model limits (owner decision Q1, 2026-12-02).** FBX and glTF models share one triangle limit, 16,777,216 (16M) per model file, so the same model loads in either format. The model file itself (`.fbx`, `.gltf`, or `.glb` with its embedded buffers) may be up to 64 MiB, and each external `.bin` buffer of a `.gltf` up to 1 GiB. A model at the triangle limit takes about 2.9 GB of memory while its mesh is made. *Since 2027-01-01 a mesh is made once per machine and kept ([below](#made-meshes-are-kept-2027-01-01)); packaged games ship their meshes made, and decode only skeletons and clips at load.* The limits are `MaxModelTriangles`, `MaxModelFileBytes` and `MaxModelBufferBytes` in `Private/Assets/ModelFile.hpp`.
 
 Windows x64-debug and x64-release built and captured both meshes in the Perspective sample with Vulkan synchronization validation enabled. A geometry probe checked 12 cube triangles and 224 sphere triangles, outward winding, and one-meter bounds. A cache probe verified same-ID handle reuse and retry after a malformed FBX was restored. Local logs and captures are under ignored out/validation/fbx/. Native macOS and Linux were not run.
 
@@ -149,7 +149,7 @@ M8's V2 ([VisualQualityDesign.md](VisualQualityDesign.md#v2--physically-based-ma
 - **Parts:** follow FD-23. A node with a mesh of several primitives becomes a group with one part per primitive (`<node path>/Primitive<n>`), so every part has one material.
 - **Materials and images:** importing a glTF model (the development content scan, or `RavenSceneTool <Content> import-model <file>`) also writes each glTF material as `<stem>.materials/<n>.ravenmaterial`, and each embedded image as `<stem>.images/<n>.png|jpg` with a sidecar. Images beside the model keep their sidecars, or get one with the color space their use needs. `ReadModel` gives each glTF part its material (`ModelNode::Material`).
 - **Stable IDs:** new parts, the generated materials and extracted images get IDs derived from the model's (`DeriveAssetId`), so every machine that imports the same file gets the same IDs. Parts recorded before keep theirs.
-- **Not supported yet:** Draco and meshopt compression, data URIs in images, `KHR_texture_transform`, separate occlusion textures (only occlusion packed into the metallic-roughness texture is read), and sorted transparency (blended materials draw cut out at 0.5). Edits to a `.gltf`'s external `.bin` are not watched; save the `.gltf` too, or use `.glb`.
+- **Not supported yet:** Draco and meshopt compression, data URIs in images, `KHR_texture_transform`, separate occlusion textures (only occlusion packed into the metallic-roughness texture is read), and sorted transparency (blended materials draw cut out at 0.5). *Since 2027-01-01 saving a `.gltf`'s external `.bin` reloads the model's meshes, skeleton and clips too.*
 - **JPEG:** textures may be `.jpg` or `.jpeg` as well as `.png`; a stream is decoded only once it is complete (start and end markers), like PNG.
 
 ## LODs and merged parts (2026-12-25)
@@ -191,6 +191,15 @@ The engine places every LOD, its own and yours, where the difference is too smal
 | `lods off` | Always the full mesh |
 
 The size is the mesh's longest side as a share of the screen's height, at high quality on a 1440-pixel-high screen; lower quality and smaller screens switch earlier. The line covers the whole model, and shadows and GI follow it. Save the file and a running scene shows the change. F7's *LODs* view, colours each object by the LOD in use.
+
+### Made meshes are kept (2027-01-01)
+
+A model's mesh, with its LODs, is made once on each machine and kept in the derived-data store ([CrowdsDesign.md, section 24](CrowdsDesign.md#24-lod-layer-3-the-derived-data-store-2027-01-01)). The next load of the same model reads it back instead: a Knight takes about 1 ms instead of 29.
+
+- **Where:** `%LOCALAPPDATA%\RavenEngine\DerivedData` on Windows (the per-user data folder on macOS and Linux), shared by every game and checkout on the machine. Set `RAVEN_DERIVED_DATA` to an absolute folder to keep it elsewhere, for example on a larger drive.
+- **Nothing to manage:** any change to the model, its LOD files or buffers, its `lods` line or the engine's importer makes a new entry. Entries no session has used for 30 days are removed; `RAVEN_DERIVED_DATA_DAYS` (1 to 3650) changes the age. There is no size limit.
+- **Clearing it:** `RavenSceneTool clear-derived-data` removes the entries, any unfinished writes and the cleanup's marker, and nothing else in the folder; meshes are made again as they are used.
+- **Packaged games:** `stage-player` puts each mesh's entry in the package's `Content/DerivedData`, so players never make LODs; it reuses this machine's entries, so packaging after a play session is quick.
 
 ## Skeletons and clips (2026-12-20)
 

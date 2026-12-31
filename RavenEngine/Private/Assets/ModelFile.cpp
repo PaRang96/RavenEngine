@@ -57,6 +57,16 @@ namespace Raven
 		return IsGltf(path) ? ListGltfParts(bytes, path) : ListFbxParts(bytes, path);
 	}
 
+	bool IsModelFile(const std::filesystem::path& path)
+	{
+		return IsGltf(path) || LowercaseExtension(path) == ".fbx";
+	}
+
+	std::vector<std::filesystem::path> ListModelBuffers(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		return IsGltf(path) ? ListGltfBuffers(bytes, path) : std::vector<std::filesystem::path>{};
+	}
+
 	ModelSkeleton ReadModelSkeleton(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		return IsGltf(path) ? ReadGltfSkeleton(bytes, path) : ReadFbxSkeleton(bytes, path);

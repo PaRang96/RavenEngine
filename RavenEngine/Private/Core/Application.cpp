@@ -172,9 +172,8 @@ namespace Raven
 			uiProbe.emplace();
 		UiPreview preview;
 		// The session dies before the module, the render world, the renderer and the window.
-		GameSession session(renderer, instance, config);
+		GameSession session(renderer, instance, config, &workers);
 		session.SetUi(&text, &gameUi, &editorUi, &developerUi);
-		session.SetWorkers(&workers);
 		// The project's fixed-step rate, fixed for the session (docs/GameServicesDesign.md, FD-34).
 		FixedGameplayStep gameplay(session.GetFixedStepRate());
 		// Host-owned physics world of the active scene (FD-32). It dies before the registry it reads

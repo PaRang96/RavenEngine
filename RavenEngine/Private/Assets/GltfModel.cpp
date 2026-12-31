@@ -29,9 +29,6 @@ namespace Raven
 {
 	namespace
 	{
-		// Each external .bin buffer of a .gltf; the model file itself has MaxModelFileBytes.
-		constexpr std::size_t MaxBufferBytes = 1024ull * 1024 * 1024;
-
 		[[noreturn]] void GltfError(const std::filesystem::path& path, const std::string& reason)
 		{
 			throw std::runtime_error("Cannot load glTF model " + PathToUtf8(path) + ": " + reason);
@@ -42,7 +39,7 @@ namespace Raven
 		{
 			try
 			{
-				const auto bytes = Files::ReadBinary(PathFromUtf8(path), MaxBufferBytes);
+				const auto bytes = Files::ReadBinary(PathFromUtf8(path), MaxModelBufferBytes);
 				void* copy = std::malloc(std::max<std::size_t>(bytes.size(), 1));
 				if (!copy)
 					return cgltf_result_out_of_memory;
@@ -69,16 +66,23 @@ namespace Raven
 		};
 		using Document = std::unique_ptr<cgltf_data, DataDeleter>;
 
+		// The document alone, without its buffers.
+		Document Parse(std::span<const std::byte> bytes, const std::filesystem::path& path)
+		{
+			cgltf_options options{};
+			cgltf_data* raw = nullptr;
+			if (cgltf_parse(&options, bytes.data(), bytes.size(), &raw) != cgltf_result_success)
+				GltfError(path, "not a valid glTF 2.0 file");
+			return Document(raw);
+		}
+
 		// Parses, loads the buffers (external files beside the model, embedded or data URIs) and validates.
 		Document Load(std::span<const std::byte> bytes, const std::filesystem::path& path)
 		{
 			cgltf_options options{};
 			options.file.read = ReadFile;
 			options.file.release = ReleaseFile;
-			cgltf_data* raw = nullptr;
-			if (cgltf_parse(&options, bytes.data(), bytes.size(), &raw) != cgltf_result_success)
-				GltfError(path, "not a valid glTF 2.0 file");
-			Document document(raw);
+			auto document = Parse(bytes, path);
 			const auto utf8 = PathToUtf8(path);
 			if (cgltf_load_buffers(&options, document.get(), utf8.c_str()) != cgltf_result_success)
 				GltfError(path, "a buffer it references cannot be read");
@@ -1010,6 +1014,23 @@ namespace Raven
 			result.push_back(std::move(node));
 		}
 		return result;
+	}
+
+	std::vector<std::filesystem::path> ListGltfBuffers(std::span<const std::byte> bytes, const std::filesystem::path& path)
+	{
+		const auto document = Parse(bytes, path);
+		std::vector<std::filesystem::path> files;
+		for (cgltf_size index = 0; index < document->buffers_count; ++index)
+		{
+			const char* uri = document->buffers[index].uri;
+			if (!uri || std::strncmp(uri, "data:", 5) == 0 || std::strstr(uri, "://"))
+				continue;
+			std::string text = uri;
+			cgltf_decode_uri(text.data());
+			text.resize(std::strlen(text.c_str()));
+			files.push_back(path.parent_path() / PathFromUtf8(text));
+		}
+		return files;
 	}
 
 	std::vector<std::string> ListGltfParts(std::span<const std::byte> bytes, const std::filesystem::path& path)

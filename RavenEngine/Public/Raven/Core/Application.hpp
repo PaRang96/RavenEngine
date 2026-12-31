@@ -35,6 +35,10 @@ namespace Raven
 		std::filesystem::path UserSettingsRoot;
 		// The game's folder under version control, for its editor settings. Empty: none (staged and player runs).
 		std::filesystem::path GameSettingsRoot;
+		// The derived-data store's folder (docs/CrowdsDesign.md, section 24), empty for none, and whether the session makes
+		// and keeps entries there (development) or only reads the copy its packaged content ships.
+		std::filesystem::path DerivedDataRoot;
+		bool WriteDerivedData = false;
 		// The simulation seed (docs/GameServicesDesign.md, FD-48): the random numbers and runtime entity
 		// IDs of every scene start. Empty draws one from the OS per session.
 		std::optional<std::uint64_t> SimulationSeed;

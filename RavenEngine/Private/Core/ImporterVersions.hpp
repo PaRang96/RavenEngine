@@ -13,7 +13,8 @@ namespace Raven::ImporterVersion
 	// Radiance HDR skies (docs/VisualQualityDesign.md, V4).
 	inline constexpr std::uint32_t Sky = 1;
 	// Models: 2 adds MikkTSpace tangents and glTF 2.0 (docs/VisualQualityDesign.md, V2), 3 LODs
-	// (docs/CrowdsDesign.md, CR2).
+	// (docs/CrowdsDesign.md, CR2). Part of every stored mesh's key (docs/CrowdsDesign.md, section 24): bump it with any
+	// change to what the model decoders, MikkTSpace or the LOD making produce.
 	inline constexpr std::uint32_t Fbx = 3;
 	// Audio clips and sound events (docs/GameServicesDesign.md, C8).
 	inline constexpr std::uint32_t Audio = 1;
