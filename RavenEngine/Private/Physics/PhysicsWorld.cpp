@@ -828,9 +828,8 @@ namespace Raven
 			if (entry.Problem == problem)
 				return;
 			entry.Problem = problem;
-			const auto name = m_Scene.GetLabel(entry.Target);
 			Log(LogLevel::Warning, std::format("Collider on '{}' left out of the physics world: {}",
-				name.empty() ? std::format("entity {:016x}", entry.Id) : name, problem));
+				m_Scene.GetLogName(entry.Target), problem));
 		}
 
 		// Creates the entry's body from its components; rejected entries keep no body.
@@ -900,7 +899,7 @@ namespace Raven
 			}
 			if (!entry.Problem.empty())
 				Log(LogLevel::Info, std::format("Collider on '{}' is back in the physics world",
-					m_Scene.GetLabel(entry.Target)));
+					m_Scene.GetLogName(entry.Target)));
 			entry.Problem.clear();
 			entry.Body = body->GetID();
 			entry.Built = desired;
@@ -1592,5 +1591,10 @@ namespace Raven
 	std::optional<float> PhysicsWorld::GetGroundHeight(float x, float y) const
 	{
 		return m_Impl->Walk.HeightAt(x, y);
+	}
+
+	std::optional<std::uint32_t> PhysicsWorld::GetGroundRegion(float x, float y) const
+	{
+		return m_Impl->Walk.RegionAt(x, y);
 	}
 }

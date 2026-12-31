@@ -28,6 +28,7 @@ namespace Raven
 			return { {}, std::span(m_Starts).first(searches.size() + 1) };
 		}
 		std::optional<float> GetGroundHeight(float, float) const override { return std::nullopt; }
+		std::optional<std::uint32_t> GetGroundRegion(float, float) const override { return std::nullopt; }
 
 	private:
 		mutable std::vector<UnitHit> m_Misses;

@@ -12,7 +12,10 @@
 #include "Raven/Platform/Input.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 namespace Samples
 {
@@ -111,6 +114,29 @@ namespace Samples
 		state ^= state << 5;
 		return static_cast<float>(state >> 8) / 16777216.0f;
 	}
+
+	// The places a company can stand in (BattleFormation.cpp; docs/CrowdsDesign.md, section 22): those whose ground, and
+	// the ground a unit's radius round them, is the patch most of its front ranks lie on (PhysicsQueries::GetGroundRegion), so a rock or
+	// a wall in its ranks leaves a hole and not a crowd round it. Shape gives the company's Wide and facing, Goal the
+	// middle of its front rank. Off the crowd's ground every place is open.
+	struct OpenGround
+	{
+		const PhysicsQueries* Physics = nullptr;
+		const BattleComponent* Battle = nullptr;
+		BattleUnitComponent Shape;
+		Vec3 Goal{};
+		std::optional<std::uint32_t> Region;
+		Vec3 At(std::size_t place) const;
+		bool IsOpen(std::size_t place) const;
+	};
+	// The ground of a company sent to `goal`.
+	OpenGround FindOpenGround(const PhysicsQueries& physics, const BattleComponent& battle, const BattleUnitComponent& shape,
+		Vec3 goal);
+	// The first `count` open places of a file, front to back: how both an order and the formation's upkeep fill a
+	// company. A file that has left the ground (many closed places in a row) fills on behind its last open place.
+	// Returns the holes between its men.
+	std::size_t FillFile(const OpenGround& ground, std::uint16_t wide, std::size_t file, std::size_t count,
+		std::vector<std::uint16_t>& places);
 
 	// Fixed step.
 	void PatrolSystem(SystemContext& context);

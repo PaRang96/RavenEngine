@@ -22,10 +22,8 @@ namespace Raven::Physics
 		reported = true;
 		try
 		{
-			const auto name = scene.GetLabel(entity);
 			Log(LogLevel::Warning, std::format("'{}' was created in Control or Update but has physics components; "
-				"create simulated entities in FixedUpdate, so they get seeded IDs",
-				name.empty() ? std::format("entity {:016x}", scene.GetRef(entity).Id) : name));
+				"create simulated entities in FixedUpdate, so they get seeded IDs", scene.GetLogName(entity)));
 		}
 		catch (...)
 		{

@@ -84,6 +84,7 @@ namespace Raven
 		RAVEN_API std::span<const UnitHit> FindNearestUnits(std::span<const UnitSearch> searches) const override;
 		RAVEN_API UnitsInRange FindUnitsInRange(std::span<const UnitSearch> searches) const override;
 		RAVEN_API std::optional<float> GetGroundHeight(float x, float y) const override;
+		RAVEN_API std::optional<std::uint32_t> GetGroundRegion(float x, float y) const override;
 		std::span<const ContactEvent> GetContacts() const noexcept override
 		{
 			return m_FixedPhase ? std::span<const ContactEvent>(m_Contacts) : std::span<const ContactEvent>();

@@ -1319,7 +1319,7 @@ namespace Raven
 				m_PendingPicks.push_back(hit);
 				const auto stats = GetPicking()->GetStats();
 				Log(LogLevel::Info, std::format("Picked {} (pick sync {:.3f} ms, query {:.3f} ms, {} bodies)",
-					scene.GetLabel(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,
+					scene.GetLogName(picked->Entity), static_cast<double>(stats.SyncNanoseconds) / 1e6,
 					static_cast<double>(stats.QueryNanoseconds) / 1e6, stats.Bodies));
 			}
 		}

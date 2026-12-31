@@ -57,6 +57,7 @@ namespace Raven::Physics
 	void WalkGrid::Clear() noexcept
 	{
 		m_Cells.clear();
+		m_Regions.clear();
 		m_Width = m_Height = 0;
 		m_All = {};
 		m_Touched = {};
@@ -178,7 +179,42 @@ namespace Raven::Physics
 					(m_Cells[index - 1].Flags & PassX) && (m_Cells[index - m_Width].Flags & PassY);
 				cell.Flags = open ? cell.Flags & ~NearEdge : cell.Flags | NearEdge;
 			}
+		FindRegions();
 		return true;
+	}
+
+	void WalkGrid::FindRegions()
+	{
+		m_Regions.assign(m_Cells.size(), NoCell);
+		const auto join = [&](std::uint32_t cell, std::uint32_t region)
+		{
+			if (m_Regions[cell] == NoCell)
+			{
+				m_Regions[cell] = region;
+				m_Flood.push_back(cell);
+			}
+		};
+		for (std::uint32_t first = 0; first < m_Cells.size(); ++first)
+		{
+			if (!(m_Cells[first].Flags & Walkable) || m_Regions[first] != NoCell)
+				continue;
+			join(first, first);
+			while (!m_Flood.empty())
+			{
+				const auto cell = m_Flood.back();
+				m_Flood.pop_back();
+				const auto column = cell % m_Width;
+				// A step joins two cells both ways: PassX and PassY are kept on the cell at its left and below.
+				if (m_Cells[cell].Flags & PassX)
+					join(cell + 1, first);
+				if (m_Cells[cell].Flags & PassY)
+					join(cell + m_Width, first);
+				if (column > 0 && (m_Cells[cell - 1].Flags & PassX))
+					join(cell - 1, first);
+				if (cell >= m_Width && (m_Cells[cell - m_Width].Flags & PassY))
+					join(cell - m_Width, first);
+			}
+		}
 	}
 
 	std::uint32_t WalkGrid::NearestWalkable(float x, float y, float reach, float highest) const noexcept
@@ -250,6 +286,14 @@ namespace Raven::Physics
 		if (cell == NoCell || !(m_Cells[cell].Flags & Walkable))
 			return std::nullopt;
 		return HeightIn(cell, x, y);
+	}
+
+	std::optional<std::uint32_t> WalkGrid::RegionAt(float x, float y) const noexcept
+	{
+		const auto cell = CellAt(x, y);
+		if (cell == NoCell || m_Regions[cell] == NoCell)
+			return std::nullopt;
+		return m_Regions[cell];
 	}
 
 	bool WalkGrid::Blocks(std::uint32_t from, std::uint32_t to, std::uint32_t steps) const noexcept

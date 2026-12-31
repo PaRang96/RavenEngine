@@ -129,6 +129,9 @@ namespace Raven
 		// The height of the ground a crowd unit would stand on; empty where none can, and in a scene without a crowd
 		// unit. Far cheaper than a ray.
 		virtual std::optional<float> GetGroundHeight(float x, float y) const = 0;
+		// Which patch of that ground a place is on: crowd units walk between places of one patch, never to another, such
+		// as the top of a rock or of a wall. Places on one patch give one number. Empty where GetGroundHeight is.
+		virtual std::optional<std::uint32_t> GetGroundRegion(float x, float y) const = 0;
 
 	protected:
 		~PhysicsQueries() = default;

@@ -23,6 +23,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <new>
 #include <span>
 #include <unordered_map>
@@ -305,6 +306,12 @@ namespace Raven
 		RequireOwned(entity);
 		const auto found = m_Labels.find(ECS::Detail::EntityAccess::Index(entity));
 		return found == m_Labels.end() ? std::string{} : found->second;
+	}
+
+	std::string Scene::GetLogName(ECS::Entity entity) const
+	{
+		auto label = GetLabel(entity);
+		return label.empty() ? std::format("entity {:016x}", GetRef(entity).Id) : label;
 	}
 
 	void Scene::SetLabel(ECS::Entity entity, std::string_view label)

@@ -323,9 +323,7 @@ namespace Raven::Physics
 			if (!problem || reported == problem)
 				continue;
 			reported = problem;
-			const auto name = scene.GetLabel(member.Entity);
-			Log(LogLevel::Warning, std::format("Crowd mover '{}' stands still: {}",
-				name.empty() ? std::format("entity {:016x}", member.Id) : name, problem));
+			Log(LogLevel::Warning, std::format("Crowd mover '{}' stands still: {}", scene.GetLogName(member.Entity), problem));
 		}
 	}
 

@@ -37,6 +37,9 @@ namespace Samples
 		constexpr float Walks = 0.35f, Runs = 2.4f;
 		// Radians a second a unit turns, and the difference it leaves alone.
 		constexpr float TurnSpeed = 9.0f, TurnSlack = 0.02f;
+		// A unit nearly still this near its place, in metres, faces the company's front: past the crowd's 0.75 m before
+		// an arrived unit walks back, so one pushed aside before it arrived does too.
+		constexpr float FaceFrontWithin = 1.0f;
 		// How far from its place a unit holding its ground goes after an enemy, in metres; in the outer files of a company
 		// that is fighting, how far those reach onto the enemy's side; and how many files are outer on each side.
 		constexpr float Leash = 5.0f, WingLeash = 12.0f;
@@ -131,6 +134,191 @@ namespace Samples
 			written.DesiredVelocity = velocity;
 			written.MaxSpeed = speed;
 		}
+
+		// What every unit of one step reads: the scene, the battle's settings, the companies with a unit that fought an
+		// enemy in the last step, and the step's seconds.
+		struct UnitStep
+		{
+			const SceneAccess& World;
+			const BattleComponent& Battle;
+			const std::vector<std::uint8_t>& Fighting;
+			float Delta = 0.0f;
+		};
+
+		// Where a unit looks for enemies from, and how far: around its place while it holds it, else around itself.
+		std::pair<Vec3, float> Watch(const UnitStep& step, const BattleUnitComponent& unit, const ECS::TransformComponent& transform,
+			const ECS::MoverGoalComponent* goal)
+		{
+			if (!goal || !Holds(unit))
+				return { transform.Position, step.Battle.Sight };
+			const bool inFight = CompanyKey(unit) < step.Fighting.size() && step.Fighting[CompanyKey(unit)] != 0;
+			return { goal->Goal + goal->Offset, InWing(unit) && inFight ? WingLeash : Leash };
+		}
+
+		// Marks the companies with a unit that has an enemy.
+		void FindFighting(const SceneAccess& world, std::vector<std::uint8_t>& fighting)
+		{
+			fighting.clear();
+			world.View<const BattleUnitComponent>().Each([&](ECS::Entity, const BattleUnitComponent& unit)
+			{
+				if (unit.Target.IsNull() || unit.State == BattleState::Fallen)
+					return;
+				if (CompanyKey(unit) >= fighting.size())
+					fighting.resize(CompanyKey(unit) + 1, 0);
+				fighting[CompanyKey(unit)] = 1;
+			});
+		}
+
+		// The units whose turn it is look for the nearest enemy, all in one search.
+		void FindEnemies(SystemContext& context, const UnitStep& step)
+		{
+			// Kept between steps for their memory alone.
+			static std::vector<UnitSearch> searches;
+			static std::vector<ECS::Entity> searching;
+			searches.clear();
+			searching.clear();
+			const auto& world = step.World;
+			const auto tick = context.Stream.GetTick();
+			world.View<const BattleUnitComponent, const ECS::TransformComponent>().Each(
+				[&](ECS::Entity entity, const BattleUnitComponent& unit, const ECS::TransformComponent& transform)
+				{
+					// Company and place seldom change, unlike the random numbers.
+					if (unit.State != BattleState::Ready || (unit.Company * 7u + unit.Place + tick) % LookEvery != 0)
+						return;
+					const auto [from, range] = Watch(step, unit, transform, world.TryGet<const ECS::MoverGoalComponent>(entity));
+					searches.push_back({ from, range, 1u << (2 - unit.Army), entity });
+					searching.push_back(entity);
+				});
+			const auto nearest = context.Physics.FindNearestUnits(searches);
+			for (std::size_t index = 0; index < searching.size(); ++index)
+				world.TryGet<BattleUnitComponent>(searching[index])->Target = nearest[index].Entity;
+		}
+
+		// A ready unit strikes an enemy in reach, runs at one farther off, or keeps its place. Facing: the enemy, else the
+		// company's front at its place or still beside it (one pushed aside and held there by the others would otherwise
+		// face where it was pushed; docs/CrowdsDesign.md, section 22), else its way while walking in.
+		void Move(const UnitStep& step, ECS::Entity entity, BattleUnitComponent& unit, ECS::AnimatorComponent& animator,
+			const ECS::TransformComponent& transform, const BattleUnitComponent* enemy, Vec3 toward, float distance)
+		{
+			const auto& world = step.World;
+			const auto& battle = step.Battle;
+			const auto* mover = world.TryGet<const ECS::MoverComponent>(entity);
+			if (!mover)
+				return;
+			const float reach = ReachOf(battle, unit);
+			if (enemy && distance <= reach)
+			{
+				Steer(world, entity, *mover, false, {}, battle.RunSpeed);
+				Turn(world, entity, transform, toward, step.Delta);
+				if (unit.Timer <= 0.0f)
+				{
+					unit.State = BattleState::Strikes;
+					Play(animator, battle.Attack, false);
+					return;
+				}
+			}
+			else if (enemy)
+			{
+				// Slower over the last metre, or it would run into the enemy before it can stop.
+				const float speed = std::min(battle.RunSpeed, LeastApproach + Easing * (distance - reach));
+				Steer(world, entity, *mover, false, toward * (speed / distance), battle.RunSpeed);
+				Turn(world, entity, transform, toward, step.Delta);
+			}
+			else
+			{
+				Steer(world, entity, *mover, true, {}, battle.WalkSpeed);
+				const auto* goal = world.TryGet<const ECS::MoverGoalComponent>(entity);
+				const float speed2 = mover->Velocity.X * mover->Velocity.X + mover->Velocity.Y * mover->Velocity.Y;
+				if (goal && (goal->Arrived || (goal->Remaining >= 0.0f && goal->Remaining < FaceFrontWithin &&
+					speed2 < Walks * Walks)))
+					Turn(world, entity, transform, { unit.FacingX, unit.FacingY, 0.0f }, step.Delta);
+				else
+					Turn(world, entity, transform, mover->Velocity, step.Delta);
+			}
+			PlayMovement(battle, unit, animator, mover->Velocity);
+		}
+
+		// One unit's step: it lets go of an enemy too far off, lands or finishes a blow or a flinch, then moves.
+		void Act(const UnitStep& step, std::vector<Blow>& blows, ECS::Entity entity, BattleUnitComponent& unit,
+			ECS::AnimatorComponent& animator, const ECS::TransformComponent& transform)
+		{
+			const auto& world = step.World;
+			const auto& battle = step.Battle;
+			if (unit.State == BattleState::Fallen)
+			{
+				unit.Timer += step.Delta;
+				return;
+			}
+			unit.Timer -= step.Delta;
+			const auto* goal = world.TryGet<const ECS::MoverGoalComponent>(entity);
+			// Once at its place, a company's unit holds it from then on.
+			if (unit.Marching && goal && goal->Arrived)
+				unit.Marching = false;
+			const auto* enemy = world.TryGet<const BattleUnitComponent>(unit.Target);
+			const auto* enemyPlace = world.TryGet<const ECS::TransformComponent>(unit.Target);
+			if (enemy && enemyPlace && goal && Holds(unit))
+			{
+				// An enemy that drew it too far from its place is let go, and the unit goes back.
+				const auto [from, range] = Watch(step, unit, transform, goal);
+				const Vec3 away = enemyPlace->Position - from;
+				if (away.X * away.X + away.Y * away.Y > (range + ReachSlack) * (range + ReachSlack))
+					enemy = nullptr;
+			}
+			if (!enemy || !enemyPlace || enemy->Health <= 0.0f)
+			{
+				unit.Target = {};
+				enemy = nullptr;
+			}
+			const float reach = ReachOf(battle, unit);
+			const Vec3 toward = enemy ? enemyPlace->Position - transform.Position : Vec3{};
+			const float distance = SimulationMath::Sqrt(toward.X * toward.X + toward.Y * toward.Y);
+			if (unit.State != BattleState::Ready)
+			{
+				// The blow lands at its moment in the clip, in whichever tier the unit is drawn.
+				if (unit.State == BattleState::Strikes && enemy && distance <= reach + ReachSlack &&
+					ECS::ClipPassed(animator, battle.BlowAt))
+					blows.push_back({ world.GetRef(unit.Target).Id, world.GetRef(entity).Id, unit.Target,
+						battle.LeastDamage + (battle.MostDamage - battle.LeastDamage) * NextRandom(unit.Random) });
+				if (enemy)
+					Turn(world, entity, transform, toward, step.Delta);
+				if (!ECS::ClipEnded(animator))
+					return;
+				unit.State = BattleState::Ready;
+				unit.Timer = LeastRest + (MostRest - LeastRest) * NextRandom(unit.Random);
+			}
+			Move(step, entity, unit, animator, transform, enemy, toward, distance);
+		}
+
+		// The blows after everyone has acted, so units that strike each other in one step both land theirs. In the order
+		// of their persistent IDs: a view's order is not the same on every run, and the blow that kills is the last one.
+		void LandBlows(SystemContext& context, const BattleComponent& battle, std::vector<Blow>& blows)
+		{
+			const auto& world = context.World;
+			std::ranges::sort(blows, {}, [](const Blow& blow) { return std::pair(blow.Victim, blow.Striker); });
+			for (const auto& blow : blows)
+			{
+				auto* unit = world.TryGet<BattleUnitComponent>(blow.Target);
+				auto* animator = world.TryGet<ECS::AnimatorComponent>(blow.Target);
+				if (!unit || !animator || unit->State == BattleState::Fallen)
+					continue;
+				unit->Health -= blow.Damage;
+				if (unit->Health <= 0.0f)
+				{
+					unit->State = BattleState::Fallen;
+					unit->Timer = 0.0f;
+					Play(*animator, Pick(battle.Deaths, unit->Random), false);
+					// The body lies in nobody's way.
+					context.Commands.Remove<ECS::MoverComponent>(world.GetRef(blow.Target));
+				}
+				else if (unit->State == BattleState::Ready && NextRandom(unit->Random) < FlinchShare)
+				{
+					unit->State = BattleState::Flinches;
+					if (const auto* mover = world.TryGet<const ECS::MoverComponent>(blow.Target))
+						Steer(world, blow.Target, *mover, false, {}, battle.RunSpeed);
+					Play(*animator, Pick(battle.Hits, unit->Random), false);
+				}
+			}
+		}
 	}
 
 	void BattleUnitSystem(SystemContext& context)
@@ -142,50 +330,12 @@ namespace Samples
 			return;
 		const auto battle = *found;
 		// Kept between steps for their memory alone.
-		static std::vector<UnitSearch> searches;
-		static std::vector<ECS::Entity> searching;
 		static std::vector<std::vector<Blow>> blowsOfRun;
 		static std::vector<Blow> blows;
-		// The companies with a unit that fought an enemy in the last step.
 		static std::vector<std::uint8_t> fighting;
-		searches.clear();
-		searching.clear();
-		blows.clear();
-		fighting.clear();
-		world.View<const BattleUnitComponent>().Each([&](ECS::Entity, const BattleUnitComponent& unit)
-		{
-			if (unit.Target.IsNull() || unit.State == BattleState::Fallen)
-				return;
-			if (CompanyKey(unit) >= fighting.size())
-				fighting.resize(CompanyKey(unit) + 1, 0);
-			fighting[CompanyKey(unit)] = 1;
-		});
-		const auto inFight = [&](const BattleUnitComponent& unit)
-		{
-			return CompanyKey(unit) < fighting.size() && fighting[CompanyKey(unit)] != 0;
-		};
-		// Where a unit looks for enemies from, and how far: around its place while it holds it, else around itself.
-		const auto watch = [&](const BattleUnitComponent& unit, const ECS::TransformComponent& transform,
-			const ECS::MoverGoalComponent* goal) -> std::pair<Vec3, float>
-		{
-			if (!goal || !Holds(unit))
-				return { transform.Position, battle.Sight };
-			return { goal->Goal + goal->Offset, InWing(unit) && inFight(unit) ? WingLeash : Leash };
-		};
-		const auto tick = context.Stream.GetTick();
-		world.View<const BattleUnitComponent, const ECS::TransformComponent>().Each(
-			[&](ECS::Entity entity, const BattleUnitComponent& unit, const ECS::TransformComponent& transform)
-			{
-				// Company and place seldom change, unlike the random numbers.
-				if (unit.State != BattleState::Ready || (unit.Company * 7u + unit.Place + tick) % LookEvery != 0)
-					return;
-				const auto [from, range] = watch(unit, transform, world.TryGet<const ECS::MoverGoalComponent>(entity));
-				searches.push_back({ from, range, 1u << (2 - unit.Army), entity });
-				searching.push_back(entity);
-			});
-		const auto nearest = context.Physics.FindNearestUnits(searches);
-		for (std::size_t index = 0; index < searching.size(); ++index)
-			world.TryGet<BattleUnitComponent>(searching[index])->Target = nearest[index].Entity;
+		FindFighting(world, fighting);
+		const UnitStep step{ world, battle, fighting, delta };
+		FindEnemies(context, step);
 
 		// Every unit acts on its own, many at once: each writes only its own components and reads of the others only
 		// what no unit writes here (where they stand, and their health, which only the blows below change).
@@ -196,108 +346,11 @@ namespace Samples
 		units.EachInParallel(context.Parallel, [&](std::uint32_t run, ECS::Entity entity, BattleUnitComponent& unit,
 			ECS::AnimatorComponent& animator, const ECS::TransformComponent& transform)
 			{
-				if (unit.State == BattleState::Fallen)
-				{
-					unit.Timer += delta;
-					return;
-				}
-				unit.Timer -= delta;
-				const auto* goal = world.TryGet<const ECS::MoverGoalComponent>(entity);
-				// Once at its place, a company's unit holds it from then on.
-				if (unit.Marching && goal && goal->Arrived)
-					unit.Marching = false;
-				const auto* enemy = world.TryGet<const BattleUnitComponent>(unit.Target);
-				const auto* enemyPlace = world.TryGet<const ECS::TransformComponent>(unit.Target);
-				if (enemy && enemyPlace && goal && Holds(unit))
-				{
-					// An enemy that drew it too far from its place is let go, and the unit goes back.
-					const auto [from, range] = watch(unit, transform, goal);
-					const Vec3 away = enemyPlace->Position - from;
-					if (away.X * away.X + away.Y * away.Y > (range + ReachSlack) * (range + ReachSlack))
-						enemy = nullptr;
-				}
-				if (!enemy || !enemyPlace || enemy->Health <= 0.0f)
-				{
-					unit.Target = {};
-					enemy = nullptr;
-				}
-				const float reach = ReachOf(battle, unit);
-				const Vec3 toward = enemy ? enemyPlace->Position - transform.Position : Vec3{};
-				const float distance = SimulationMath::Sqrt(toward.X * toward.X + toward.Y * toward.Y);
-				if (unit.State != BattleState::Ready)
-				{
-					// The blow lands at its moment in the clip, in whichever tier the unit is drawn.
-					if (unit.State == BattleState::Strikes && enemy && distance <= reach + ReachSlack &&
-						ECS::ClipPassed(animator, battle.BlowAt))
-						blowsOfRun[run].push_back({ world.GetRef(unit.Target).Id, world.GetRef(entity).Id, unit.Target,
-							battle.LeastDamage + (battle.MostDamage - battle.LeastDamage) * NextRandom(unit.Random) });
-					if (enemy)
-						Turn(world, entity, transform, toward, delta);
-					if (!ECS::ClipEnded(animator))
-						return;
-					unit.State = BattleState::Ready;
-					unit.Timer = LeastRest + (MostRest - LeastRest) * NextRandom(unit.Random);
-				}
-				const auto* mover = world.TryGet<const ECS::MoverComponent>(entity);
-				if (!mover)
-					return;
-				if (enemy && distance <= reach)
-				{
-					Steer(world, entity, *mover, false, {}, battle.RunSpeed);
-					Turn(world, entity, transform, toward, delta);
-					if (unit.Timer <= 0.0f)
-					{
-						unit.State = BattleState::Strikes;
-						Play(animator, battle.Attack, false);
-						return;
-					}
-				}
-				else if (enemy)
-				{
-					// Slower over the last metre, or it would run into the enemy before it can stop.
-					const float speed = std::min(battle.RunSpeed, LeastApproach + Easing * (distance - reach));
-					Steer(world, entity, *mover, false, toward * (speed / distance), battle.RunSpeed);
-					Turn(world, entity, transform, toward, delta);
-				}
-				else
-				{
-					Steer(world, entity, *mover, true, {}, battle.WalkSpeed);
-					// At its place it faces the company's front.
-					if (goal && goal->Arrived)
-						Turn(world, entity, transform, { unit.FacingX, unit.FacingY, 0.0f }, delta);
-					else
-						Turn(world, entity, transform, mover->Velocity, delta);
-				}
-				PlayMovement(battle, unit, animator, mover->Velocity);
+				Act(step, blowsOfRun[run], entity, unit, animator, transform);
 			});
-
-		// The blows after everyone has acted, so units that strike each other in one step both land theirs. In the order of
-		// their persistent IDs: a view's order is not the same on every run, and the blow that kills is the last one.
+		blows.clear();
 		for (const auto& run : blowsOfRun)
 			blows.insert(blows.end(), run.begin(), run.end());
-		std::ranges::sort(blows, {}, [](const Blow& blow) { return std::pair(blow.Victim, blow.Striker); });
-		for (const auto& blow : blows)
-		{
-			auto* unit = world.TryGet<BattleUnitComponent>(blow.Target);
-			auto* animator = world.TryGet<ECS::AnimatorComponent>(blow.Target);
-			if (!unit || !animator || unit->State == BattleState::Fallen)
-				continue;
-			unit->Health -= blow.Damage;
-			if (unit->Health <= 0.0f)
-			{
-				unit->State = BattleState::Fallen;
-				unit->Timer = 0.0f;
-				Play(*animator, Pick(battle.Deaths, unit->Random), false);
-				// The body lies in nobody's way.
-				context.Commands.Remove<ECS::MoverComponent>(world.GetRef(blow.Target));
-			}
-			else if (unit->State == BattleState::Ready && NextRandom(unit->Random) < FlinchShare)
-			{
-				unit->State = BattleState::Flinches;
-				if (const auto* mover = world.TryGet<const ECS::MoverComponent>(blow.Target))
-					Steer(world, blow.Target, *mover, false, {}, battle.RunSpeed);
-				Play(*animator, Pick(battle.Hits, unit->Random), false);
-			}
-		}
+		LandBlows(context, battle, blows);
 	}
 }

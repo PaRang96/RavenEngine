@@ -9,10 +9,12 @@
 #include "Raven/Components/PhysicsComponents.hpp"
 #include "Raven/Components/StaticMeshComponent.hpp"
 #include "Raven/Components/TransformComponent.hpp"
+#include "Raven/Core/Log.hpp"
 #include "Raven/Math/PlaceMatching.hpp"
 #include "Raven/Scene/SceneCommands.hpp"
 
 #include <algorithm>
+#include <format>
 #include <numbers>
 #include <optional>
 #include <vector>
@@ -34,6 +36,7 @@ namespace Samples
 		static std::vector<Member> members;
 		static std::vector<Vec3> from, places;
 		static std::vector<std::uint32_t> placeOf;
+		static std::vector<std::vector<std::uint16_t>> filePlaces;
 		context.Stream.ForEach<BattleOrderComponent>([&](const BattleOrderComponent& order, std::uint8_t)
 		{
 			members.clear();
@@ -51,7 +54,8 @@ namespace Samples
 					if (unit.State != BattleState::Fallen)
 						members.push_back({ world.GetRef(entity).Id, entity, transform.Position });
 				});
-			// The new places, one for each unit, matched so that the units keep their order across and front to back.
+			// The new places, one for each unit, matched so that the units keep their order across and front to back; then
+			// a rock in the ranks leaves a hole and the men behind it stand behind it, as the formation's upkeep keeps them.
 			std::ranges::sort(members, {}, &Member::Id);
 			from.clear();
 			places.clear();
@@ -67,17 +71,27 @@ namespace Samples
 			}
 			placeOf.resize(members.size());
 			MatchPlaces(from, places, { order.FacingX, order.FacingY, 0.0f }, shape.Wide, placeOf);
+			// Each file's men in the matched shape take its open places front to back (FillFile).
+			const auto ground = FindOpenGround(context.Physics, *battle, shape, order.Goal);
+			const std::size_t count = members.size(), wide = shape.Wide;
+			filePlaces.resize(std::max(filePlaces.size(), wide));
+			std::size_t empty = 0;
+			for (std::size_t file = 0; file < wide; ++file)
+				empty += FillFile(ground, shape.Wide, file, count / wide + (file < count % wide ? 1 : 0), filePlaces[file]);
 			for (std::size_t index = 0; index < members.size(); ++index)
 			{
 				auto& unit = *world.TryGet<BattleUnitComponent>(members[index].Entity);
 				auto& goal = *world.TryGet<ECS::MoverGoalComponent>(members[index].Entity);
-				unit.Place = static_cast<std::uint16_t>(placeOf[index]);
+				unit.Place = filePlaces[placeOf[index] % wide][placeOf[index] / wide];
 				unit.Marching = true;
 				goal.Offset = PlaceInCompany(*battle, unit);
 				goal.Arrived = false;
 				// Out of its place among the others.
 				goal.KeepsApart = false;
 			}
+			if (empty > 0)
+				Log(LogLevel::Info, std::format("Company {} of the {} army stands round {} {} where the ground cannot be walked on",
+					order.Company + 1, order.Army == 0 ? "west" : "east", empty, empty == 1 ? "place" : "places"));
 		});
 	}
 

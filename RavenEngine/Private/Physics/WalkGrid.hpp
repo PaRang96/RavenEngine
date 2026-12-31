@@ -81,6 +81,9 @@ namespace Raven::Physics
 		float HeightIn(std::uint32_t cell, float x, float y) const noexcept;
 		// The height of walkable ground at a place; empty where no unit can stand.
 		std::optional<float> HeightAt(float x, float y) const noexcept;
+		// The patch of ground under a place: units walk between the cells of one patch, step by step, and never onto
+		// another, such as a rock's top. Named by its first cell; empty where no unit can stand.
+		std::optional<std::uint32_t> RegionAt(float x, float y) const noexcept;
 		// Whether a unit can step from a cell to one beside it, corners included, or stay in it.
 		bool CanStep(std::uint32_t from, std::uint32_t to) const noexcept;
 		// Whether the straight way from a place in walkable `cell` to another is free of what a unit cannot walk over.
@@ -91,8 +94,13 @@ namespace Raven::Physics
 	private:
 		// Whether a unit standing in `from` could not be in `to`, `steps` cells away.
 		bool Blocks(std::uint32_t from, std::uint32_t to, std::uint32_t steps) const noexcept;
+		// Joins the walkable cells into patches again, over the whole grid, after cells changed.
+		void FindRegions();
 
 		std::vector<Cell> m_Cells;
+		// Each cell's patch (RegionAt), NoCell where no unit can stand; and the cells still to join, kept between floods.
+		std::vector<std::uint32_t> m_Regions;
+		std::vector<std::uint32_t> m_Flood;
 		float m_MinX = 0.0f;
 		float m_MinY = 0.0f;
 		float m_CellSize = FinestCell;

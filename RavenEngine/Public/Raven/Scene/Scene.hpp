@@ -42,6 +42,8 @@ namespace Raven
 		RAVEN_API ECS::Entity FindEntity(std::string_view label) const;
 		// The label given at creation, or empty.
 		RAVEN_API std::string GetLabel(ECS::Entity entity) const;
+		// The label, or "entity <persistent ID>" for one without, as a reinforcement made by Commands: how log lines name it.
+		RAVEN_API std::string GetLogName(ECS::Entity entity) const;
 		// Changes the label; empty removes it. Throws std::invalid_argument when another entity has it.
 		RAVEN_API void SetLabel(ECS::Entity entity, std::string_view label);
 		// The live owned entity with this ID, or null.
