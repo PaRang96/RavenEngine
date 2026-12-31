@@ -3,10 +3,12 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 
 namespace Raven
 {
-	// A model's LOD setting (docs/CrowdsDesign.md, CR2), the `lods` line of its sidecar. By default the engine decides.
+	// A model's LOD setting (docs/CrowdsDesign.md, CR2), the `lods` and `lod-file` lines of its sidecar. By default the
+	// engine decides.
 	struct LodSettings
 	{
 		// Always draw the full mesh.
@@ -14,6 +16,10 @@ namespace Raven
 		// Where LOD1 to LOD4 begin: the share of the screen's height the mesh's longest side takes there, at high quality
 		// and 1440 pixels of height. 0 where the engine decides.
 		std::array<float, 4> Sizes{};
+		// The files beside the model, in its format, that hold LOD1 to LOD4, named "<model>_LOD<n>" (docs/CrowdsDesign.md,
+		// section 23); empty where there is none. A level without a file, or a file without one of the model's parts, leaves
+		// that LOD out for it, as a node without a LOD version does.
+		std::array<std::string, 4> Files{};
 
 		bool operator==(const LodSettings&) const = default;
 	};

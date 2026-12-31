@@ -4,6 +4,7 @@
 #include "Assets/AssetKinds.hpp"
 #include "Assets/GltfModel.hpp"
 #include "Assets/ModelFile.hpp"
+#include "Assets/ModelLods.hpp"
 #include "Raven/Assets/Model.hpp"
 #include "Audio/SoundEvent.hpp"
 #include "Renderer/MaterialFile.hpp"
@@ -12,6 +13,7 @@
 #include "Raven/Core/Files.hpp"
 #include "Raven/Core/Log.hpp"
 #include "Raven/Scene/SceneFile.hpp"
+#include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <algorithm>
 #include <array>
@@ -89,6 +91,51 @@ namespace Raven
 		}
 	}
 
+	namespace
+	{
+		// A model's line of a sidecar, after its key: its LODs, parts, skeleton and clips. False for a key that is none of
+		// them; throws the reason a line is wrong.
+		bool ReadModelLine(Sidecar& result, const std::string& key, std::istream& input)
+		{
+			std::string value;
+			if (key == "lods")
+				ReadLodSizes(input, result.Lods);
+			else if (key == "lod-file")
+				ReadLodFile(input, result.Lods);
+			else if (key == "part")
+			{
+				SidecarPart part;
+				if (!(input >> std::quoted(part.Path) >> value) || part.Path.empty())
+					throw std::runtime_error("expected part \"<name path>\" <uuid>");
+				part.Id = AssetId::Parse(value);
+				for (const auto& other : result.Parts)
+					if (other.Path == part.Path || other.Id == part.Id)
+						throw std::runtime_error("repeats a part's name path or ID");
+				result.Parts.push_back(std::move(part));
+			}
+			else if (key == "skeleton")
+			{
+				if (!(input >> value) || result.Skeleton)
+					throw std::runtime_error("expected one skeleton <uuid>");
+				result.Skeleton = AssetId::Parse(value);
+			}
+			else if (key == "clip")
+			{
+				SidecarPart clip;
+				if (!(input >> std::quoted(clip.Path) >> value) || clip.Path.empty())
+					throw std::runtime_error("expected clip \"<name>\" <uuid>");
+				clip.Id = AssetId::Parse(value);
+				for (const auto& other : result.Clips)
+					if (other.Path == clip.Path || other.Id == clip.Id)
+						throw std::runtime_error("repeats a clip's name or ID");
+				result.Clips.push_back(std::move(clip));
+			}
+			else
+				return false;
+			return true;
+		}
+	}
+
 	Sidecar ParseSidecar(std::span<const std::byte> bytes, const std::filesystem::path& path)
 	{
 		Sidecar result;
@@ -136,47 +183,20 @@ namespace Raven
 					fail("expected color-space srgb or linear");
 				result.ColorSpace = value == "srgb" ? TextureColorSpace::SRGB : TextureColorSpace::Linear;
 			}
-			else if (key == "lods")
+			else
 			{
+				bool known = false;
 				try
 				{
-					result.Lods = ReadLodSettings(input);
+					known = ReadModelLine(result, key, input);
 				}
 				catch (const std::exception& problem)
 				{
 					fail(problem.what());
 				}
+				if (!known)
+					Log(LogLevel::Warning, PathToUtf8(path) + " line " + std::to_string(number) + ": unknown key '" + key + "' skipped");
 			}
-			else if (key == "part")
-			{
-				SidecarPart part;
-				if (!(input >> std::quoted(part.Path) >> value) || part.Path.empty())
-					fail("expected part \"<name path>\" <uuid>");
-				part.Id = AssetId::Parse(value);
-				for (const auto& other : result.Parts)
-					if (other.Path == part.Path || other.Id == part.Id)
-						fail("repeats a part's name path or ID");
-				result.Parts.push_back(std::move(part));
-			}
-			else if (key == "skeleton")
-			{
-				if (!(input >> value) || result.Skeleton)
-					fail("expected one skeleton <uuid>");
-				result.Skeleton = AssetId::Parse(value);
-			}
-			else if (key == "clip")
-			{
-				SidecarPart clip;
-				if (!(input >> std::quoted(clip.Path) >> value) || clip.Path.empty())
-					fail("expected clip \"<name>\" <uuid>");
-				clip.Id = AssetId::Parse(value);
-				for (const auto& other : result.Clips)
-					if (other.Path == clip.Path || other.Id == clip.Id)
-						fail("repeats a clip's name or ID");
-				result.Clips.push_back(std::move(clip));
-			}
-			else
-				Log(LogLevel::Warning, PathToUtf8(path) + " line " + std::to_string(number) + ": unknown key '" + key + "' skipped");
 		}
 		if (!header || !result.Id.IsValid() || result.Kind == AssetKind::Unknown)
 			throw std::runtime_error(PathToUtf8(path) + ": a sidecar needs raven-asset 1, an id and a kind");
@@ -230,6 +250,37 @@ namespace Raven
 		return text;
 	}
 
+	void ReadLodSizes(std::istream& input, LodSettings& settings)
+	{
+		auto files = std::move(settings.Files);
+		settings = ReadLodSettings(input);
+		settings.Files = std::move(files);
+	}
+
+	bool HasLodSizes(const LodSettings& settings) noexcept
+	{
+		return settings.Off || std::ranges::any_of(settings.Sizes, [](float size) { return size > 0.0f; });
+	}
+
+	void ReadLodFile(std::istream& input, LodSettings& settings)
+	{
+		std::uint32_t level = 0;
+		std::string name;
+		if (!(input >> level >> std::quoted(name)) || level == 0 || level > settings.Files.size() || name.empty() ||
+			PathFromUtf8(name).has_parent_path() || !settings.Files[level - 1].empty())
+			throw std::runtime_error("expected lod-file <1 to 4> \"<file name beside the model>\", once per LOD");
+		settings.Files[level - 1] = std::move(name);
+	}
+
+	std::string FormatLodFiles(const LodSettings& settings, char separator)
+	{
+		std::ostringstream text;
+		for (std::size_t index = 0; index < settings.Files.size(); ++index)
+			if (!settings.Files[index].empty())
+				text << "lod-file " << index + 1 << ' ' << std::quoted(settings.Files[index]) << separator;
+		return text.str();
+	}
+
 	std::string FormatSidecar(const Sidecar& sidecar)
 	{
 		std::string text = "raven-asset 1\nid " + sidecar.Id.ToString() + "\nkind " +
@@ -237,8 +288,9 @@ namespace Raven
 		if (sidecar.Kind == AssetKind::Texture)
 			text += std::string("color-space ") +
 				(sidecar.ColorSpace.value_or(TextureColorSpace::SRGB) == TextureColorSpace::SRGB ? "srgb" : "linear") + '\n';
-		if (sidecar.Lods != LodSettings{})
+		if (HasLodSizes(sidecar.Lods))
 			text += "lods " + FormatLodSettings(sidecar.Lods) + '\n';
+		text += FormatLodFiles(sidecar.Lods, '\n');
 		for (const auto& part : sidecar.Parts)
 		{
 			std::ostringstream line;
@@ -439,6 +491,70 @@ namespace Raven
 		}
 	}
 
+	namespace
+	{
+		// glTF's two files are one format.
+		bool SameModelFormat(const std::filesystem::path& left, const std::filesystem::path& right)
+		{
+			const auto family = [](const std::filesystem::path& path)
+			{
+				const auto extension = LowercaseExtension(path);
+				return extension == ".glb" ? std::string(".gltf") : extension;
+			};
+			return family(left) == family(right);
+		}
+	}
+
+	std::optional<std::uint32_t> LodFileLevel(const std::filesystem::path& model, const std::filesystem::path& file)
+	{
+		if (file.parent_path() != model.parent_path() || !AcceptsSource(AssetKind::Mesh, file) || !SameModelFormat(model, file))
+			return std::nullopt;
+		const auto stem = PathToUtf8(file.stem());
+		const auto split = SplitLodName(stem);
+		if (!split || split->Lod == 0 || split->Lod >= RAVEN_MESH_LODS || split->Base != PathToUtf8(model.stem()))
+			return std::nullopt;
+		return split->Lod;
+	}
+
+	bool IsLodFile(const std::filesystem::path& file)
+	{
+		// Decided by LodFileLevel over the files beside it, so the scan and the import always agree.
+		if (!AcceptsSource(AssetKind::Mesh, file) || !SplitLodName(PathToUtf8(file.stem())))
+			return false;
+		std::error_code error;
+		for (std::filesystem::directory_iterator it(file.parent_path(), error), end; !error && it != end; it.increment(error))
+			if (it->path() != file && AcceptsSource(AssetKind::Mesh, it->path()) && LodFileLevel(it->path(), file))
+				return true;
+		return false;
+	}
+
+	namespace
+	{
+		// The files beside a model named as its LODs, by level; a level two files claim (Knight_LOD1.gltf and .glb) keeps
+		// the first by name.
+		std::array<std::string, RAVEN_MESH_LODS - 1> FindLodFiles(const std::filesystem::path& source, std::vector<std::string>& report)
+		{
+			std::array<std::string, RAVEN_MESH_LODS - 1> files{};
+			std::vector<std::filesystem::path> candidates;
+			std::error_code error;
+			for (std::filesystem::directory_iterator it(source.parent_path(), error), end; !error && it != end; it.increment(error))
+				if (it->is_regular_file(error) && LodFileLevel(source, it->path()))
+					candidates.push_back(it->path());
+			std::sort(candidates.begin(), candidates.end());
+			for (const auto& candidate : candidates)
+			{
+				auto& file = files[*LodFileLevel(source, candidate) - 1];
+				const auto name = PathToUtf8(candidate.filename());
+				if (file.empty())
+					file = name;
+				else
+					report.push_back(name + " repeats LOD" + std::to_string(*LodFileLevel(source, candidate)) + " of " +
+						PathToUtf8(source.filename()) + ", which " + file + " holds; it is not used");
+			}
+			return files;
+		}
+	}
+
 	PartTableUpdate ImportModel(const std::filesystem::path& source, std::vector<std::string>& report)
 	{
 		const auto sidecarPath = SidecarPath(source);
@@ -475,7 +591,23 @@ namespace Raven
 				"if it was renamed, write the new name on its line in " + PathToUtf8(sidecarPath.filename()) +
 				", and references to it keep working");
 		update.Updated = clips.Updated;
-		update.Changed = update.Changed || clips.Changed || created;
+		// Its LOD files, by their names (docs/CrowdsDesign.md, section 22, layer 2).
+		bool lodsChanged = false;
+		if (model)
+		{
+			auto& lods = update.Updated.Lods;
+			const auto files = FindLodFiles(source, report);
+			for (std::size_t index = 0; index < files.size(); ++index)
+			{
+				if (files[index] == lods.Files[index])
+					continue;
+				report.push_back(name + ": LOD" + std::to_string(index + 1) + (files[index].empty() ? " has no file now"
+					: " is " + files[index]));
+				lods.Files[index] = files[index];
+				lodsChanged = true;
+			}
+		}
+		update.Changed = update.Changed || clips.Changed || lodsChanged || created;
 		if (update.Changed)
 			WriteSidecar(sidecarPath, update.Updated);
 		const auto extension = LowercaseExtension(source);
@@ -491,9 +623,208 @@ namespace Raven
 		return path;
 	}
 
+	namespace
+	{
+		// One scan of a content root: the index it fills, and who holds each ID.
+		class ContentScan
+		{
+		public:
+			ContentScan(const std::filesystem::path& root, bool createSidecars) : m_Root(root), m_CreateSidecars(createSidecars) {}
+
+			// One file of the root, by its role. A problem with it is recorded, never thrown.
+			void Add(const std::filesystem::path& file)
+			{
+				AssetKind kind = AssetKind::Unknown;
+				const auto role = RoleOf(file, kind);
+				const auto relative = Relative(file, m_Root);
+				try
+				{
+					if (role == Role::Sidecar)
+						AddSidecar(file, relative);
+					else if (role == Role::Imported)
+						AddImported(file, kind, relative);
+					else if (role == Role::OwnFormat)
+						AddOwnFormat(file, kind, relative);
+				}
+				catch (const std::exception& problem)
+				{
+					m_Index.Problems.push_back(problem.what());
+				}
+			}
+
+			ContentIndex Take()
+			{
+				std::sort(m_Index.Assets.begin(), m_Index.Assets.end(),
+					[](const ContentAsset& left, const ContentAsset& right) { return left.Source < right.Source; });
+				return std::move(m_Index);
+			}
+
+		private:
+			// The file that declared an ID and its entry in the index.
+			struct Owner
+			{
+				std::filesystem::path File;
+				std::size_t Entry = 0;
+				bool Sidecar = false;
+			};
+
+			bool Claim(ContentAsset asset, const std::filesystem::path& file, bool sidecar)
+			{
+				const auto [entry, added] = m_Owners.emplace(asset.Id, Owner{ file, m_Index.Assets.size(), sidecar });
+				if (!added)
+					return false;
+				m_Index.Assets.push_back(std::move(asset));
+				return true;
+			}
+
+			static std::filesystem::file_time_type Written(const std::filesystem::path& file)
+			{
+				std::error_code ignored;
+				return std::filesystem::last_write_time(file, ignored);
+			}
+
+			void AddSidecar(const std::filesystem::path& file, const std::string& relative)
+			{
+				auto source = file;
+				source.replace_extension();
+				std::error_code error;
+				if (!std::filesystem::is_regular_file(source, error))
+				{
+					m_Index.Problems.push_back(relative + " has no source file beside it (an orphaned sidecar); it is skipped");
+					return;
+				}
+				if (IsLodFile(source))
+				{
+					m_Index.Problems.push_back(relative + " is the sidecar of another model's LOD file, which is not a model of "
+						"its own; it is skipped: delete it");
+					return;
+				}
+				auto sidecar = ParseSidecar(Files::ReadBinary(file, MaxSidecarBytes), file);
+				if (!AcceptsSource(sidecar.Kind, source))
+				{
+					m_Index.Problems.push_back(relative + " names kind " + std::string(AssetKindKeyword(sidecar.Kind)) +
+						", which does not match its source; it is skipped");
+					return;
+				}
+				const auto sourcePath = source.lexically_relative(m_Root).lexically_normal();
+				// Development keeps a model's part table in step with the file, so re-exports keep their
+				// IDs and a vanished part is reported, never silently dropped (FD-23).
+				if (m_CreateSidecars && sidecar.Kind == AssetKind::Mesh)
+				{
+					std::vector<std::string> report;
+					try
+					{
+						sidecar = ImportModel(source, report).Updated;
+					}
+					catch (const std::exception& problem)
+					{
+						m_Index.Problems.push_back(relative + ": its parts could not be read: " + problem.what());
+					}
+					for (auto& line : report)
+						m_Index.Problems.push_back(std::move(line));
+				}
+				for (const auto& part : sidecar.Parts)
+					if (!Claim({ part.Id, AssetKind::Mesh, sourcePath, std::nullopt, part.Path, sidecar.Lods }, file, true))
+						m_Index.Problems.push_back(relative + ": part \"" + part.Path + "\" repeats the ID " +
+							part.Id.ToString() + "; it is skipped");
+				if (sidecar.Skeleton && !Claim({ *sidecar.Skeleton, AssetKind::Skeleton, sourcePath, std::nullopt, {} }, file, true))
+					m_Index.Problems.push_back(relative + ": its skeleton repeats the ID " + sidecar.Skeleton->ToString() +
+						"; it is skipped");
+				for (const auto& clip : sidecar.Clips)
+					if (!Claim({ clip.Id, AssetKind::Animation, sourcePath, std::nullopt, clip.Path }, file, true))
+						m_Index.Problems.push_back(relative + ": clip \"" + clip.Path + "\" repeats the ID " +
+							clip.Id.ToString() + "; it is skipped");
+				ContentAsset asset{ sidecar.Id, sidecar.Kind, sourcePath, sidecar.ColorSpace, {}, sidecar.Lods };
+				if (!Claim(asset, file, true))
+					ResolveRepeat(sidecar, std::move(asset), file, relative);
+			}
+
+			// Two sidecars with one ID: a copied file and its copied sidecar. The copy is the sidecar written later,
+			// whatever the path order; it gets a new ID. Equal times cannot tell them apart, so nothing is rewritten and
+			// the later path is skipped.
+			void ResolveRepeat(Sidecar& sidecar, ContentAsset asset, const std::filesystem::path& file, const std::string& relative)
+			{
+				auto& owner = m_Owners[asset.Id];
+				const auto original = Relative(owner.File, m_Root);
+				const auto ownerTime = owner.Sidecar ? Written(owner.File) : std::filesystem::file_time_type::max();
+				const auto thisTime = Written(file);
+				if (!m_CreateSidecars || ownerTime == thisTime)
+				{
+					m_Index.Problems.push_back(relative + " repeats the ID of " + original +
+						(m_CreateSidecars ? "; neither is newer, so it is skipped: delete the copy's sidecar to give it a new ID"
+							: "; it is skipped"));
+					return;
+				}
+				if (thisTime > ownerTime)
+				{
+					sidecar.Id = AssetId::Generate();
+					WriteSidecar(file, sidecar);
+					asset.Id = sidecar.Id;
+					Claim(asset, file, true);
+					m_Index.Problems.push_back(relative + " repeated the ID of " + original + ", which is older; it got the new ID " +
+						sidecar.Id.ToString());
+					return;
+				}
+				// The earlier path is the copy: it takes the new ID, and this file keeps the original.
+				auto copy = ParseSidecar(Files::ReadBinary(owner.File, MaxSidecarBytes), owner.File);
+				copy.Id = AssetId::Generate();
+				WriteSidecar(owner.File, copy);
+				auto moved = owner;
+				m_Index.Assets[moved.Entry].Id = copy.Id;
+				m_Owners.erase(asset.Id);
+				m_Owners.emplace(copy.Id, moved);
+				Claim(asset, file, true);
+				m_Index.Problems.push_back(original + " repeated the ID of " + relative + ", which is older; it got the new ID " +
+					copy.Id.ToString());
+			}
+
+			void AddImported(const std::filesystem::path& file, AssetKind kind, const std::string& relative)
+			{
+				// A model's LOD file belongs to it (docs/CrowdsDesign.md, section 23).
+				std::error_code error;
+				if ((kind == AssetKind::Mesh && IsLodFile(file)) || std::filesystem::exists(SidecarPath(file), error))
+					return;
+				if (!m_CreateSidecars)
+				{
+					m_Index.Problems.push_back(relative + " has no sidecar; it is not part of the content");
+					return;
+				}
+				Sidecar sidecar{ AssetId::Generate(), kind, kind == AssetKind::Texture
+					? std::optional<TextureColorSpace>(TextureColorSpace::SRGB) : std::nullopt };
+				WriteSidecar(SidecarPath(file), sidecar);
+				Claim({ sidecar.Id, kind, file.lexically_relative(m_Root).lexically_normal(), sidecar.ColorSpace }, SidecarPath(file), true);
+				Log(LogLevel::Info, "New asset " + relative + ": wrote its sidecar with ID " + sidecar.Id.ToString());
+			}
+
+			void AddOwnFormat(const std::filesystem::path& file, AssetKind kind, const std::string& relative)
+			{
+				AssetId id;
+				if (kind == AssetKind::Scene)
+					id = ReadSceneFileId(ReadPrefix(file, MaxHeaderBytes));
+				else if (kind == AssetKind::Sound)
+					id = ParseSoundEvent(Files::ReadBinary(file, MaxSoundEventBytes), file).Id;
+				else if (kind == AssetKind::Material)
+					id = ParseMaterial(Files::ReadBinary(file, MaxMaterialBytes), file).Id;
+				else if (kind == AssetKind::AnimationGraph)
+					id = ParseAnimationGraph(Files::ReadBinary(file, MaxGraphBytes), file).Id;
+				if (!id.IsValid())
+				{
+					m_Index.Problems.push_back(relative + " has no asset ID in its header; run RavenSceneTool upgrade-project");
+					return;
+				}
+				if (!Claim({ id, kind, file.lexically_relative(m_Root).lexically_normal(), std::nullopt }, file, false))
+					m_Index.Problems.push_back(relative + " repeats an ID already used; it is skipped");
+			}
+
+			const std::filesystem::path& m_Root;
+			const bool m_CreateSidecars;
+			ContentIndex m_Index;
+			std::map<AssetId, Owner> m_Owners;
+		};
+	}
+
 	ContentIndex ScanContent(const std::filesystem::path& root, bool createSidecars)
 	{
-		ContentIndex index;
 		std::vector<std::filesystem::path> files;
 		std::error_code error;
 		for (std::filesystem::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error))
@@ -502,161 +833,10 @@ namespace Raven
 		if (error)
 			throw std::runtime_error("Cannot scan the content root " + PathToUtf8(root) + ": " + error.message());
 		std::sort(files.begin(), files.end());
-
-		// Who holds each ID: the file that declared it and its entry in the index.
-		struct Owner
-		{
-			std::filesystem::path File;
-			std::size_t Entry = 0;
-			bool Sidecar = false;
-		};
-		std::map<AssetId, Owner> owners;
-		const auto claim = [&](ContentAsset asset, const std::filesystem::path& file, bool sidecar) -> bool
-		{
-			const auto [entry, added] = owners.emplace(asset.Id, Owner{ file, index.Assets.size(), sidecar });
-			if (!added)
-				return false;
-			index.Assets.push_back(std::move(asset));
-			return true;
-		};
-		const auto written = [](const std::filesystem::path& file)
-		{
-			std::error_code ignored;
-			return std::filesystem::last_write_time(file, ignored);
-		};
+		ContentScan scan(root, createSidecars);
 		for (const auto& file : files)
-		{
-			AssetKind kind = AssetKind::Unknown;
-			const auto role = RoleOf(file, kind);
-			const auto relative = Relative(file, root);
-			try
-			{
-				if (role == Role::Sidecar)
-				{
-					auto source = file;
-					source.replace_extension();
-					if (!std::filesystem::is_regular_file(source, error))
-					{
-						index.Problems.push_back(relative + " has no source file beside it (an orphaned sidecar); it is skipped");
-						continue;
-					}
-					auto sidecar = ParseSidecar(Files::ReadBinary(file, MaxSidecarBytes), file);
-					if (!AcceptsSource(sidecar.Kind, source))
-					{
-						index.Problems.push_back(relative + " names kind " + std::string(AssetKindKeyword(sidecar.Kind)) +
-							", which does not match its source; it is skipped");
-						continue;
-					}
-					const auto sourcePath = source.lexically_relative(root).lexically_normal();
-					// Development keeps a model's part table in step with the file, so re-exports keep their
-					// IDs and a vanished part is reported, never silently dropped (FD-23).
-					if (createSidecars && sidecar.Kind == AssetKind::Mesh)
-					{
-						std::vector<std::string> report;
-						try
-						{
-							sidecar = ImportModel(source, report).Updated;
-						}
-						catch (const std::exception& problem)
-						{
-							index.Problems.push_back(relative + ": its parts could not be read: " + problem.what());
-						}
-						for (auto& line : report)
-							index.Problems.push_back(std::move(line));
-					}
-					for (const auto& part : sidecar.Parts)
-						if (!claim({ part.Id, AssetKind::Mesh, sourcePath, std::nullopt, part.Path, sidecar.Lods }, file, true))
-							index.Problems.push_back(relative + ": part \"" + part.Path + "\" repeats the ID " +
-								part.Id.ToString() + "; it is skipped");
-					if (sidecar.Skeleton && !claim({ *sidecar.Skeleton, AssetKind::Skeleton, sourcePath, std::nullopt, {} }, file, true))
-						index.Problems.push_back(relative + ": its skeleton repeats the ID " + sidecar.Skeleton->ToString() +
-							"; it is skipped");
-					for (const auto& clip : sidecar.Clips)
-						if (!claim({ clip.Id, AssetKind::Animation, sourcePath, std::nullopt, clip.Path }, file, true))
-							index.Problems.push_back(relative + ": clip \"" + clip.Path + "\" repeats the ID " +
-								clip.Id.ToString() + "; it is skipped");
-					ContentAsset asset{ sidecar.Id, sidecar.Kind, sourcePath, sidecar.ColorSpace, {}, sidecar.Lods };
-					if (claim(asset, file, true))
-						continue;
-					// Two sidecars with one ID: a copied file and its copied sidecar. The copy is the
-					// sidecar written later, whatever the path order; it gets a new ID. Equal times
-					// cannot tell them apart, so nothing is rewritten and the later path is skipped.
-					auto& owner = owners[asset.Id];
-					const auto original = Relative(owner.File, root);
-					const auto ownerTime = owner.Sidecar ? written(owner.File) : std::filesystem::file_time_type::max();
-					const auto thisTime = written(file);
-					if (!createSidecars || ownerTime == thisTime)
-					{
-						index.Problems.push_back(relative + " repeats the ID of " + original +
-							(createSidecars ? "; neither is newer, so it is skipped: delete the copy's sidecar to give it a new ID"
-								: "; it is skipped"));
-						continue;
-					}
-					if (thisTime > ownerTime)
-					{
-						sidecar.Id = AssetId::Generate();
-						WriteSidecar(file, sidecar);
-						asset.Id = sidecar.Id;
-						claim(asset, file, true);
-						index.Problems.push_back(relative + " repeated the ID of " + original + ", which is older; it got the new ID " +
-							sidecar.Id.ToString());
-						continue;
-					}
-					// The earlier path is the copy: it takes the new ID, and this file keeps the original.
-					auto copy = ParseSidecar(Files::ReadBinary(owner.File, MaxSidecarBytes), owner.File);
-					copy.Id = AssetId::Generate();
-					WriteSidecar(owner.File, copy);
-					auto moved = owner;
-					index.Assets[moved.Entry].Id = copy.Id;
-					owners.erase(asset.Id);
-					owners.emplace(copy.Id, moved);
-					claim(asset, file, true);
-					index.Problems.push_back(original + " repeated the ID of " + relative + ", which is older; it got the new ID " +
-						copy.Id.ToString());
-				}
-				else if (role == Role::Imported)
-				{
-					if (std::filesystem::exists(SidecarPath(file), error))
-						continue;
-					if (!createSidecars)
-					{
-						index.Problems.push_back(relative + " has no sidecar; it is not part of the content");
-						continue;
-					}
-					Sidecar sidecar{ AssetId::Generate(), kind, kind == AssetKind::Texture
-						? std::optional<TextureColorSpace>(TextureColorSpace::SRGB) : std::nullopt };
-					WriteSidecar(SidecarPath(file), sidecar);
-					claim({ sidecar.Id, kind, file.lexically_relative(root).lexically_normal(), sidecar.ColorSpace }, SidecarPath(file), true);
-					Log(LogLevel::Info, "New asset " + relative + ": wrote its sidecar with ID " + sidecar.Id.ToString());
-				}
-				else if (role == Role::OwnFormat)
-				{
-					AssetId id;
-					if (kind == AssetKind::Scene)
-						id = ReadSceneFileId(ReadPrefix(file, MaxHeaderBytes));
-					else if (kind == AssetKind::Sound)
-						id = ParseSoundEvent(Files::ReadBinary(file, MaxSoundEventBytes), file).Id;
-					else if (kind == AssetKind::Material)
-						id = ParseMaterial(Files::ReadBinary(file, MaxMaterialBytes), file).Id;
-					else if (kind == AssetKind::AnimationGraph)
-						id = ParseAnimationGraph(Files::ReadBinary(file, MaxGraphBytes), file).Id;
-					if (!id.IsValid())
-					{
-						index.Problems.push_back(relative + " has no asset ID in its header; run RavenSceneTool upgrade-project");
-						continue;
-					}
-					if (!claim({ id, kind, file.lexically_relative(root).lexically_normal(), std::nullopt }, file, false))
-						index.Problems.push_back(relative + " repeats an ID already used; it is skipped");
-				}
-			}
-			catch (const std::exception& problem)
-			{
-				index.Problems.push_back(problem.what());
-			}
-		}
-		std::sort(index.Assets.begin(), index.Assets.end(),
-			[](const ContentAsset& left, const ContentAsset& right) { return left.Source < right.Source; });
-		return index;
+			scan.Add(file);
+		return scan.Take();
 	}
 
 	std::vector<std::byte> ContentFingerprint(const std::filesystem::path& root)

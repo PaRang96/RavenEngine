@@ -130,6 +130,9 @@ namespace Raven
 	// 255ths that sum to 255. Nothing when no weight is positive and finite.
 	RAVEN_API std::optional<SkinVertex> PackSkinWeights(std::span<const SkinInfluence> influences);
 
+	// Whether two inverse bind matrices of one joint bind it alike, give or take rounding, so they share a palette entry.
+	bool SameBind(const Mat4& left, const Mat4& right) noexcept;
+
 	// A decoded mesh's palette while its importer reads skins: one entry per skeleton joint and inverse bind
 	// matrix, so the meshes of a merged decode that were bound alike share entries.
 	class SkinPaletteBuilder

@@ -15,10 +15,6 @@ namespace Raven
 {
 	namespace
 	{
-		// Inverse bind matrices of one joint that differ by less than this (in matrix entries, about 0.1 mm of
-		// translation) are rounding: the meshes were bound alike and share a palette entry.
-		constexpr float SameBindTolerance = 1.0e-4f;
-
 		bool IsGltf(const std::filesystem::path& path)
 		{
 			const auto extension = LowercaseExtension(path);
@@ -180,6 +176,18 @@ namespace Raven
 		return result;
 	}
 
+	bool SameBind(const Mat4& left, const Mat4& right) noexcept
+	{
+		// Inverse bind matrices of one joint that differ by less than this (in matrix entries, about 0.1 mm of
+		// translation) are rounding: the meshes were bound alike and share a palette entry.
+		constexpr float Tolerance = 1.0e-4f;
+		float difference = 0.0f;
+		for (std::size_t column = 0; column < 4; ++column)
+			for (std::size_t row = 0; row < 4; ++row)
+				difference = std::max(difference, std::abs(left(row, column) - right(row, column)));
+		return difference <= Tolerance;
+	}
+
 	std::uint32_t SkinPaletteBuilder::Add(std::uint32_t joint, std::string_view jointPath, const Mat4& inverseBind,
 		const std::filesystem::path& path)
 	{
@@ -187,11 +195,7 @@ namespace Raven
 		{
 			if (m_Palette[index].Joint != joint)
 				continue;
-			float difference = 0.0f;
-			for (std::size_t column = 0; column < 4; ++column)
-				for (std::size_t row = 0; row < 4; ++row)
-					difference = std::max(difference, std::abs(m_Palette[index].InverseBind(row, column) - inverseBind(row, column)));
-			if (difference <= SameBindTolerance)
+			if (SameBind(m_Palette[index].InverseBind, inverseBind))
 				return static_cast<std::uint32_t>(index);
 		}
 		if (m_Palette.size() >= MaxSkinPalette)

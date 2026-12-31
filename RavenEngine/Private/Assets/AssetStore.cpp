@@ -4,6 +4,8 @@
 #include "Assets/AssetPath.hpp"
 #include "Assets/ManagedAsset.hpp"
 #include "Assets/MeshLods.hpp"
+#include "Assets/ModelLods.hpp"
+#include "Assets/GltfModel.hpp"
 #include "Assets/ImageSource.hpp"
 #include "Audio/AudioClip.hpp"
 #include "Core/ImporterVersions.hpp"
@@ -26,6 +28,7 @@
 #include <exception>
 #include <format>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
@@ -127,11 +130,69 @@ namespace Raven
 			return shader;
 		}
 
+		// Which part of a LOD file stands for a part of its model: a node by its name path, a merged material part by its
+		// material's name (the files number their materials apart), the whole model as itself. Nothing where the file has
+		// none, and that LOD is left out for the part, as a node without a LOD version is.
+		std::optional<std::string> LodFilePart(const std::string& part, std::span<const std::byte> model,
+			const std::filesystem::path& modelPath, std::span<const std::byte> file, const std::filesystem::path& filePath)
+		{
+			if (part.empty())
+				return part;
+			if (!part.starts_with('#'))
+			{
+				const auto parts = ListModelParts(file, filePath);
+				return std::find(parts.begin(), parts.end(), part) != parts.end() ? std::optional(part) : std::nullopt;
+			}
+			// Merged material parts are glTF's: "#material/none" for meshes without one, "#material/<n>" otherwise.
+			const auto materials = PartMaterials(ReadModelNodes(file, filePath));
+			if (part == MergedPartPath(-1))
+				return std::find(materials.begin(), materials.end(), -1) != materials.end() ? std::optional(part) : std::nullopt;
+			const auto& own = ReadGltfMaterials(model, modelPath).Materials;
+			const auto& theirs = ReadGltfMaterials(file, filePath).Materials;
+			const auto index = part.substr(part.rfind('/') + 1);
+			const auto material = static_cast<std::size_t>(std::stoul(index));
+			if (material >= own.size())
+				return std::nullopt;
+			const auto named = [&](const GltfMaterial& entry) { return entry.Name == own[material].Name; };
+			const auto found = std::find_if(theirs.begin(), theirs.end(), named);
+			if (found == theirs.end())
+				return std::nullopt;
+			if (std::count_if(own.begin(), own.end(), named) > 1 || std::count_if(theirs.begin(), theirs.end(), named) > 1)
+				throw std::runtime_error(PathToUtf8(filePath.filename()) + " and its model must name their materials apart: \"" +
+					own[material].Name + "\" repeats");
+			const auto mapped = static_cast<std::int32_t>(found - theirs.begin());
+			return std::find(materials.begin(), materials.end(), mapped) != materials.end() ? std::optional(MergedPartPath(mapped))
+				: std::nullopt;
+		}
+
+		// A model's LOD files (docs/CrowdsDesign.md, section 23): the same part of each, in order, as its next simpler LODs.
+		// The files and what was read of them become the asset's inputs, so saving one reloads it.
+		void AddLodFiles(ModelMesh& mesh, std::span<const std::byte> model, const std::filesystem::path& path,
+			const std::string& part, const LodSettings& lods, DecodedAsset& result)
+		{
+			if (lods.Off || std::ranges::all_of(lods.Files, [](const std::string& file) { return file.empty(); }))
+				return;
+			if (!mesh.Lods.empty())
+				throw std::runtime_error(PathToUtf8(path.filename()) + " has LODs in the file and in separate files; keep one "
+					"kind");
+			for (const auto& file : lods.Files)
+			{
+				if (file.empty())
+					continue;
+				const auto lodPath = path.parent_path() / PathFromUtf8(file);
+				auto bytes = ReadModelBytes(lodPath);
+				if (const auto lodPart = LodFilePart(part, model, path, bytes, lodPath))
+					AppendLodVersion(mesh, DecodeModelMesh(bytes, lodPath, *lodPart), lodPath);
+				result.Inputs.push_back(lodPath);
+				result.InputContents.push_back(std::move(bytes));
+			}
+		}
+
 		// A model part decodes its node's mesh, a model's skeleton and clips theirs; every other asset its whole file
 		// (FD-23). The file's bytes are kept with the result, moved rather than copied, so a large file is not held twice
 		// while it decodes.
 		DecodedAsset DecodeAsset(std::vector<std::byte> file, const std::filesystem::path& path, AssetKind kind,
-			const std::string& part = {}, const LodSettings& lods = {}, std::stop_token stop = {})
+			const std::string& part = {}, const LodSettings& lods = {}, std::stop_token stop = {}, JobSystem* workers = nullptr)
 		{
 			DecodedAsset result;
 			result.Bytes = std::move(file);
@@ -146,7 +207,8 @@ namespace Raven
 			else if (extension == ".fbx" || extension == ".gltf" || extension == ".glb")
 			{
 				auto mesh = DecodeModelMesh(bytes, path, part);
-				BuildMeshLods(mesh, lods);
+				AddLodFiles(mesh, bytes, path, part, lods, result);
+				BuildMeshLods(mesh, lods, workers, stop);
 				result.Data = std::move(mesh);
 			}
 			else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
@@ -171,6 +233,7 @@ namespace Raven
 
 	ManagedAsset::~ManagedAsset()
 	{
+		LoadStop.request_stop();
 		Watch.reset();
 		if (!Mesh.IsNull())
 			Renderer.ReleaseMesh(Mesh);
@@ -224,10 +287,43 @@ namespace Raven
 			AssetKind Kind = AssetKind::Unknown;
 			std::string Part;
 			LodSettings Lods;
+			// The workers a mesh's LODs are made on, for a scene that waits for it; a runtime load leaves frame work alone.
+			// Stop is the asset's: once its last lease is gone, nothing waits, and the LOD work ends early.
+			JobSystem* Workers = nullptr;
+			std::stop_token Stop;
 			std::optional<DecodedAsset> Decoded;
 			std::string Error;
 			double DecodeMs = 0.0;
+			// Set by whichever takes the load: the worker, which decodes it or, for an asset no one holds, only marks it done;
+			// or LoadNow, when Acquire needs the asset before a worker started it.
+			std::atomic<bool> Claimed{ false };
 			std::atomic<bool> Done{ false };
+
+			// Decodes it here and marks it done.
+			void Decode() noexcept
+			{
+				const auto start = std::chrono::steady_clock::now();
+				try
+				{
+					Decoded = DecodeAsset(ReadAsset(Source), Source, Kind, Part, Lods, Stop, Workers);
+				}
+				catch (const std::exception& error)
+				{
+					try
+					{
+						Error = error.what();
+					}
+					catch (...)
+					{
+					}
+				}
+				catch (...)
+				{
+				}
+				DecodeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+				Done.store(true, std::memory_order_release);
+				Done.notify_all();
+			}
 		};
 
 		// Loads still running, so the store can wait for them before it goes away.
@@ -240,32 +336,26 @@ namespace Raven
 		{
 			std::shared_ptr<BackgroundLoad> Load;
 			std::shared_ptr<LoadTracker> Tracker;
+			// Only asked whether it is gone, never locked: the last lease must not end on a worker, since an asset frees its
+			// GPU resources where it ends.
+			std::weak_ptr<ManagedAsset> Asset;
 		};
 
 		void RunLoad(void* context, std::uint32_t) noexcept
 		{
 			const std::unique_ptr<LoadJob> job(static_cast<LoadJob*>(context));
 			auto& load = *job->Load;
-			const auto start = std::chrono::steady_clock::now();
-			try
+			// A load nobody holds any more, such as one started for a scene that was then rejected, is not decoded.
+			if (!load.Claimed.exchange(true, std::memory_order_acq_rel))
 			{
-				load.Decoded = DecodeAsset(ReadAsset(load.Source), load.Source, load.Kind, load.Part, load.Lods);
-			}
-			catch (const std::exception& error)
-			{
-				try
+				if (job->Asset.expired())
 				{
-					load.Error = error.what();
+					load.Done.store(true, std::memory_order_release);
+					load.Done.notify_all();
 				}
-				catch (...)
-				{
-				}
+				else
+					load.Decode();
 			}
-			catch (...)
-			{
-			}
-			load.DecodeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-			load.Done.store(true, std::memory_order_release);
 			if (job->Tracker->Running.fetch_sub(1, std::memory_order_acq_rel) == 1)
 				job->Tracker->Running.notify_all();
 		}
@@ -322,22 +412,53 @@ namespace Raven
 			}
 		}
 
-		// Finishes a loading asset on the calling thread, for a scene that needs it now.
+		// Finishes a loading asset on the calling thread, for a scene that needs it now: its load on the workers is waited
+		// for, or done here if no worker has started it; without one it is decoded here.
 		void LoadNow(ManagedAsset& asset)
 		{
-			auto candidate = Load(RecordOf(asset), asset.Record.Id);
-			asset.Commit(*candidate);
+			const auto pending = std::ranges::find_if(Loads, [&](const Pending& entry) { return entry.Asset.lock().get() == &asset; });
+			std::shared_ptr<BackgroundLoad> load;
+			if (pending != Loads.end())
+			{
+				load = pending->Load;
+				Loads.erase(pending);
+			}
+			// Its load is no longer pending, so a failure here is the asset's: it is marked failed, as ApplyReloads would.
+			try
+			{
+				if (!load)
+				{
+					auto candidate = Load(RecordOf(asset), asset.Record.Id, std::nullopt, Workers);
+					asset.Commit(*candidate);
+					return;
+				}
+				if (!load->Claimed.exchange(true, std::memory_order_acq_rel))
+				{
+					load->Workers = Workers;
+					load->Decode();
+				}
+				load->Done.wait(false, std::memory_order_acquire);
+				if (!load->Decoded)
+					throw std::runtime_error(load->Error.empty() ? "the decoder failed" : load->Error);
+				auto candidate = Load(RecordOf(asset), asset.Record.Id, std::move(load->Decoded));
+				asset.Commit(*candidate);
+			}
+			catch (...)
+			{
+				asset.State = AssetLoadState::Failed;
+				throw;
+			}
 		}
 
 		std::shared_ptr<ManagedAsset> Load(const AssetCatalog& catalog, AssetId id,
-			std::optional<DecodedAsset> decoded = std::nullopt)
+			std::optional<DecodedAsset> decoded = std::nullopt, JobSystem* workers = nullptr)
 		{
 			auto result = std::make_shared<ManagedAsset>(Renderer);
 			result->Record = catalog.Get(id);
 			const auto& record = result->Record;
 			result->Source = ResolveAssetPath(Root, record.SourcePath);
 			if (!decoded)
-				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part, record.Lods);
+				decoded = DecodeAsset(ReadAsset(result->Source), result->Source, record.Kind, record.Part, record.Lods, {}, workers);
 			if (record.Kind == AssetKind::Mesh)
 			{
 				const auto& mesh = std::get<ModelMesh>(decoded->Data);
@@ -417,6 +538,9 @@ namespace Raven
 		const bool WatchMeshes;
 		const bool WatchTextures;
 		std::map<AssetId, std::weak_ptr<ManagedAsset>> Entries;
+		// Starts an asset's load on the workers (Request, Prefetch); `parallel` lets it use frame workers too.
+		std::shared_ptr<ManagedAsset> Start(const AssetCatalog& catalog, AssetId id, AssetKind kind, JobSystem* parallel);
+
 		JobSystem* Workers = nullptr;
 		struct Pending
 		{
@@ -472,13 +596,12 @@ namespace Raven
 		auto asset = entry.lock();
 		if (!asset)
 		{
-			asset = m_Impl->Load(catalog, id);
+			asset = m_Impl->Load(catalog, id, std::nullopt, m_Impl->Workers);
 			entry = asset;
 		}
 		if (asset->Record.Kind != kind)
 			throw std::invalid_argument("Cannot change a live asset's type: " + id.ToString());
-		// A scene preloads what it references, so an asset still loading in the background is finished
-		// here; its worker's result is then dropped.
+		// A scene preloads what it references, so an asset still loading in the background is finished here.
 		if (asset->State != AssetLoadState::Ready)
 			m_Impl->LoadNow(*asset);
 		return AssetLease(std::move(asset));
@@ -488,21 +611,41 @@ namespace Raven
 	{
 		if (!m_Impl->Workers)
 			return Acquire(catalog, id, kind);
+		Collect();
+		return AssetLease(m_Impl->Start(catalog, id, kind, nullptr));
+	}
+
+	AssetLease AssetStore::Prefetch(const AssetCatalog& catalog, AssetId id, AssetKind kind) noexcept
+	{
+		if (!m_Impl->Workers)
+			return {};
+		try
+		{
+			Collect();
+			return AssetLease(m_Impl->Start(catalog, id, kind, m_Impl->Workers));
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+
+	std::shared_ptr<ManagedAsset> AssetStore::Impl::Start(const AssetCatalog& catalog, AssetId id, AssetKind kind, JobSystem* parallel)
+	{
 		if (catalog.Get(id).Kind != kind)
 			throw std::invalid_argument("Incorrect scene asset type: " + id.ToString());
-		const auto source = ResolveAssetPath(m_Impl->Root, catalog.Get(id).SourcePath);
+		const auto source = ResolveAssetPath(Root, catalog.Get(id).SourcePath);
 		if (!std::filesystem::is_regular_file(source))
 			throw std::runtime_error("Missing referenced scene asset: " + id.ToString());
-		Collect();
-		auto& entry = m_Impl->Entries[id];
+		auto& entry = Entries[id];
 		if (auto asset = entry.lock())
 		{
 			if (asset->Record.Kind != kind)
 				throw std::invalid_argument("Cannot change a live asset's type: " + id.ToString());
-			return AssetLease(std::move(asset));
+			return asset;
 		}
 		// No contents until the worker's decode is published (FD-22).
-		auto asset = std::make_shared<ManagedAsset>(m_Impl->Renderer);
+		auto asset = std::make_shared<ManagedAsset>(Renderer);
 		asset->Record = catalog.Get(id);
 		asset->Source = source;
 		if (kind == AssetKind::Texture)
@@ -513,22 +656,24 @@ namespace Raven
 		load->Kind = kind;
 		load->Part = asset->Record.Part;
 		load->Lods = asset->Record.Lods;
-		m_Impl->Loads.push_back({ asset, load });
-		auto job = std::make_unique<LoadJob>(LoadJob{ load, m_Impl->Tracker });
-		m_Impl->Tracker->Running.fetch_add(1, std::memory_order_relaxed);
+		load->Workers = parallel;
+		load->Stop = asset->LoadStop.get_token();
+		Loads.push_back({ asset, load });
+		auto job = std::make_unique<LoadJob>(LoadJob{ load, Tracker, asset });
+		Tracker->Running.fetch_add(1, std::memory_order_relaxed);
 		try
 		{
-			m_Impl->Workers->Submit(&RunLoad, job.get(), 0, JobSystem::Priority::Background);
+			Workers->Submit(&RunLoad, job.get(), 0, JobSystem::Priority::Background);
 		}
 		catch (...)
 		{
-			m_Impl->Tracker->Running.fetch_sub(1, std::memory_order_relaxed);
-			m_Impl->Loads.pop_back();
+			Tracker->Running.fetch_sub(1, std::memory_order_relaxed);
+			Loads.pop_back();
 			throw;
 		}
 		job.release();
 		entry = asset;
-		return AssetLease(std::move(asset));
+		return asset;
 	}
 
 	void AssetStore::UseWorkers(JobSystem* workers) noexcept

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,6 +17,16 @@ namespace Raven
 	// The LODs an artist made (docs/CrowdsDesign.md, CR2), which every model format names alike: a node named like its full
 	// mesh with "_LOD1", "_LOD2" and so on at the end is a simpler version of it, not a part of its own. The full mesh is
 	// named with "_LOD0" or without an ending.
+
+	struct LodName
+	{
+		std::string_view Base;
+		std::uint32_t Lod = 0;
+	};
+
+	// "Body_LOD2" is LOD 2 of "Body", in capitals or not; nothing for a name without such an ending. Nodes and separate
+	// LOD files are named alike.
+	std::optional<LodName> SplitLodName(std::string_view name) noexcept;
 
 	// One node of a model file, parents before their children, as LinkLods reads it.
 	struct LodNode
@@ -77,4 +89,10 @@ namespace Raven
 	// Gives a welded mesh its LODs: `indices` holds every version's triangles, the full mesh's first, and `starts` where
 	// each version begins. BuildMeshLods fills in the rest.
 	void SplitLods(ModelMesh& mesh, std::span<const std::uint32_t> indices, std::span<const std::size_t> starts);
+
+	// Gives a mesh its next simpler LOD from a separate file (docs/CrowdsDesign.md, section 22, layer 2): the version's
+	// vertices follow the mesh's, and its skin names the mesh's palette entries, matched by joint name path and bind.
+	// Throws, naming `path`, for a version with LODs of its own, or with a skin where the mesh has none or the other
+	// way round. BuildMeshLods finishes it.
+	RAVEN_API void AppendLodVersion(ModelMesh& mesh, const ModelMesh& version, const std::filesystem::path& path);
 }

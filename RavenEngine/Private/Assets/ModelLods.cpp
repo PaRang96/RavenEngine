@@ -1,45 +1,37 @@
 #include "Assets/ModelLods.hpp"
 
+#include "Raven/Core/PathText.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
 
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace Raven
 {
-	namespace
+	std::optional<LodName> SplitLodName(std::string_view name) noexcept
 	{
-		struct LodName
+		std::size_t digits = 0;
+		while (digits < name.size() && name[name.size() - 1 - digits] >= '0' && name[name.size() - 1 - digits] <= '9')
+			++digits;
+		constexpr std::string_view Mark = "_lod";
+		// More digits than this are a catalogue number rather than a LOD's.
+		constexpr std::size_t MaxDigits = 2;
+		if (digits == 0 || digits > MaxDigits || name.size() < digits + Mark.size())
+			return std::nullopt;
+		const auto base = name.substr(0, name.size() - digits - Mark.size());
+		for (std::size_t index = 0; index < Mark.size(); ++index)
 		{
-			std::string_view Base;
-			std::uint32_t Lod = 0;
-		};
-
-		// "Body_LOD2" is LOD 2 of "Body", in capitals or not; nothing for a name without such an ending.
-		std::optional<LodName> SplitLodName(std::string_view name) noexcept
-		{
-			std::size_t digits = 0;
-			while (digits < name.size() && name[name.size() - 1 - digits] >= '0' && name[name.size() - 1 - digits] <= '9')
-				++digits;
-			constexpr std::string_view Mark = "_lod";
-			// More digits than this are a catalogue number rather than a LOD's.
-			constexpr std::size_t MaxDigits = 2;
-			if (digits == 0 || digits > MaxDigits || name.size() < digits + Mark.size())
+			const char character = name[base.size() + index];
+			const char lower = character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
+			if (lower != Mark[index])
 				return std::nullopt;
-			const auto base = name.substr(0, name.size() - digits - Mark.size());
-			for (std::size_t index = 0; index < Mark.size(); ++index)
-			{
-				const char character = name[base.size() + index];
-				const char lower = character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
-				if (lower != Mark[index])
-					return std::nullopt;
-			}
-			std::uint32_t lod = 0;
-			for (const char digit : name.substr(name.size() - digits))
-				lod = lod * 10 + static_cast<std::uint32_t>(digit - '0');
-			return LodName{ base, lod };
 		}
+		std::uint32_t lod = 0;
+		for (const char digit : name.substr(name.size() - digits))
+			lod = lod * 10 + static_cast<std::uint32_t>(digit - '0');
+		return LodName{ base, lod };
 	}
 
 	std::vector<LodLink> LinkLods(std::span<const LodNode> nodes, std::vector<std::string>& problems)
@@ -92,5 +84,45 @@ namespace Raven
 		for (std::size_t version = 1; version < starts.size(); ++version)
 			mesh.Lods.push_back({ static_cast<std::uint32_t>(starts[version] - full.size()),
 				static_cast<std::uint32_t>(end(version) - starts[version]), 0, 0.0f });
+	}
+
+	void AppendLodVersion(ModelMesh& mesh, const ModelMesh& version, const std::filesystem::path& path)
+	{
+		const auto name = PathToUtf8(path.filename());
+		if (!version.Lods.empty())
+			throw std::runtime_error(name + " has LODs of its own; a LOD file holds one version of its model");
+		if (version.Skin.empty() != mesh.Skin.empty())
+			throw std::runtime_error(name + " and its model must both have a skin, or neither");
+		// The version's palette entries as the mesh's: its joints, matched by name path, since the files' skeletons may
+		// list them in other orders.
+		std::vector<std::uint8_t> entries(version.Palette.size());
+		for (std::size_t entry = 0; entry < version.Palette.size(); ++entry)
+		{
+			const auto& joint = version.Palette[entry];
+			auto found = std::find_if(mesh.Palette.begin(), mesh.Palette.end(), [&](const SkinJoint& own)
+				{ return own.Path == joint.Path && SameBind(own.InverseBind, joint.InverseBind); });
+			if (found == mesh.Palette.end())
+			{
+				if (mesh.Palette.size() >= MaxSkinPalette)
+					throw std::runtime_error(name + " and its model are bound to more than " + std::to_string(MaxSkinPalette) +
+						" joints together");
+				mesh.Palette.push_back(joint);
+				found = mesh.Palette.end() - 1;
+			}
+			entries[entry] = static_cast<std::uint8_t>(found - mesh.Palette.begin());
+		}
+		const auto first = static_cast<std::uint32_t>(mesh.Vertices.size());
+		mesh.Vertices.insert(mesh.Vertices.end(), version.Vertices.begin(), version.Vertices.end());
+		for (auto vertex : version.Skin)
+		{
+			// An unweighted slot still names an entry the palette has.
+			for (std::size_t slot = 0; slot < MaxSkinInfluences; ++slot)
+				vertex.Joints[slot] = vertex.Weights[slot] != 0 ? entries.at(vertex.Joints[slot]) : std::uint8_t{ 0 };
+			mesh.Skin.push_back(vertex);
+		}
+		mesh.Lods.push_back({ static_cast<std::uint32_t>(mesh.LodIndices.size()), static_cast<std::uint32_t>(version.Indices.size()),
+			0, 0.0f });
+		for (const auto index : version.Indices)
+			mesh.LodIndices.push_back(first + index);
 	}
 }

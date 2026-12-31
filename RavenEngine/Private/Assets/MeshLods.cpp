@@ -2,6 +2,7 @@
 
 #include "Assets/SurfaceDistance.hpp"
 #include "Assets/VisibleSurface.hpp"
+#include "Core/JobSystem.hpp"
 #include "Renderer/QualityTiers.hpp"
 #include "Renderer/Shaders/Raven/Limits.hlsli"
 
@@ -9,7 +10,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <exception>
+#include <stdexcept>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -105,26 +109,54 @@ namespace Raven
 		// What the full mesh shows of itself. A character is seen from outside, so its LODs leave out what its outside
 		// hides: simplified apart, a head comes through its helmet. Other meshes keep everything, since a building is also
 		// lit and seen from within.
-		std::vector<std::uint32_t> ShownTriangles(const ModelMesh& mesh)
+		std::vector<std::uint32_t> ShownTriangles(const ModelMesh& mesh, JobSystem* workers, std::stop_token stop)
 		{
-			return mesh.Skin.empty() ? mesh.Indices : KeepVisibleTriangles(mesh.Vertices, mesh.Indices);
+			return mesh.Skin.empty() ? mesh.Indices : KeepVisibleTriangles(mesh.Vertices, mesh.Indices, workers, stop);
 		}
 
 		// How far each LOD the artist made strays from the full mesh, either way, where the setting does not say where it
-		// begins.
-		void MeasureLods(ModelMesh& mesh, const LodSettings& settings)
+		// begins. Each LOD and each way is measured apart, on the workers when given.
+		void MeasureLods(ModelMesh& mesh, const LodSettings& settings, JobSystem* workers, std::stop_token stop)
 		{
-			std::vector<std::uint32_t> shown;
-			for (std::size_t lod = 0; lod < mesh.Lods.size(); ++lod)
+			std::array<std::uint32_t, RAVEN_MESH_LODS - 1> measured{};
+			std::uint32_t count = 0;
+			for (std::uint32_t lod = 0; lod < mesh.Lods.size(); ++lod)
+				if (!(settings.Sizes[lod] > 0.0f))
+					measured[count++] = lod;
+			if (count == 0)
+				return;
+			const auto shown = ShownTriangles(mesh, workers, stop);
+			std::array<float, 2 * (RAVEN_MESH_LODS - 1)> distances{};
+			std::exception_ptr failure;
+			std::atomic_flag failed;
+			const auto measure = [&](std::uint32_t index) noexcept
 			{
-				if (settings.Sizes[lod] > 0.0f)
-					continue;
-				if (shown.empty())
-					shown = ShownTriangles(mesh);
-				auto& entry = mesh.Lods[lod];
+				if (stop.stop_requested())
+					return;
+				const auto& entry = mesh.Lods[measured[index / 2]];
 				const auto indices = std::span<const std::uint32_t>(mesh.LodIndices).subspan(entry.FirstIndex, entry.IndexCount);
-				entry.Error = std::max(StrayDistance(mesh.Vertices, indices, mesh.Indices), StrayDistance(mesh.Vertices, shown, indices));
-			}
+				try
+				{
+					distances[index] = index % 2 == 0 ? StrayDistance(mesh.Vertices, indices, mesh.Indices)
+						: StrayDistance(mesh.Vertices, shown, indices);
+				}
+				catch (...)
+				{
+					if (!failed.test_and_set())
+						failure = std::current_exception();
+				}
+			};
+			if (workers)
+				workers->ParallelFor(count * 2, measure);
+			else
+				for (std::uint32_t index = 0; index < count * 2; ++index)
+					measure(index);
+			if (failure)
+				std::rethrow_exception(failure);
+			if (stop.stop_requested())
+				throw std::runtime_error("Measuring the LODs was stopped");
+			for (std::uint32_t index = 0; index < count; ++index)
+				mesh.Lods[measured[index]].Error = std::max(distances[index * 2], distances[index * 2 + 1]);
 		}
 
 		// Turns the sizes the setting gives into the errors that switch there, and keeps each LOD's no smaller than the one
@@ -153,14 +185,14 @@ namespace Raven
 		}
 
 		// The engine's own LODs.
-		void SimplifyMesh(ModelMesh& mesh)
+		void SimplifyMesh(ModelMesh& mesh, JobSystem* workers, std::stop_token stop)
 		{
 			const std::size_t triangles = mesh.Indices.size() / 3;
 			const auto attributes = ReadAttributes(mesh.Vertices);
 			const auto* positions = mesh.Vertices.empty() ? nullptr : mesh.Vertices.front().Position;
 			const double step = StepFor(std::max<std::size_t>(triangles, 1));
 			std::vector<std::uint32_t> simpler(mesh.Indices.size());
-			std::vector<std::uint32_t> before = triangles < SmallestLodTriangles * 2 ? mesh.Indices : ShownTriangles(mesh);
+			std::vector<std::uint32_t> before = triangles < SmallestLodTriangles * 2 ? mesh.Indices : ShownTriangles(mesh, workers, stop);
 			const float size = triangles == 0 ? 0.0f : meshopt_simplifyScale(positions, mesh.Vertices.size(), sizeof(ColorVertex));
 			float strayed = 0.0f;
 			while (mesh.Lods.size() + 1 < RAVEN_MESH_LODS && before.size() / 3 >= SmallestLodTriangles * 2)
@@ -185,7 +217,7 @@ namespace Raven
 		}
 	}
 
-	void BuildMeshLods(ModelMesh& mesh, const LodSettings& settings)
+	void BuildMeshLods(ModelMesh& mesh, const LodSettings& settings, JobSystem* workers, std::stop_token stop)
 	{
 		if (settings.Off)
 		{
@@ -193,9 +225,9 @@ namespace Raven
 			mesh.LodIndices.clear();
 		}
 		else if (mesh.Lods.empty())
-			SimplifyMesh(mesh);
+			SimplifyMesh(mesh, workers, stop);
 		else
-			MeasureLods(mesh, settings);
+			MeasureLods(mesh, settings, workers, stop);
 		if (!mesh.Lods.empty() && !mesh.Indices.empty())
 			ApplySizes(mesh, settings);
 		for (const auto& lod : mesh.Lods)

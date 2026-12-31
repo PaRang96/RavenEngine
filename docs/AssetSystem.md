@@ -35,7 +35,7 @@ Delegated (business alignment and expandability; AA2-MEDIA-02). v1 game content 
 
 ## Runtime resource service
 
-The migrated sample path uses [AssetStore](../RavenEngine/Public/Raven/Assets/AssetStore.hpp). Its weak cache shares resources by UUID while host-owned AssetLease values keep them live. Scene owns its acquired leases; the last owner stops the watcher and releases the managed mesh/texture or PCM clip. SceneProject validates source paths against its explicit root, including physical escapes and source existence. References written by game code at runtime go through `Scene::TryUseAsset` (2026-11-24): a nil or unregistered ID, a wrong kind or a missing file returns null and logs once per asset, so a material samples the white texture and a sprite is skipped. Decode and GPU failures still throw. The placeholder stays until the material or sprite changes again. *Since M6B's B6 (2026-11-28), an ID the scene does not hold yet loads in the background ([RenderingContentDesign.md, B6](RenderingContentDesign.md#b6--runtime-only-assets-load-in-the-background-2026-11-28)): `AssetStore::Request` returns a Loading lease at once, a worker decodes the file, and `ApplyReloads` publishes it between frames; a failed decode is logged once and keeps the placeholder. Scene loads still preload every reference synchronously.* See [scene/resource ownership](SceneWorkflow.md#scene-and-resource-ownership).
+The migrated sample path uses [AssetStore](../RavenEngine/Public/Raven/Assets/AssetStore.hpp). Its weak cache shares resources by UUID while host-owned AssetLease values keep them live. Scene owns its acquired leases; the last owner stops the watcher and releases the managed mesh/texture or PCM clip. SceneProject validates source paths against its explicit root, including physical escapes and source existence. References written by game code at runtime go through `Scene::TryUseAsset` (2026-11-24): a nil or unregistered ID, a wrong kind or a missing file returns null and logs once per asset, so a material samples the white texture and a sprite is skipped. Decode and GPU failures still throw. The placeholder stays until the material or sprite changes again. *Since M6B's B6 (2026-11-28), an ID the scene does not hold yet loads in the background ([RenderingContentDesign.md, B6](RenderingContentDesign.md#b6--runtime-only-assets-load-in-the-background-2026-11-28)): `AssetStore::Request` returns a Loading lease at once, a worker decodes the file, and `ApplyReloads` publishes it between frames; a failed decode is logged once and keeps the placeholder. Scene loads still preload every reference before the scene starts.* Since LOD layer 1 (2026-12-31, [CrowdsDesign.md, section 23](CrowdsDesign.md#23-lod-layers-1-and-2-2026-12-31)), they start every reference on the workers first with `AssetStore::Prefetch` and then wait for each in turn, so a scene's files decode side by side; a mesh whose scene waits for it makes its LODs on the frame workers too. See [scene/resource ownership](SceneWorkflow.md#scene-and-resource-ownership).
 
 ### The removed pinned service (2026-11-27)
 
@@ -169,6 +169,17 @@ Name a node like the full mesh's with `_LOD1` to `_LOD4` at the end; the full me
 - **A character's LOD needs the skin** its full mesh has.
 - **Merged parts:** where some parts have a LOD and others lack it, the others use their next more detailed one.
 - **Mistakes are reported at import:** a LOD without a full mesh, or past LOD4, stays an ordinary part, with a warning.
+
+### LODs in separate files (2026-12-31)
+
+A LOD may also be its own file beside the model, as other engines import one file per LOD ([CrowdsDesign.md, section 23](CrowdsDesign.md#23-lod-layers-1-and-2-2026-12-31)): `Knight_LOD1.fbx` and `Knight_LOD2.fbx` next to `Knight.fbx`.
+
+- **Name it** like the model with `_LOD1` to `_LOD4` before the extension, in the model's format (`.gltf` and `.glb` count as one). The name before `_LOD` must match exactly, capitals included; `_LOD` itself may be written in any case.
+- **Development finds it.** The content scan writes a `lod-file 1 "Knight_LOD1.fbx"` line into the model's `.ravenasset` and lists the file as no model of its own; a stray sidecar of a LOD file is reported for deletion. A packaged game gets the files with the model.
+- **Each part takes its namesake** from every LOD file: a node by its name path, a merged material part by its material's name, so the files may number their materials differently. A part a LOD file lacks keeps its more detailed versions at that distance; it is not hidden.
+- **A character's LOD file binds the same joints** by name; it may hold its own bind pose, at the cost of more joint matrices.
+- **One kind per model:** a model with `_LOD` nodes inside cannot also have LOD files, and a LOD file has no LODs of its own. Either mistake stops the model from loading, with a message naming the file.
+- **Saving a LOD file** reloads the model in a running scene. A `lods` line with sizes skips measuring, which makes these LODs load fastest.
 
 ### Choosing where LODs start
 

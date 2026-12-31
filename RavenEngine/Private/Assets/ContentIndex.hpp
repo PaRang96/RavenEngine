@@ -6,6 +6,7 @@
 #include "Raven/Renderer/TextureDesc.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
@@ -26,6 +27,7 @@ namespace Raven
 	//   kind texture|mesh|audio
 	//   color-space srgb|linear      (textures)
 	//   lods off | <size>...         (models: LodSettings; none when the engine decides)
+	//   lod-file <n> "<file name>"   (models: LOD n's file beside it, which development writes from the names)
 	//   part "<name path>" <uuid>    (models: one per mesh node, FD-23)
 	//   skeleton <uuid>              (models with joints: docs/SkeletalAnimationDesign.md, T1)
 	//   clip "<name>" <uuid>         (models with joints: one per animation, named as NameClips names them)
@@ -60,6 +62,14 @@ namespace Raven
 	// 0 and at most 1, each smaller than the one before.
 	RAVEN_API LodSettings ReadLodSettings(std::istream& input);
 	RAVEN_API std::string FormatLodSettings(const LodSettings& settings);
+	// A `lods` line's words into `settings`, keeping the files of `lod-file` entries read before it.
+	RAVEN_API void ReadLodSizes(std::istream& input, LodSettings& settings);
+	// Whether a setting has a `lods` line: off, or a size.
+	RAVEN_API bool HasLodSizes(const LodSettings& settings) noexcept;
+	// A `lod-file <n> "<name>"` line's words after the key, into `settings`; throws on a malformed or repeated one.
+	RAVEN_API void ReadLodFile(std::istream& input, LodSettings& settings);
+	// The setting's `lod-file` entries, each followed by `separator`.
+	RAVEN_API std::string FormatLodFiles(const LodSettings& settings, char separator);
 	// The sidecar beside a source file: `Cube.fbx` -> `Cube.fbx.ravenasset`.
 	RAVEN_API std::filesystem::path SidecarPath(const std::filesystem::path& source);
 
@@ -102,7 +112,16 @@ namespace Raven
 	// A stable asset ID derived from another and a name, in UUIDv4 form: a model's parts, materials and
 	// images get the same IDs on every machine that imports the same file (docs/VisualQualityDesign.md, V-E).
 	RAVEN_API AssetId DeriveAssetId(AssetId base, std::string_view name);
-	// Reads the model file beside the sidecar and writes the sidecar when its table changes; the report
+	// Which LOD of `model` a file beside it holds, by its name: "Knight_LOD2.fbx" is LOD 2 of Knight.fbx. The file is in
+	// the model's format (glTF's .gltf and .glb are one), the name before "_LOD" matches exactly, and "_LOD" may be in
+	// capitals or not; nothing for any other file.
+	RAVEN_API std::optional<std::uint32_t> LodFileLevel(const std::filesystem::path& model, const std::filesystem::path& file);
+
+	// Whether a model file holds another model's LOD rather than a model of its own: a model of its name without the
+	// "_LOD<n>" sits beside it.
+	RAVEN_API bool IsLodFile(const std::filesystem::path& file);
+
+	// Reads the model file beside the sidecar and writes the sidecar when its table or LOD files change; the report
 	// lines name every added and missing part.
 	RAVEN_API PartTableUpdate ImportModel(const std::filesystem::path& source, std::vector<std::string>& report);
 	// Repairs a rename (FD-23): the part recorded at `from` takes the name path `to`, which the file must

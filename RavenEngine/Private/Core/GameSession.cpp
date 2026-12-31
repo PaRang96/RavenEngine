@@ -66,35 +66,46 @@ namespace Raven
 
 		// Leases every asset the file references, so a scene that names a missing or broken file is rejected
 		// before it replaces the active one, and drawing never loads synchronously. The start scene has no
-		// active one to keep, so there a broken asset is logged once and skipped instead (FD-06).
-		void LeaseAssets(const SceneFile& file, Scene& scene, const AssetCatalog& catalog, bool skipBroken)
+		// active one to keep, so there a broken asset is logged once and skipped instead (FD-06). Every asset is
+		// started on the workers first, so they load side by side, then taken in order; then the same for what they
+		// bring with them: a sound event's clips, an animation graph's clips, a material's shader and textures.
+		void LeaseAssets(const SceneFile& file, Scene& scene, AssetStore& store, const AssetCatalog& catalog, bool skipBroken)
 		{
-			const auto use = [&](AssetId id, AssetKind kind)
+			struct Reference
 			{
-				return skipBroken ? scene.TryUseAssetNow(catalog, id, kind) : &scene.UseAsset(catalog, id, kind);
+				AssetId Id;
+				AssetKind Kind;
 			};
-			ForEachAssetRef(file, [&](AssetId id, AssetKind kind)
+			std::vector<Reference> named, brought;
+			std::vector<AssetLease> started;
+			const auto startAll = [&](const std::vector<Reference>& references)
 			{
-				const auto* lease = use(id, kind);
-				// A sound event's clips are leased with it, so playing it never loads a file.
-				if (kind == AssetKind::Sound && lease && lease->GetSoundEvent())
-					ExpandSoundClips(*lease->GetSoundEvent(), [&](AssetId clip, AssetKind clipKind)
-					{
-						use(clip, clipKind);
-					});
-				// An animation graph's clips too, so a state never waits for its clip.
-				if (kind == AssetKind::AnimationGraph && lease && lease->GetAnimationGraph())
-					ExpandGraphClips(*lease->GetAnimationGraph(), [&](AssetId clip, AssetKind clipKind)
-					{
-						use(clip, clipKind);
-					});
-				// A material's shader and textures too, so drawing it never loads one.
-				if (kind == AssetKind::Material && lease && lease->GetMaterial())
-					ExpandMaterialDependencies(*lease->GetMaterial(), [&](AssetId texture, AssetKind textureKind)
-					{
-						use(texture, textureKind);
-					});
-			});
+				started.clear();
+				for (const auto& reference : references)
+					if (auto lease = store.Prefetch(catalog, reference.Id, reference.Kind); lease.GetKind() != AssetKind::Unknown)
+						started.push_back(std::move(lease));
+			};
+			const auto use = [&](const Reference& reference)
+			{
+				return skipBroken ? scene.TryUseAssetNow(catalog, reference.Id, reference.Kind)
+					: &scene.UseAsset(catalog, reference.Id, reference.Kind);
+			};
+			const auto bring = [&](AssetId id, AssetKind kind) { brought.push_back({ id, kind }); };
+			ForEachAssetRef(file, [&](AssetId id, AssetKind kind) { named.push_back({ id, kind }); });
+			startAll(named);
+			for (const auto& reference : named)
+			{
+				const auto* lease = use(reference);
+				if (reference.Kind == AssetKind::Sound && lease && lease->GetSoundEvent())
+					ExpandSoundClips(*lease->GetSoundEvent(), bring);
+				if (reference.Kind == AssetKind::AnimationGraph && lease && lease->GetAnimationGraph())
+					ExpandGraphClips(*lease->GetAnimationGraph(), bring);
+				if (reference.Kind == AssetKind::Material && lease && lease->GetMaterial())
+					ExpandMaterialDependencies(*lease->GetMaterial(), bring);
+			}
+			startAll(brought);
+			for (const auto& reference : brought)
+				use(reference);
 		}
 	}
 
@@ -176,7 +187,7 @@ namespace Raven
 	{
 		auto scene = std::make_unique<Scene>(registry, m_Project.GetAssets());
 		// Leased first, so a missing or broken asset fails before the costly instantiation.
-		LeaseAssets(file, *scene, catalog, skipBroken);
+		LeaseAssets(file, *scene, m_Project.GetAssets(), catalog, skipBroken);
 		InstantiateScene(file, *scene);
 		return scene;
 	}

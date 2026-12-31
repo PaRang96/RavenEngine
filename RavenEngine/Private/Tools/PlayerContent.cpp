@@ -67,10 +67,51 @@ namespace Raven
 			// A model part's record also carries its name path (FD-23), an animation its clip name.
 			if (!asset.Part.empty())
 				manifest << ' ' << kind->NameKey << ' ' << std::quoted(asset.Part);
-			// And a mesh its model's LOD setting (docs/CrowdsDesign.md, CR2).
-			if (asset.Lods != LodSettings{})
+			// And a mesh its model's LOD files and setting (docs/CrowdsDesign.md, CR2 and section 22); the sizes come last,
+			// since they take the rest of the line.
+			if (const auto files = FormatLodFiles(asset.Lods, ' '); !files.empty())
+				manifest << ' ' << files.substr(0, files.size() - 1);
+			if (HasLodSizes(asset.Lods))
 				manifest << " lods " << FormatLodSettings(asset.Lods);
 			manifest << '\n';
+		}
+
+		// Puts one asset's files where the player reads them: a material shader compiled, every other file copied, with a
+		// model's LOD files beside it.
+		void StageAsset(const AssetRecord& record, const std::filesystem::path& source, const std::filesystem::path& destination)
+		{
+			const auto target = destination / PlayerPath(record);
+			std::filesystem::create_directories(target.parent_path());
+			if (CompilesForPlayer(record))
+			{
+				const auto scratch = std::filesystem::temp_directory_path() / ("raven-shader-" + AssetId::Generate().ToString());
+				const auto shaderSource = ResolveAssetPath(source, record.SourcePath);
+				auto compiled = CompileMaterialFragment(shaderSource, scratch / "fragment");
+				CompiledHlsl vertex;
+				if (compiled.Error.empty() && DeclaresVertexOffset(Files::ReadBinary(shaderSource, 1024 * 1024)))
+					vertex = CompileOffsetVertex(shaderSource, scratch / "vertex");
+				std::error_code ignored;
+				std::filesystem::remove_all(scratch, ignored);
+				if (!compiled.Error.empty() || !vertex.Error.empty())
+					throw std::runtime_error("Cannot compile material shader " + PathToUtf8(record.SourcePath) + ": " +
+						compiled.Error + vertex.Error);
+				Files::WriteAtomic(target, std::as_bytes(std::span(compiled.Words)));
+				// The vertex offset's program sits beside it as <source>.vert.spv (B0 contract 2).
+				if (!vertex.Words.empty())
+				{
+					auto vertexTarget = target;
+					vertexTarget.replace_extension(".vert.spv");
+					Files::WriteAtomic(vertexTarget, std::as_bytes(std::span(vertex.Words)));
+				}
+				return;
+			}
+			const auto file = ResolveAssetPath(source, record.SourcePath);
+			std::filesystem::copy_file(file, target, std::filesystem::copy_options::skip_existing);
+			// A model's LOD files sit beside it, in the player too.
+			for (const auto& lod : record.Lods.Files)
+				if (!lod.empty())
+					std::filesystem::copy_file(file.parent_path() / PathFromUtf8(lod), target.parent_path() / PathFromUtf8(lod),
+						std::filesystem::copy_options::skip_existing);
 		}
 	}
 
@@ -136,36 +177,7 @@ namespace Raven
 		if (!std::filesystem::create_directory(destination))
 			throw std::invalid_argument("Player content destination must be a new directory");
 		for (const auto& id : requiredAssets)
-		{
-			const auto& record = project.Catalog.Get(id);
-			const auto target = destination / PlayerPath(record);
-			std::filesystem::create_directories(target.parent_path());
-			if (CompilesForPlayer(record))
-			{
-				const auto scratch = std::filesystem::temp_directory_path() / ("raven-shader-" + AssetId::Generate().ToString());
-				const auto shaderSource = ResolveAssetPath(source, record.SourcePath);
-				auto compiled = CompileMaterialFragment(shaderSource, scratch / "fragment");
-				CompiledHlsl vertex;
-				if (compiled.Error.empty() && DeclaresVertexOffset(Files::ReadBinary(shaderSource, 1024 * 1024)))
-					vertex = CompileOffsetVertex(shaderSource, scratch / "vertex");
-				std::error_code ignored;
-				std::filesystem::remove_all(scratch, ignored);
-				if (!compiled.Error.empty() || !vertex.Error.empty())
-					throw std::runtime_error("Cannot compile material shader " + PathToUtf8(record.SourcePath) + ": " +
-						compiled.Error + vertex.Error);
-				Files::WriteAtomic(target, std::as_bytes(std::span(compiled.Words)));
-				// The vertex offset's program sits beside it as <source>.vert.spv (B0 contract 2).
-				if (!vertex.Words.empty())
-				{
-					auto vertexTarget = target;
-					vertexTarget.replace_extension(".vert.spv");
-					Files::WriteAtomic(vertexTarget, std::as_bytes(std::span(vertex.Words)));
-				}
-				continue;
-			}
-			std::filesystem::copy_file(ResolveAssetPath(source, record.SourcePath), target,
-				std::filesystem::copy_options::skip_existing);
-		}
+			StageAsset(project.Catalog.Get(id), source, destination);
 		for (const auto& scene : selected)
 		{
 			const auto target = destination / scene.Description->SourcePath.lexically_normal();

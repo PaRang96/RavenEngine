@@ -114,13 +114,18 @@ namespace Raven
 		RAVEN_API AssetStore(VulkanContext& renderer, std::filesystem::path contentRoot,
 			bool watchMeshes = false, bool watchTextures = false);
 		RAVEN_API ~AssetStore();
-		// Loads on the calling thread; an asset still loading in the background is finished first. Scenes
-		// preload what they reference this way.
+		// Loads on the calling thread; an asset still loading on the workers is waited for, or loaded here if no worker
+		// has started it. Scenes preload what they reference this way.
 		RAVEN_API AssetLease Acquire(const AssetCatalog& catalog, AssetId id, AssetKind kind);
 		// For an ID first used at runtime (FD-22): an asset not resident yet is returned Loading and decoded
 		// on the workers at background priority; ApplyReloads publishes it. Without workers it loads like
 		// Acquire. Reference errors throw as Acquire's do.
 		RAVEN_API AssetLease Request(const AssetCatalog& catalog, AssetId id, AssetKind kind);
+		// Starts loading, on the workers, an asset a scene about to be built will Acquire, so its assets load side by side;
+		// a mesh's LODs may use frame workers too, since the frame waits for the scene. Holds it while the returned lease
+		// lives; once the asset has no lease (a scene that was not built), its LOD work stops early. Errors are left for
+		// Acquire to report; without workers it does nothing.
+		RAVEN_API AssetLease Prefetch(const AssetCatalog& catalog, AssetId id, AssetKind kind) noexcept;
 		// The engine's shared workers for Request; they must outlive this store.
 		RAVEN_API void UseWorkers(JobSystem* workers) noexcept;
 		// Why `id` cannot be acquired as `kind` because of the data (unregistered ID, wrong kind or

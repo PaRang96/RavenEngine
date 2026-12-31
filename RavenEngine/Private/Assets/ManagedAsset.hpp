@@ -16,6 +16,7 @@
 #include "Raven/Renderer/TextureDesc.hpp"
 
 #include <memory>
+#include <stop_token>
 #include <variant>
 
 namespace Raven
@@ -71,5 +72,8 @@ namespace Raven
 		std::uint64_t Revision = 0;
 		AssetLoadState State = AssetLoadState::Ready;
 		std::unique_ptr<SettledFileWatch<DecodedAsset>> Watch;
+		// Asked to stop when the asset is gone: a background load of it then ends its LOD work early, which nothing waits
+		// for any more and which would otherwise run as frame jobs (Prefetch). Commit leaves it with its asset.
+		std::stop_source LoadStop;
 	};
 }
