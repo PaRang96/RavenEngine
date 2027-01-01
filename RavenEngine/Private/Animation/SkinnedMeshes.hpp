@@ -164,7 +164,9 @@ namespace Raven
 		const Binding& Bind(const SkeletonPointer& skeleton, const SkinPointer& skin);
 		// Binds a run's new pairs and leaves out the meshes that cannot be bound.
 		void BindNew(Run& run);
-		void Pose(const Run& run, std::uint32_t firstMesh, std::uint32_t firstMatrix, SkinFrame& frame) const noexcept;
+		void Pose(std::span<const Job> jobs, std::uint32_t firstMesh, std::uint32_t firstMatrix, SkinFrame& frame) const noexcept;
+		// Cuts the runs' meshes into pieces of about PieceMatrices palette matrices each, for Pose.
+		void CutPosePieces(std::uint32_t runs);
 		// The frame's shared skins: places for new ones, matrices for those the renderer does not hold yet, and who
 		// shows them. Matrices go after the frame's own.
 		void Share(std::span<Run> runs, SkinFrame& frame);
@@ -177,6 +179,16 @@ namespace Raven
 		std::vector<Run> m_Runs;
 		// Per run, its first mesh and matrix in the frame.
 		std::vector<std::pair<std::uint32_t, std::uint32_t>> m_Starts;
+		// A run's meshes one worker poses, and where the first of them goes in the frame.
+		struct PosePiece
+		{
+			std::uint32_t Run = 0;
+			std::uint32_t FirstJob = 0;
+			std::uint32_t JobCount = 0;
+			std::uint32_t FirstMesh = 0;
+			std::uint32_t FirstMatrix = 0;
+		};
+		std::vector<PosePiece> m_PosePieces;
 		std::vector<SkinnedMesh> m_PreviousMeshes;
 		std::vector<SkinMatrix> m_PreviousMatrices;
 		std::vector<Place> m_Places;

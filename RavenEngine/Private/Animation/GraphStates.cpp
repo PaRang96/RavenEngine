@@ -451,7 +451,10 @@ namespace Raven
 					const auto sample = [&](float time, Blender& into)
 					{
 						rest(clipPose);
-						SampleBound(*graph.Clips[clip], *binding.Clips[clip], time, sampled, clipPose);
+						if (clip < binding.Kept.size() && !binding.Kept[clip].Tracks.empty())
+							SampleKept(*graph.Clips[clip], *binding.Clips[clip], binding.Kept[clip], time, clipPose);
+						else
+							SampleBound(*graph.Clips[clip], *binding.Clips[clip], time, sampled, clipPose);
 						// The entity itself moves by the clip.
 						if (state.Movement > 0.0f)
 							HoldInPlace(*graph.Clips[clip], *binding.Clips[clip], time, clipPose);

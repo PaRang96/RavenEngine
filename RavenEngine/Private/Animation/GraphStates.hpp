@@ -71,6 +71,9 @@ namespace Raven
 		std::vector<const ClipBinding*> Clips;
 		// Each layer's weight per joint; empty for a layer without a mask.
 		std::vector<std::vector<float>> Masks;
+		// Beside Clips, or empty: per clip, the samples of the tracks a pose needs, already decoded. A clip with any plays
+		// from them instead of decoding (Attachments' step, which poses only the chain).
+		std::vector<KeptSamples> Kept;
 	};
 
 	// Each layer's masks on `skeleton`. Joints no mask names stay with the layers below; `missing` collects the masks

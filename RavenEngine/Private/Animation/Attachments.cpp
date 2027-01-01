@@ -29,6 +29,9 @@ namespace Raven
 		constexpr std::uint64_t KeptSteps = 600;
 		// Characters one worker poses at a time: pieces large enough that waking a worker costs less than the piece.
 		constexpr std::size_t Chunk = 64;
+		// Characters that play a graph one worker poses at a time: a graph blends its states' clips over every joint of the
+		// chain, where one clip plays only the held joints' kept places.
+		constexpr std::size_t GraphChunk = 4;
 
 		constexpr auto NoDense = ECS::Detail::PoolView::NoIndex;
 
@@ -55,23 +58,6 @@ namespace Raven
 		// arc, and interpolating the hand's place cuts across it, by up to 3.7 cm between the Knight's samples, and by
 		// 0.5 mm at four times the rate (docs/CrowdsDesign.md, section 14).
 		constexpr float HeldSampleRate = ClipSampleRate * 4.0f;
-
-		// The sample a clip's pose at `time` starts from, and how far it is towards the next, for samples `rate` a second
-		// and a last one at the clip's end, as CompressedClip::Sample interpolates: between two samples, and over the
-		// last, shorter interval, between the last two.
-		std::pair<std::size_t, float> Interval(const AnimationClip& clip, std::size_t frames, float time, float rate) noexcept
-		{
-			if (frames < 2)
-				return { 0, 0.0f };
-			const float length = clip.Compressed.Duration();
-			const float seconds = std::clamp(std::isfinite(time) ? time : 0.0f, 0.0f, length);
-			const float lastStart = (frames - 2) / rate;
-			if (seconds > lastStart && length > lastStart)
-				return { frames - 2, (seconds - lastStart) / (length - lastStart) };
-			const float at = seconds * rate;
-			const auto frame = std::min(static_cast<std::size_t>(at), frames - 2);
-			return { frame, at - static_cast<float>(frame) };
-		}
 
 		// The scale, rotation and position that make `model`; false when it has a shear or a collapsed axis.
 		bool Decompose(const Mat4& model, JointPose& pose) noexcept
@@ -238,12 +224,15 @@ namespace Raven
 			bound->LastUsed = m_Step;
 			bound->Clips.Clips.clear();
 			bound->On.Clips.clear();
+			bound->On.Kept.clear();
 			for (const auto& id : source->Clips)
 			{
 				const auto& clip = FindClip(scene, id);
 				bound->Clips.Clips.push_back(clip.get());
 				const auto* clipBound = Bind(rig, clip);
 				bound->On.Clips.push_back(clipBound ? &*clipBound->On : nullptr);
+				// The step reads only the chain's joints, whose samples Keep decoded once.
+				bound->On.Kept.push_back(clipBound ? KeptSamples{ clipBound->Tracks, clipBound->Frames } : KeptSamples{});
 			}
 		}
 		return &*bound;
@@ -633,15 +622,30 @@ namespace Raven
 		return m_Skeletons.emplace_back(skeleton, &FindRig(lease->GetSkeleton())).second;
 	}
 
+	bool Attachments::IsNew(const ECS::Detail::PoolView& places, const Attached& attached) const noexcept
+	{
+		if (attached.Joint == NoJoint || !attached.Steps)
+			return false;
+		const auto* place = Find<ECS::JointPlaceComponent>(places, attached.Entity);
+		return place && (place->Character.Id != m_Characters[attached.Slot].Ref.Id || place->Name != attached.NameHash);
+	}
+
+	bool Attachments::AnyNew(ECS::Registry& registry) const noexcept
+	{
+		// A character given another skeleton is rebuilt, which can bring or clear a place.
+		const bool other = std::ranges::any_of(m_Characters, [](const Character& character)
+			{ return !character.Entity.IsNull() && character.Animator->Skeleton.Id != character.Skeleton; });
+		const auto places = registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info);
+		return other || std::ranges::any_of(m_Attached, [&](const Attached& attached) { return IsNew(places, attached); });
+	}
+
 	void Attachments::OnlyNew(ECS::Registry& registry)
 	{
 		m_Wanted.assign(m_Characters.size(), 0);
 		const auto places = registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info);
 		for (const auto& attached : m_Attached)
-			if (attached.Joint != NoJoint && attached.Steps)
-				if (const auto* place = Find<ECS::JointPlaceComponent>(places, attached.Entity); place &&
-					(place->Character.Id != m_Characters[attached.Slot].Ref.Id || place->Name != attached.NameHash))
-					m_Wanted[attached.Slot] = 1;
+			if (IsNew(places, attached))
+				m_Wanted[attached.Slot] = 1;
 		for (std::size_t index = 0; index < m_Characters.size(); ++index)
 			if (!m_Wanted[index])
 				m_Characters[index].Request.Skeleton = nullptr;
@@ -793,7 +797,7 @@ namespace Raven
 		const auto count = bound.Held.size();
 		const auto stride = count * bound.Variants;
 		const auto frames = bound.HeldFrames.size() / stride;
-		const auto [frame, share] = Interval(*bound.Clip, frames, time, HeldSampleRate);
+		const auto [frame, share] = SampleInterval(*bound.Clip, frames, time, HeldSampleRate);
 		const auto variant = inPlace && bound.Variants > 1 ? count : 0;
 		const auto* from = bound.HeldFrames.data() + frame * stride + variant;
 		const auto* to = frames >= 2 ? from + stride : from;
@@ -809,24 +813,11 @@ namespace Raven
 
 	void Attachments::Play(const BoundClip& bound, float time, bool inPlace, std::span<JointPose> poses) noexcept
 	{
-		const auto& clip = *bound.Clip;
-		const auto& targets = bound.On->Targets;
-		const auto count = bound.Tracks.size();
-		if (count == 0)
+		if (bound.Tracks.empty())
 			return;
-		const auto frames = bound.Frames.size() / count;
-		const auto [frame, share] = Interval(clip, frames, time, ClipSampleRate);
-		const auto* from = bound.Frames.data() + frame * count;
-		const auto* to = frames >= 2 ? from + count : from;
-		for (std::size_t index = 0; index < count; ++index)
-		{
-			auto& pose = poses[targets[bound.Tracks[index]]];
-			pose.Position = from[index].Position + (to[index].Position - from[index].Position) * share;
-			pose.Scale = from[index].Scale + (to[index].Scale - from[index].Scale) * share;
-			pose.Rotation = Nlerp(from[index].Rotation, to[index].Rotation, share);
-		}
+		SampleKept(*bound.Clip, *bound.On, { bound.Tracks, bound.Frames }, time, poses);
 		if (inPlace)
-			HoldInPlace(clip, *bound.On, time, poses);
+			HoldInPlace(*bound.Clip, *bound.On, time, poses);
 	}
 
 	void Attachments::PoseChain(const Character& character, std::span<JointPose> scratch, std::span<Mat4> joints) const noexcept
@@ -879,6 +870,52 @@ namespace Raven
 		}
 	}
 
+	void Attachments::PoseOnStep(JobSystem* workers)
+	{
+		// A graph blends several clips over the whole chain, so its characters get pieces of their own: together in one
+		// ordinary piece, as they are when a scene makes them one after another, one worker would pose them all while the
+		// others wait.
+		m_Graphed.clear();
+		for (std::uint32_t index = 0; index < m_Characters.size(); ++index)
+			if (m_Characters[index].Request.Skeleton && m_Characters[index].Request.Graph)
+				m_Graphed.push_back(index);
+		const auto graphPieces = (m_Graphed.size() + GraphChunk - 1) / GraphChunk;
+		const auto pieces = graphPieces + (m_Characters.size() + Chunk - 1) / Chunk;
+		// It grows here, so the workers never allocate.
+		if (m_Scratch.size() < pieces * CharacterScratchPoses)
+			m_Scratch.resize(pieces * CharacterScratchPoses);
+		const auto pose = [&](std::uint32_t piece) noexcept
+		{
+			const auto scratch = std::span(m_Scratch).subspan(piece * CharacterScratchPoses, CharacterScratchPoses);
+			// The graphs' pieces come first, so the workers start on them.
+			const bool graphs = piece < graphPieces;
+			const auto size = graphs ? GraphChunk : Chunk;
+			const auto first = (graphs ? piece : piece - graphPieces) * size;
+			const auto last = std::min(first + size, graphs ? m_Graphed.size() : m_Characters.size());
+			for (auto at = first; at < last; ++at)
+			{
+				const auto& character = m_Characters[graphs ? m_Graphed[at] : at];
+				const auto& request = character.Request;
+				if (!request.Skeleton || (request.Graph != nullptr) != graphs)
+					continue;
+				const auto joints = std::span(m_Joints).subspan(character.FirstJoint, (*request.Skeleton)->Joints.size());
+				// A graph's states play through the graph; one clip, from its kept places of the held joints; a fade, from the
+				// chain's own samples.
+				if (graphs)
+					PoseCharacter(request, scratch, joints);
+				else if (character.Play && !character.Play->Held.empty() && (!character.FadePlay || request.Weight >= 1.0f))
+					PlayHeld(*character.Play, request.Time, request.InPlace, joints);
+				else
+					PoseChain(character, scratch, joints);
+			}
+		};
+		if (workers && pieces > 1)
+			workers->ParallelFor(static_cast<std::uint32_t>(pieces), pose);
+		else
+			for (std::uint32_t piece = 0; piece < pieces; ++piece)
+				pose(piece);
+	}
+
 	void Attachments::Step(Scene& scene, ECS::Registry& registry, JobSystem* workers, bool onlyNew)
 	{
 		if (registry.Count<ECS::JointAttachmentComponent>() == 0 && registry.Count<ECS::JointPlaceComponent>() == 0)
@@ -907,6 +944,9 @@ namespace Raven
 			if (m_Stepping == 0)
 				return;
 		}
+		// Units that fall or arrive change the attachments, but seldom bring one the step places.
+		if (onlyNew && !AnyNew(registry))
+			return;
 		if (!Prepare(scene, registry))
 		{
 			Rebuild(scene, registry);
@@ -915,31 +955,7 @@ namespace Raven
 		if (onlyNew)
 			OnlyNew(registry);
 
-		const auto count = m_Characters.size();
-		const auto chunks = (count + Chunk - 1) / Chunk;
-		// It grows here, so the workers never allocate.
-		if (m_Scratch.size() < chunks * CharacterScratchPoses)
-			m_Scratch.resize(chunks * CharacterScratchPoses);
-		InPieces(workers, count, Chunk, [&](std::uint32_t chunk, std::size_t begin, std::size_t end) noexcept
-		{
-			const auto scratch = std::span(m_Scratch).subspan(chunk * CharacterScratchPoses, CharacterScratchPoses);
-			for (auto index = begin; index < end; ++index)
-			{
-				const auto& character = m_Characters[index];
-				if (!character.Request.Skeleton)
-					continue;
-				const auto joints = std::span(m_Joints).subspan(character.FirstJoint, (*character.Request.Skeleton)->Joints.size());
-				// A graph's states play through the graph; one clip, from its kept places of the held joints; a fade, from the
-				// chain's own samples.
-				const auto& request = character.Request;
-				if (request.Graph)
-					PoseCharacter(request, scratch, joints);
-				else if (character.Play && !character.Play->Held.empty() && (!character.FadePlay || request.Weight >= 1.0f))
-					PlayHeld(*character.Play, request.Time, request.InPlace, joints);
-				else
-					PoseChain(character, scratch, joints);
-			}
-		});
+		PoseOnStep(workers);
 
 		const auto places = registry.GetPool(ECS::ComponentTraits<ECS::JointPlaceComponent>::Info);
 		const auto tick = registry.GetChangeTick();

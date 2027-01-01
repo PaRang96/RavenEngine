@@ -15,6 +15,8 @@
 #include <format>
 #include <new>
 #include <span>
+#include <thread>
+#include <utility>
 
 namespace Raven::Physics
 {
@@ -146,11 +148,18 @@ namespace Raven::Physics
 		}
 	}
 
-	void CrowdMovers::Near::Build(std::vector<Body>& bodies, float cellSize)
+	void CrowdMovers::Near::Reserve(std::size_t count, float cellSize)
 	{
 		CellSize = cellSize;
-		const auto buckets = std::bit_ceil(std::max<std::uint32_t>(64, static_cast<std::uint32_t>(bodies.size()) * 2));
+		const auto buckets = std::bit_ceil(std::max<std::uint32_t>(64, static_cast<std::uint32_t>(count) * 2));
 		Mask = buckets - 1;
+		Starts.resize(std::size_t{ buckets } + 2);
+		Layers.resize(buckets);
+		Sorted.resize(count);
+	}
+
+	void CrowdMovers::Near::Fill(std::vector<Body>& bodies) noexcept
+	{
 		// On one thread: 10,000 bodies take about as long as waking the workers.
 		std::uint32_t next = 0;
 		for (auto& body : bodies)
@@ -161,8 +170,8 @@ namespace Raven::Physics
 			body.Bucket = Bucket(body.CellX, body.CellY);
 		}
 		// Counted from the second entry on, so that placing each body leaves Starts right without a second array.
-		Starts.assign(std::size_t{ buckets } + 2, 0);
-		Layers.assign(buckets, 0);
+		std::ranges::fill(Starts, 0u);
+		std::ranges::fill(Layers, 0u);
 		for (const auto& body : bodies)
 		{
 			++Starts[body.Bucket + 2];
@@ -170,13 +179,13 @@ namespace Raven::Physics
 		}
 		for (std::size_t index = 2; index < Starts.size(); ++index)
 			Starts[index] += Starts[index - 1];
-		Sorted.resize(bodies.size());
 		for (const auto& body : bodies)
 			Sorted[Starts[body.Bucket + 1]++] = body;
 	}
 
 	void CrowdMovers::Clear() noexcept
 	{
+		JoinQueries();
 		m_Members.clear();
 		m_IsMember.clear();
 		m_Plans.clear();
@@ -184,6 +193,7 @@ namespace Raven::Physics
 		m_After.clear();
 		m_ObstacleEntities.clear();
 		m_QueriesBuilt = false;
+		m_Searched = false;
 		m_Paths.Clear();
 		m_Rejected = 0;
 		m_Step = 0;
@@ -667,6 +677,7 @@ namespace Raven::Physics
 	void CrowdMovers::Update(Scene& scene, const Pools& pools, const WalkGrid& grid, bool changed, std::span<const Obstacle> obstacles,
 		float seconds, JobSystem& workers)
 	{
+		JoinQueries();
 		m_QueriesBuilt = false;
 		const auto units = static_cast<std::uint32_t>(m_Members.size());
 		++m_Step;
@@ -693,10 +704,44 @@ namespace Raven::Physics
 		m_Near.Build(m_Before, m_CellSize);
 		ForChunks(workers, units, Chunk, [&](std::uint32_t unit) noexcept { Move(pools, grid, unit, seconds); });
 		m_Paths.StartGrowing(grid, workers);
+		// The game's searches come after the rest of the physics step, so a worker builds their grid meanwhile; only for a
+		// game that searched on the last step, since one that never searches needs no grid.
+		if (!std::exchange(m_Searched, false))
+			return;
+		m_Queries.Reserve(m_After.size(), std::max(m_CellSize, SearchCell));
+		m_QueryWorkers = &workers;
+		m_QueriesPending.store(1, std::memory_order_relaxed);
+		try
+		{
+			workers.Submit([](void* context, std::uint32_t) noexcept
+			{
+				auto& crowd = *static_cast<CrowdMovers*>(context);
+				crowd.m_Queries.Fill(crowd.m_After);
+				// JoinQueries' last look at this object is the count, so nothing here may follow it.
+				crowd.m_QueriesPending.store(0, std::memory_order_release);
+			}, this);
+		}
+		catch (...)
+		{
+			// Not queued: the first search builds the grid itself.
+			m_QueriesPending.store(0, std::memory_order_relaxed);
+			throw;
+		}
+		m_QueriesBuilt = true;
+	}
+
+	void CrowdMovers::JoinQueries() noexcept
+	{
+		// Usually long done: it ran while the step went on. Queued, it runs here.
+		while (m_QueriesPending.load(std::memory_order_acquire) != 0)
+			if (!m_QueryWorkers->RunOne())
+				std::this_thread::yield();
 	}
 
 	void CrowdMovers::BuildQueries()
 	{
+		m_Searched = true;
+		JoinQueries();
 		if (m_QueriesBuilt)
 			return;
 		m_Queries.Build(m_After, std::max(m_CellSize, SearchCell));

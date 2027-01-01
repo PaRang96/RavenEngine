@@ -164,4 +164,37 @@ namespace Raven
 			pose.Rotation = Nlerp(pose.Rotation, target.Rotation, weight);
 		}
 	}
+
+	std::pair<std::size_t, float> SampleInterval(const AnimationClip& clip, std::size_t frames, float time, float rate) noexcept
+	{
+		if (frames < 2)
+			return { 0, 0.0f };
+		const float length = clip.Compressed.Duration();
+		const float seconds = std::clamp(std::isfinite(time) ? time : 0.0f, 0.0f, length);
+		const float lastStart = (frames - 2) / rate;
+		if (seconds > lastStart && length > lastStart)
+			return { frames - 2, (seconds - lastStart) / (length - lastStart) };
+		const float at = seconds * rate;
+		const auto frame = std::min(static_cast<std::size_t>(at), frames - 2);
+		return { frame, at - static_cast<float>(frame) };
+	}
+
+	void SampleKept(const AnimationClip& clip, const ClipBinding& binding, KeptSamples kept, float time,
+		std::span<JointPose> poses) noexcept
+	{
+		const auto count = kept.Tracks.size();
+		if (count == 0)
+			return;
+		const auto frames = kept.Frames.size() / count;
+		const auto [frame, share] = SampleInterval(clip, frames, time, ClipSampleRate);
+		const auto* from = kept.Frames.data() + frame * count;
+		const auto* to = frames >= 2 ? from + count : from;
+		for (std::size_t index = 0; index < count; ++index)
+		{
+			auto& pose = poses[binding.Targets[kept.Tracks[index]]];
+			pose.Position = from[index].Position + (to[index].Position - from[index].Position) * share;
+			pose.Scale = from[index].Scale + (to[index].Scale - from[index].Scale) * share;
+			pose.Rotation = Nlerp(from[index].Rotation, to[index].Rotation, share);
+		}
+	}
 }

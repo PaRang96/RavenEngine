@@ -1076,4 +1076,4 @@ It also confirmed two robustness fixes: the folder setting is now read as a path
 
 **Not checked:** artist LOD files in a running scene (the project has none yet), the Battle scene's load time on its own, and macOS and Linux, which build the new POSIX file in CI.
 
-**Left as it was:** the "next edit of the asset system" row in `TODO.md`'s code-quality table. It is a batch of about ten earlier findings, including a measurement of Sponza's loading and reloading, and is larger than this step. Layers 1 to 3 edited the asset system without taking it, so when it runs is the owner's call.
+**Left as it was:** the "next edit of the asset system" row in `TODO.md`'s code-quality table. It is a batch of about ten earlier findings, including a measurement of Sponza's loading and reloading, and is larger than this step. Layers 1 to 3 edited the asset system without taking it, so the owner set its time on 2027-01-01: its own step right after M9 closes ("Approve the cleanup batch after M9 closes").

@@ -186,6 +186,8 @@ namespace Raven
 		static void PlayHeld(const BoundClip& bound, float time, bool inPlace, std::span<Mat4> joints) noexcept;
 		// The chain's joints for a character that plays clips without a graph, as PoseCharacter gives them.
 		void PoseChain(const Character& character, std::span<JointPose> scratch, std::span<Mat4> joints) const noexcept;
+		// Poses the joints the step places for every character with a request, on the workers.
+		void PoseOnStep(JobSystem* workers);
 		// The clip `id` and its binding to the rig's chain, once a step.
 		const StepClip& FindStepClip(const Scene& scene, Rig& rig, AssetId id);
 		const BoundGraph* FindGraph(const Scene& scene, Rig& rig, AssetId graph);
@@ -227,6 +229,10 @@ namespace Raven
 		void FindSteps(const Scene& scene, ECS::Registry& registry, JobSystem* workers, bool all);
 		// Before the physics step: leaves out the characters whose attachments all have a place on them already.
 		void OnlyNew(ECS::Registry& registry);
+		// Whether an attachment the step places has no place on its character yet; AnyNew, whether any has, or a character
+		// has another skeleton.
+		bool IsNew(const ECS::Detail::PoolView& places, const Attached& attached) const noexcept;
+		bool AnyNew(ECS::Registry& registry) const noexcept;
 		// Gives every attachment a JointPlaceComponent, and puts those without an attachment back.
 		void MatchPlaces(const Scene& scene, ECS::Registry& registry);
 
@@ -283,6 +289,8 @@ namespace Raven
 		std::vector<std::uint8_t> m_Wanted;
 		std::vector<StepClip> m_StepClips;
 		std::vector<JointPose> m_Scratch;
+		// The characters with a request that play a graph, posed in pieces of their own.
+		std::vector<std::uint32_t> m_Graphed;
 		std::vector<Mat4> m_Joints;
 		std::unordered_set<std::uint64_t> m_Reported;
 		std::uint64_t m_Step = 0;

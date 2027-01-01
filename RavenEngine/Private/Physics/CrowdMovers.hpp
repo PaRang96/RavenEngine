@@ -6,6 +6,7 @@
 #include "Raven/ECS/Registry.hpp"
 #include "Raven/Physics/PhysicsQueries.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -56,6 +57,11 @@ namespace Raven::Physics
 			std::uint8_t Layer = 0;
 			ECS::Entity Entity;
 		};
+
+		CrowdMovers() = default;
+		CrowdMovers(const CrowdMovers&) = delete;
+		CrowdMovers& operator=(const CrowdMovers&) = delete;
+		~CrowdMovers() { JoinQueries(); }
 
 		void Clear() noexcept;
 		// Brings the list of units in line with the movers: all of them on a rebuild, otherwise the lifecycle entries
@@ -119,7 +125,15 @@ namespace Raven::Physics
 			float CellSize = 1.0f;
 			std::uint32_t Mask = 0;
 
-			void Build(std::vector<Body>& bodies, float cellSize);
+			void Build(std::vector<Body>& bodies, float cellSize)
+			{
+				Reserve(bodies.size(), cellSize);
+				Fill(bodies);
+			}
+			// Sizes the grid for `count` bodies, so that Fill, which may run on a worker, needs no memory of its own.
+			void Reserve(std::size_t count, float cellSize);
+			// Sorts the bodies into the grid and gives each its index, cell and bucket.
+			void Fill(std::vector<Body>& bodies) noexcept;
 			std::int32_t Cell(float value) const noexcept;
 			std::uint32_t Bucket(std::int32_t x, std::int32_t y) const noexcept;
 			// Calls visit(body) for each body of a cell whose layers are in `layers`.
@@ -174,6 +188,8 @@ namespace Raven::Physics
 		static void Walk(const WalkGrid& grid, const Body& own, float seconds, Motion& motion) noexcept;
 		static void Settle(const WalkGrid& grid, const Body& own, bool onGround, float gravityScale, float seconds, Motion& motion) noexcept;
 		void BuildQueries();
+		// Waits for the search grid a worker builds after a step, before anything reads or changes m_After.
+		void JoinQueries() noexcept;
 
 		// In persistent-ID order.
 		std::vector<Member> m_Members;
@@ -188,6 +204,11 @@ namespace Raven::Physics
 		Near m_Near;
 		Near m_Queries;
 		bool m_QueriesBuilt = false;
+		// Whether a search came since the last step.
+		bool m_Searched = false;
+		// 1 while a worker builds m_Queries from m_After, on m_QueryWorkers.
+		std::atomic<std::uint32_t> m_QueriesPending{ 0 };
+		JobSystem* m_QueryWorkers = nullptr;
 		float m_CellSize = 0.0f;
 		GroupPaths m_Paths;
 		// This step's goal places and their fields.

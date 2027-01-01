@@ -22,6 +22,8 @@ namespace Raven
 	{
 		// Characters go to the workers in runs, a few per thread, as poses do.
 		constexpr std::uint32_t RunsPerThread = 4;
+		// Palette matrices one worker poses at a time, at most, unless one mesh has more: about 20 µs of work.
+		constexpr std::uint32_t PieceMatrices = 1024;
 
 		std::uint64_t HashPlacement(const Mat4& matrix) noexcept
 		{
@@ -191,10 +193,11 @@ namespace Raven
 		std::erase_if(run.Wears, [](const Wear& wear) { return !wear.Mesh.Bound->Result; });
 	}
 
-	void SkinnedMeshes::Pose(const Run& run, std::uint32_t firstMesh, std::uint32_t firstMatrix, SkinFrame& frame) const noexcept
+	void SkinnedMeshes::Pose(std::span<const Job> jobs, std::uint32_t firstMesh, std::uint32_t firstMatrix, SkinFrame& frame)
+		const noexcept
 	{
 		auto index = firstMesh;
-		for (const auto& job : run.Jobs)
+		for (const auto& job : jobs)
 		{
 			auto& mesh = frame.Meshes[index];
 			mesh = { job.Entity, job.Mesh, firstMatrix, static_cast<std::uint32_t>((*job.Skin)->Palette.size()) };
@@ -336,6 +339,36 @@ namespace Raven
 		}
 	}
 
+	void SkinnedMeshes::CutPosePieces(std::uint32_t runs)
+	{
+		// Runs share out characters, not their matrices: heroes a scene made one after another land in one run, and one
+		// worker would pose their palettes while the others wait.
+		m_PosePieces.clear();
+		for (std::uint32_t index = 0; index < runs; ++index)
+		{
+			const auto& jobs = m_Runs[index].Jobs;
+			auto [mesh, matrix] = m_Starts[index];
+			PosePiece piece{ index, 0, 0, mesh, matrix };
+			std::uint32_t inPiece = 0;
+			for (std::uint32_t job = 0; job < jobs.size(); ++job)
+			{
+				const auto size = static_cast<std::uint32_t>((*jobs[job].Skin)->Palette.size());
+				if (piece.JobCount > 0 && inPiece + size > PieceMatrices)
+				{
+					m_PosePieces.push_back(piece);
+					piece = { index, job, 0, mesh, matrix };
+					inPiece = 0;
+				}
+				++piece.JobCount;
+				++mesh;
+				matrix += size;
+				inPiece += size;
+			}
+			if (piece.JobCount > 0)
+				m_PosePieces.push_back(piece);
+		}
+	}
+
 	void SkinnedMeshes::Update(const Scene& scene, ECS::Registry& registry, const PoseStore& poses, SkinFrame& frame,
 		JobSystem* workers)
 	{
@@ -399,10 +432,17 @@ namespace Raven
 		std::erase_if(m_Bindings, [](const auto& entry) { return !entry.second.Used; });
 		frame.Meshes.resize(meshes);
 		frame.Matrices.resize(matrices);
-		each([&](std::uint32_t index) noexcept
+		CutPosePieces(runs);
+		const auto pose = [&](std::uint32_t index) noexcept
 		{
-			Pose(m_Runs[index], m_Starts[index].first, m_Starts[index].second, frame);
-		});
+			const auto& piece = m_PosePieces[index];
+			Pose(std::span(m_Runs[piece.Run].Jobs).subspan(piece.FirstJob, piece.JobCount), piece.FirstMesh, piece.FirstMatrix, frame);
+		};
+		if (workers && m_PosePieces.size() > 1)
+			workers->ParallelFor(static_cast<std::uint32_t>(m_PosePieces.size()), pose);
+		else
+			for (std::uint32_t index = 0; index < m_PosePieces.size(); ++index)
+				pose(index);
 		Share(std::span(m_Runs).first(runs), frame);
 	}
 }

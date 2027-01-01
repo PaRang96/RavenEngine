@@ -307,9 +307,51 @@ No difference beyond noise. The field's CPU time swings by a third between runs 
 
 **Checks.** Debug and Release build without warnings; 23 of 23 CPU tests in both, the GPU test, the 3D smoke test and every check of `Test-Editor.py` in Release; Clang on the changed files; a player's package of the scene; on screen, a dodge into a wall stops there.
 
+**Re-checked on 2027-01-01**, after Crowds' CR5–CR9 and LOD layers 1–3, before the joint review (`Benchmark3D.py characters`, GPU at 1,635 MHz at the end): decision 1's scene at 144.7 FPS, whole frame 5.64 / 13.97 / 14.52 ms (typical, slow frames, slowest 1%), animation on the CPU 0.41 / 0.58 / 0.73 ms, skinning on the GPU 0.37 / 0.39 / 0.44 ms, and 5,000 graphs adding 0.20 / 0.23 ms to a step: every limit still holds. The same 50 in the battle, run without the battle's frame cap, read 10.4 / 12.6 / 13.6 ms for the whole frame, with the CPU's simulation at 4.2 / 6.4 ms and animation at 2.3 / 2.9 ms; the CPU's rows read high there, because a GPU drawing as fast as it can takes the CPU's power (the battle's 75 FPS cap, `docs/CrowdsDesign.md`). At the cap they read 7.27 ms for the CPU's whole frame on slow frames, with simulation at 3.65 and animation at 1.71 ms. Section 13 brings them inside the battle's budget.
+
 **Known limits**
 
 - The editor has no panel for a component's values, so a joint's name is set in code or in the scene's text.
 - In a crowd only the first layer shows, so a far unit's sword is drawn where its walk holds it, while its hits follow the whole graph.
 - A clip cannot turn a character, and the battle does not use graphs or the sword yet.
 - The sounds were not listened to; the owner's look covers them.
+
+## 13. Heroes inside the battle (2027-01-01)
+
+The owner's joint review (item 2) asked that decision 1 (c)'s 50 detailed characters in the middle of the 5,000-unit battle be held to the battle's CPU budget, not only recorded. `Benchmark3D.py characters` now runs that scene (`Cast-battle`) at the battle's 75 FPS cap, as the battle is measured.
+
+**What the heroes cost.** Against the battle alone in the same view, at the cap: 0.55 ms of physics (each hero's Jolt character and its sword and shield, kinematic sensors that never sleep), 0.50 ms of the step's clips and graphs, and 0.47 ms of the animation row, most of it sampling the heroes' 150-joint graphs and posing their skins.
+
+**What changed**, each giving the same result as before:
+- The step poses a graph character's chain from the chain's samples, decoded once per clip (`SampleKept`, `GraphBinding::Kept`), as a character playing one clip already did, instead of decoding all of the clip's joints. The hand lands within 0.1 mm of where the whole pose puts it (`AnimationGraphTests`).
+- Graph characters get pieces of four on the workers, first in the step's work, instead of sitting together at the end of one piece of 64.
+- Before physics, the attachments step returns at once when no attachment is new and no character changed skeleton, instead of preparing every character.
+- The step marks graph characters as it steps their graphs, so the plain clips no longer look each animator up again.
+- Skins are posed in pieces of about 1,024 matrices, so the heroes' long palettes no longer fall to one worker.
+- The crowd's search grid is built on a worker while the rest of the physics step runs, only when the game searched on the step before.
+
+**Results**, at the cap, GPU at 1,635 MHz and 78 °C at the end (ms, typical / slow frames / slowest 1%):
+
+| Cast-battle | Before | After | Budget |
+| --- | --- | --- | --- |
+| Simulation | — / 3.65 / — | 2.55 / 3.30 / 3.90 | 3.5 |
+| Animation | — / 1.71 / — | 1.30 / 1.69 / 2.16 | 1.0, over |
+| Transforms and render-world sync | | 1.23 / 1.61 / 1.80 | 1.0, over |
+| Preparation and recording | | 0.58 / 0.76 / 1.11 | 1.5 |
+| CPU, whole frame | — / 7.27 / — | 5.78 / 7.06 / 8.19 | 8.0 |
+| Frame | | 14.40 / 15.11 / 15.45 | 16.6 / 20 |
+
+With the heroes the battle now passes its own rule: two rows over, the same two as the battle without heroes (high view 1.51 and 1.82 ms, close view 1.98 and 2.01 ms, on slow frames), and the frame and both whole frames inside. Decision 1's scene (138.3 FPS; animation 0.42 / 0.64 / 0.82 ms, skinning 0.38 / 0.74 / 0.79 ms) still holds every limit. An alternating before-and-after run of the two crowd scenes, three pairs, gave the same step times within 0.05 ms; the 5,000 graphs added 0.21 / 0.30 ms before and 0.23 / 0.34 ms after, against 0.20 / 0.23 ms on a cooler laptop in the morning, so that line reads the laptop's heat (the limit is 0.3). Evidence: `out/benchmark-characters-9p_q2ib6`, `out/benchmark-battle-nan4bfia`.
+
+**Checked:** 900 steps twice of the battle with heroes and of decision 1's scene, with every Knight a hero and with every one in the crowd, all four with identical results; the fighting battle twice over 1,800 ticks (`--repeat-check`); all 24 tests in Debug. An independent review found five problems, all fixed before the measurements above: a skeleton changed in the same step as an attachment was placed a step late; the search grid's job could hang the next step if it failed to queue, and touched its count after the step could free it; two comments; and one function past rule 7's length.
+
+**Left as it is:** the animation row and the transforms row are over in the battle with and without heroes; they are the battle's own rows, recorded at the Crowds exit. Simulation has 0.2 ms to spare on slow frames.
+
+## 14. Joint review (2027-01-01)
+
+The owner held the Characters joint review on 2027-01-01, in three items:
+
+1. **The look** (the two Knights close up, the Characters scene, today's captures): accepted ("Looks decent, i accept it").
+2. **50 detailed characters inside the 5,000-unit battle**: not only recorded but held to the battle's budget ("now i understand, we need to make things better"). Built the same day (section 13).
+3. **The known limits** (section 12): all four accepted for now. Each waits for the step that lifts it: the editor's value panel; far units' first layer alone, which keeps 5,000 units affordable; a clip that turns a character, and graphs and the sword in the battle, after the melee clip and weapon the owner approves to download; and the sounds, which the owner's own check covers.
+

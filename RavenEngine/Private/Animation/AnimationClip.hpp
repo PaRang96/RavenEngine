@@ -8,6 +8,7 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Raven
@@ -69,6 +70,24 @@ namespace Raven
 	// `scratch` holds one per clip joint.
 	RAVEN_API void SampleBound(const AnimationClip& clip, const ClipBinding& binding, float time,
 		std::span<JointPose> scratch, std::span<JointPose> poses);
+
+	// The sample a clip's pose at `time` starts from, and how far it is towards the next, for `frames` samples `rate` a
+	// second and a last one at the clip's end, as CompressedClip::Sample interpolates: between two samples, and over the
+	// last, shorter interval, between the last two.
+	RAVEN_API std::pair<std::size_t, float> SampleInterval(const AnimationClip& clip, std::size_t frames, float time, float rate) noexcept;
+
+	// Some of a clip's tracks decoded once at each of its samples (at ClipSampleRate, then one at its end): per sample,
+	// one pose for each track in Tracks. Empty for a clip that decodes as it plays.
+	struct KeptSamples
+	{
+		std::span<const std::uint16_t> Tracks;
+		std::span<const JointPose> Frames;
+	};
+
+	// The kept tracks' poses at `time`, interpolated between their two samples, put on the joints `binding` gives them:
+	// what SampleBound gives those joints, within rounding, without decoding the clip.
+	RAVEN_API void SampleKept(const AnimationClip& clip, const ClipBinding& binding, KeptSamples kept, float time,
+		std::span<JointPose> poses) noexcept;
 
 	// How far the clip has moved over the ground by `time` seconds (clamped to it), from its start.
 	RAVEN_API Vec3 GroundOffset(const AnimationClip& clip, float time) noexcept;

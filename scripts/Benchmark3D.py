@@ -600,9 +600,11 @@ def run_characters(args, report):
         for name in args.scene or CHARACTERS:
             for case, options, place in cases(display, ["auto-fifo"], trial):
                 directory = report / f"{name}-{case}"
+                # The cast in the battle is held to the battle's budget, so it runs at the battle's frame cap.
+                cap = ["--max-fps", str(BATTLE_MAX_FPS)] if CHARACTERS[name] == BATTLE["middle"] else []
                 row = showcase_profile(executable, directory, name, args.seconds, place,
                                        [*options, "--anti-aliasing", "taa", "--quality", "high", "--sharpening", "0.5", "--gi", "on",
-                                        *render_scale_options("1")], scene=CHARACTERS[name])
+                                        *render_scale_options("1"), *cap], scene=CHARACTERS[name])
                 check(row["render_resolution"] == list(display.pixels), "The scene was not rendered at every pixel")
                 table = characters_table(name, directory, row)
                 steps.setdefault(name, []).append(next(times for label, times, _ in table if label == STEP_ROW))

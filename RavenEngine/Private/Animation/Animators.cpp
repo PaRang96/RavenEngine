@@ -231,36 +231,64 @@ namespace Raven
 			std::vector<Entry> m_Graphs;
 		};
 
-		// A step's characters that play a graph. Returns how many there are.
-		std::size_t StepGraphs(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers, const AssetCatalog* catalog,
-			AnimationEvents* events)
+		// Entities marked by index, so a walk over thousands tests each without finding a pool (docs/CodingRules.md, rule 8).
+		class EntityMarks
 		{
-			// Characters one worker takes at a time.
-			constexpr std::size_t Chunk = 128;
-			struct Playing
+		public:
+			void Add(ECS::Entity entity)
 			{
-				ECS::AnimationGraphComponent* States = nullptr;
-				ECS::AnimatorComponent* Animator = nullptr;
-				std::size_t Graph = 0;
-				ECS::Entity Entity;
-			};
-			struct Sent
+				const auto index = ECS::Detail::EntityAccess::Index(entity);
+				if (index >= m_Marks.size())
+					m_Marks.resize(index + 1, 0);
+				m_Marks[index] = 1;
+				m_Marked.push_back(index);
+			}
+			bool Has(ECS::Entity entity) const noexcept
 			{
-				std::uint32_t Character = 0;
-				std::uint64_t Name = 0;
-			};
-			// Kept for their memory alone.
-			thread_local std::vector<Playing> playing;
-			thread_local std::vector<Sent> sent;
-			thread_local std::vector<std::uint32_t> sentCounts;
+				const auto index = ECS::Detail::EntityAccess::Index(entity);
+				return index < m_Marks.size() && m_Marks[index];
+			}
+			void Clear() noexcept
+			{
+				for (const auto index : m_Marked)
+					m_Marks[index] = 0;
+				m_Marked.clear();
+			}
+
+		private:
+			std::vector<std::uint8_t> m_Marks;
+			std::vector<std::uint32_t> m_Marked;
+		};
+
+		// A character that plays a graph, on one step.
+		struct PlayingGraph
+		{
+			ECS::AnimationGraphComponent* States = nullptr;
+			ECS::AnimatorComponent* Animator = nullptr;
+			std::size_t Graph = 0;
+			ECS::Entity Entity;
+		};
+
+		// An event one of them sent: its index among them, and the event's name.
+		struct SentEvent
+		{
+			std::uint32_t Character = 0;
+			std::uint64_t Name = 0;
+		};
+
+		// The scene's characters that play a loaded graph into `playing`, each scene-owned one marked in `graphed`. Returns
+		// the most events one of them can send in a step.
+		std::size_t FindPlaying(Scene& scene, ECS::Registry& registry, SceneGraphs& graphs, EntityMarks& graphed,
+			std::vector<PlayingGraph>& playing)
+		{
 			playing.clear();
 			std::size_t mostEvents = 0;
-			SceneGraphs graphs(scene, catalog);
 			registry.View<ECS::AnimationGraphComponent, ECS::AnimatorComponent>().Each(
 				[&](ECS::Entity entity, ECS::AnimationGraphComponent& states, ECS::AnimatorComponent& animator)
 			{
 				if (!scene.Owns(entity))
 					return;
+				graphed.Add(entity);
 				const auto index = graphs.Find(states.Graph.Id);
 				const auto* graph = graphs.Get(index).Graph;
 				if (!graph)
@@ -269,9 +297,51 @@ namespace Raven
 				playing.push_back({ &states, &animator, index, entity });
 			});
 			graphs.ReportLateEvents();
+			return mostEvents;
+		}
+
+		// Moves a mover by its graph's clips for the next step, as much as they decide. Only a few move by their clips at any
+		// time, so only they are looked up. A worker marks nothing but its own characters' components as changed.
+		void MoveByClips(ECS::Registry& registry, ECS::Entity entity, const GraphStep& result) noexcept
+		{
+			const auto* place = registry.TryGet<const ECS::TransformComponent>(entity);
+			if (auto* mover = place ? registry.TryGet<ECS::MoverComponent>(entity) : nullptr)
+			{
+				// A mover stands upright, so its heading alone turns it.
+				const float sin = SimulationMath::Sin(place->Rotation.Z), cos = SimulationMath::Cos(place->Rotation.Z);
+				const float x = result.Velocity.X * place->Scale.X, y = result.Velocity.Y * place->Scale.Y;
+				mover->ClipVelocity = { x * cos - y * sin, x * sin + y * cos, 0.0f };
+				mover->ClipShare = result.Share;
+			}
+		}
+
+		// Hands the events the pieces sent to the game: piece by piece, `room` apart, `counts` of them each.
+		void SendEvents(Scene& scene, std::span<const PlayingGraph> all, std::span<const SentEvent> sent,
+			std::span<const std::uint32_t> counts, std::size_t room, AnimationEvents& events)
+		{
+			const auto access = scene.GetAccess();
+			for (std::size_t chunk = 0; chunk < counts.size(); ++chunk)
+				for (const auto& each : sent.subspan(chunk * room, counts[chunk]))
+					events.Events.push_back({ access.GetRef(all[each.Character].Entity), AnimationName(each.Name) });
+			// The registry's order differs between runs. One character's events are already in theirs.
+			std::ranges::stable_sort(events.Events, {}, [](const AnimationEvent& event) { return event.Entity.Id; });
+		}
+
+		// A step's characters that play a graph, each marked in `graphed`. Returns how many there are.
+		std::size_t StepGraphs(Scene& scene, ECS::Registry& registry, float seconds, JobSystem* workers, const AssetCatalog* catalog,
+			AnimationEvents* events, EntityMarks& graphed)
+		{
+			// Characters one worker takes at a time.
+			constexpr std::size_t Chunk = 128;
+			// Kept for their memory alone.
+			thread_local std::vector<PlayingGraph> playing;
+			thread_local std::vector<SentEvent> sent;
+			thread_local std::vector<std::uint32_t> sentCounts;
+			SceneGraphs graphs(scene, catalog);
+			const auto mostEvents = FindPlaying(scene, registry, graphs, graphed, playing);
 			constexpr std::size_t None = ~std::size_t{ 0 };
 			std::atomic<std::size_t> dropped = None;
-			const std::span<const Playing> all = playing;
+			const std::span<const PlayingGraph> all = playing;
 			const auto chunks = static_cast<std::uint32_t>((all.size() + Chunk - 1) / Chunk);
 			// Each piece has room for every event it could send, so the workers never allocate.
 			const auto room = Chunk * mostEvents;
@@ -279,7 +349,7 @@ namespace Raven
 				sent.resize(chunks * room);
 			sentCounts.assign(chunks, 0);
 			// The workers' own thread_local vectors are other ones.
-			const std::span<Sent> toSend = sent;
+			const std::span<SentEvent> toSend = sent;
 			const std::span<std::uint32_t> counts = sentCounts;
 			const auto step = [&](std::uint32_t chunk) noexcept
 			{
@@ -294,19 +364,8 @@ namespace Raven
 						dropped.store(each.Graph, std::memory_order_relaxed);
 					for (const auto name : std::span(result.Events).first(result.EventCount))
 						toSend[next++] = { static_cast<std::uint32_t>(index), name };
-					if (!(result.Share > 0.0f))
-						continue;
-					// Only a few move by their clips at any time, so only they are looked up. A worker marks nothing but its own
-					// characters' components as changed.
-					const auto* place = registry.TryGet<const ECS::TransformComponent>(each.Entity);
-					if (auto* mover = place ? registry.TryGet<ECS::MoverComponent>(each.Entity) : nullptr)
-					{
-						// A mover stands upright, so its heading alone turns it.
-						const float sin = SimulationMath::Sin(place->Rotation.Z), cos = SimulationMath::Cos(place->Rotation.Z);
-						const float x = result.Velocity.X * place->Scale.X, y = result.Velocity.Y * place->Scale.Y;
-						mover->ClipVelocity = { x * cos - y * sin, x * sin + y * cos, 0.0f };
-						mover->ClipShare = result.Share;
-					}
+					if (result.Share > 0.0f)
+						MoveByClips(registry, each.Entity, result);
 				}
 				counts[chunk] = static_cast<std::uint32_t>(next - chunk * room);
 			};
@@ -317,14 +376,8 @@ namespace Raven
 					step(chunk);
 			if (const auto graph = dropped.load(std::memory_order_relaxed); graph != None)
 				graphs.ReportDropped(graph);
-			if (!events)
-				return all.size();
-			const auto access = scene.GetAccess();
-			for (std::uint32_t chunk = 0; chunk < chunks; ++chunk)
-				for (const auto& each : toSend.subspan(chunk * room, counts[chunk]))
-					events->Events.push_back({ access.GetRef(all[each.Character].Entity), AnimationName(each.Name) });
-			// The registry's order differs between runs. One character's events are already in theirs.
-			std::ranges::stable_sort(events->Events, {}, [](const AnimationEvent& event) { return event.Entity.Id; });
+			if (events)
+				SendEvents(scene, all, toSend, counts, room, *events);
 			return all.size();
 		}
 	}
@@ -346,17 +399,22 @@ namespace Raven
 		if (events)
 			events->Events.clear();
 		const bool graphs = registry.Count<ECS::AnimationGraphComponent>() != 0;
+		// Kept for its memory alone.
+		thread_local EntityMarks graphed;
+		graphed.Clear();
 		// Without another animator the walk over them all is spared.
-		if (graphs && StepGraphs(scene, registry, seconds, workers, catalog, events) == registry.Count<ECS::AnimatorComponent>())
+		if (graphs && StepGraphs(scene, registry, seconds, workers, catalog, events, graphed) ==
+			registry.Count<ECS::AnimatorComponent>())
 			return;
 		// Animators one worker takes at a time.
 		constexpr std::uint32_t Chunk = 512;
 		// Kept for its memory alone; the pointers are good until this step's end.
 		thread_local std::vector<ECS::AnimatorComponent*> animators;
 		animators.clear();
+		// A graph's characters were stepped above.
 		registry.View<ECS::AnimatorComponent>().Each([&](ECS::Entity entity, ECS::AnimatorComponent& animator)
 		{
-			if (scene.Owns(entity) && !(graphs && registry.TryGet<const ECS::AnimationGraphComponent>(entity)))
+			if (scene.Owns(entity) && !graphed.Has(entity))
 				animators.push_back(&animator);
 		});
 		const std::span<ECS::AnimatorComponent* const> all = animators;

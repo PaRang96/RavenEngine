@@ -353,6 +353,27 @@ transition Swing -> Rest at end fade 0.1
 				return true;
 			};
 			RAVEN_CHECK(same(JointModelMatrices(skeleton, shown)[hand]));
+			// And from the chain's samples decoded once, as the step plays a graph.
+			std::vector<std::vector<std::uint16_t>> tracks(chained.size());
+			std::vector<std::vector<JointPose>> frames(chained.size());
+			for (std::size_t index = 0; index < chained.size(); ++index)
+			{
+				const auto& clip = loaded.Clips[index].Compressed;
+				for (std::uint16_t track = 0; track < chained[index].Targets.size(); ++track)
+					if (chained[index].Targets[track] != ClipBinding::NoTarget)
+						tracks[index].push_back(track);
+				std::vector<JointPose> decoded(clip.JointCount());
+				const auto count = std::max(clip.FrameCount(), 1u);
+				for (std::uint32_t frame = 0; frame < count; ++frame)
+				{
+					clip.Sample(frame + 1 < count ? frame / ClipSampleRate : clip.Duration(), decoded, chained[index].Wanted);
+					for (const auto track : tracks[index])
+						frames[index].push_back(decoded[track]);
+				}
+				onChain.Kept.push_back({ tracks[index], frames[index] });
+			}
+			RAVEN_CHECK(same(JointModelMatrices(skeleton, shown)[hand]));
+			onChain.Kept.clear();
 			request.Graph = nullptr;
 			request.Clip = &loaded.Clips[3];
 			request.Binding = &chained[3];
