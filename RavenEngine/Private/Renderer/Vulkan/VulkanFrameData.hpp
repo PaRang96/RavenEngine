@@ -45,8 +45,8 @@ namespace Raven
 		Vec4 Shadow;
 		// X: the debug view as bits (VulkanFrameDebugView).
 		Vec4 Debug;
-		// Temporal anti-aliasing (docs/VisualQualityDesign.md, V-C): the previous frame's view-projection
-		// without jitter, for motion vectors.
+		// The previous frame's view-projection without jitter, for temporal anti-aliasing's motion vectors
+		// (docs/VisualQualityDesign.md, V-C) and GI's reuse of the previous frame; this frame's after a camera cut.
 		Mat4 PreviousViewProjection;
 		// X, Y: this frame's sub-pixel jitter in clip space, which ViewProjection includes; Z, W: one over the
 		// render size in pixels.

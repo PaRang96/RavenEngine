@@ -113,6 +113,9 @@ raven_add_shader("ProbeView.frag.hlsl" ps_6_0 PSMain)
 # The probes' light on the view's surfaces (G3).
 raven_add_shader("ProbeLight.comp.hlsl" cs_6_0 CSMain)
 raven_add_shader("Reflections.comp.hlsl" cs_6_0 CSMain)
+# The screen probes of GI's gather (GI-G step 6).
+raven_add_shader("ScreenProbes.comp.hlsl" cs_6_0 CSMain)
+raven_add_shader("ScreenProbeFilter.comp.hlsl" cs_6_0 CSMain)
 foreach(include IN LISTS RAVEN_SHADER_INCLUDES)
     target_sources(RavenCore PRIVATE "${include}")
     set_source_files_properties("${include}" PROPERTIES HEADER_FILE_ONLY TRUE)

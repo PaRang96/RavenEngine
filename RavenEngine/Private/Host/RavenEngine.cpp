@@ -82,6 +82,65 @@ namespace
 		return argv[index];
 	}
 
+	// The graphics options that switch a part of the renderer or replace one of the tier's values, for comparisons.
+	// Returns false when `option` is none of them.
+	template<typename Next>
+	bool ParseRendererSwitch(std::string_view option, const Next& next, PresentationOptions& result)
+	{
+		if (option == "--gi")
+		{
+			const auto state = next("on or off");
+			if (state == "on")
+				result.Renderer.GlobalIllumination = true;
+			else if (state == "off")
+				result.Renderer.GlobalIllumination = false;
+			else
+				throw std::invalid_argument("--gi expects on or off");
+		}
+		else if (option == "--occlusion")
+		{
+			const auto state = next("on or off");
+			if (state == "on")
+				result.Renderer.OcclusionCulling = true;
+			else if (state == "off")
+				result.Renderer.OcclusionCulling = false;
+			else
+				throw std::invalid_argument("--occlusion expects on or off");
+		}
+		else if (option == "--lod-error")
+		{
+			const auto value = ParseFraction(next("pixels from 0 to 100"), 0.0f, 100.0f);
+			if (!value)
+				throw std::invalid_argument("--lod-error expects pixels from 0 (every mesh in full) to 100");
+			result.Renderer.LodError = *value;
+		}
+		else if (option == "--screen-probes")
+		{
+			const auto expected = std::to_string(RendererConfig::MinScreenProbeTile) + " to " +
+				std::to_string(RendererConfig::MaxScreenProbeTile) + " pixels in steps of " +
+				std::to_string(RendererConfig::ScreenProbeTileStep) + ", or off";
+			const auto tile = next(expected.c_str());
+			const auto value = ParseFraction(tile, static_cast<float>(RendererConfig::MinScreenProbeTile),
+				static_cast<float>(RendererConfig::MaxScreenProbeTile));
+			const auto whole = value ? static_cast<std::uint32_t>(*value) : 0u;
+			if (tile == "off")
+				result.Renderer.ScreenProbeTile = 0u;
+			else if (value && *value == static_cast<float>(whole) && RendererConfig::IsScreenProbeTile(whole))
+				result.Renderer.ScreenProbeTile = whole;
+			else
+				throw std::invalid_argument("--screen-probes expects " + expected);
+		}
+		else if (option == "--hero-pixels")
+		{
+			result.HeroPixels = ParseFraction(next("pixels from 0 to 10000"), 0.0f, 10000.0f);
+			if (!result.HeroPixels)
+				throw std::invalid_argument("--hero-pixels expects pixels from 0 (every character has its own pose) to 10000");
+		}
+		else
+			return false;
+		return true;
+	}
+
 	// The options that choose how the scene looks. Returns false when `option` is none of them.
 	bool ParseGraphicsOption(std::string_view option, int argc, char* argv[], int& index, PresentationOptions& result)
 	{
@@ -130,41 +189,8 @@ namespace
 				throw std::invalid_argument("--quality expects low, medium or high");
 			result.QualityGiven = true;
 		}
-		else if (option == "--gi")
-		{
-			const auto state = next("on or off");
-			if (state == "on")
-				result.Renderer.GlobalIllumination = true;
-			else if (state == "off")
-				result.Renderer.GlobalIllumination = false;
-			else
-				throw std::invalid_argument("--gi expects on or off");
-		}
-		else if (option == "--occlusion")
-		{
-			const auto state = next("on or off");
-			if (state == "on")
-				result.Renderer.OcclusionCulling = true;
-			else if (state == "off")
-				result.Renderer.OcclusionCulling = false;
-			else
-				throw std::invalid_argument("--occlusion expects on or off");
-		}
-		else if (option == "--lod-error")
-		{
-			const auto value = ParseFraction(next("pixels from 0 to 100"), 0.0f, 100.0f);
-			if (!value)
-				throw std::invalid_argument("--lod-error expects pixels from 0 (every mesh in full) to 100");
-			result.Renderer.LodError = *value;
-		}
-		else if (option == "--hero-pixels")
-		{
-			result.HeroPixels = ParseFraction(next("pixels from 0 to 10000"), 0.0f, 10000.0f);
-			if (!result.HeroPixels)
-				throw std::invalid_argument("--hero-pixels expects pixels from 0 (every character has its own pose) to 10000");
-		}
 		else
-			return false;
+			return ParseRendererSwitch(option, next, result);
 		return true;
 	}
 
@@ -338,7 +364,7 @@ namespace
 
 	constexpr std::string_view Usage = "Usage: RavenEngine [--game <Name>] [--scene <UUID>] [--no-watch] [--language <tag>] [--no-warning-panel] [--seed <n>] "
 		"[--present fifo|mailbox|immediate] [--max-fps <rate>] [--gpu discrete|integrated] [--anti-aliasing taa|smaa|none] "
-		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--occlusion on|off] [--lod-error <pixels>] [--hero-pixels <pixels>] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
+		"[--sharpening <0-1>] [--render-scale auto|<0.5-1>] [--quality low|medium|high] [--gi on|off] [--occlusion on|off] [--lod-error <pixels>] [--screen-probes <pixels>|off] [--hero-pixels <pixels>] [--borderless <x> <y> <width> <height>] [--determinism-check [ticks]] "
 		"[--edit] [--edit-check [frames]] [--ui-probe] [--view-rect <x> <y> <width> <height>] [--user-settings <folder>] "
 		"[--<game option>...]";
 }

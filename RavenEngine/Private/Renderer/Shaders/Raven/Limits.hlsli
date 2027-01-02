@@ -168,6 +168,16 @@
 // The blend pass's group: one probe's distance texels.
 #define RAVEN_PROBE_BLEND_GROUP 256
 
+// The texels each screen probe of GI's gather keeps in a row of the probes' image (docs/GlobalIlluminationDesign.md,
+// GI-G step 6, ScreenProbes.hlsli).
+#define RAVEN_SCREEN_PROBE_TEXELS 4
+// The candidate pixels across and down each screen probe's tile, and its rays, one in each cell of the same split of
+// the hemisphere (ScreenProbes.hlsli, ScreenProbes.comp.hlsl). RendererConfig::ScreenProbeTileStep is a multiple of both.
+#define RAVEN_SCREEN_PROBE_COLUMNS 8
+#define RAVEN_SCREEN_PROBE_ROWS 4
+// The low bits of the trace's ranking word that hold a candidate's cell (ScreenProbes.comp.hlsl): every cell fits them.
+#define RAVEN_SCREEN_PROBE_CELL_BITS 8
+
 // Material record flag bits (GpuMaterialLit, GpuMaterialCutout in Renderer/RenderWorldState.hpp).
 #define RAVEN_MATERIAL_LIT 1
 #define RAVEN_MATERIAL_CUTOUT 2

@@ -102,17 +102,23 @@ namespace Raven
 		};
 		static_assert(sizeof(ViewConstants) == 80);
 
-		// The passes on the view's surfaces (ReducedSurface.hlsli): the probes' light on them (G3) and their reflections
-		// (G5).
+		// The passes on the view's surfaces (ReducedSurface.hlsli): the probes' light on them (G3), their reflections (G5),
+		// and the screen probes' rays and their filter, whose probes the light pass spreads over them (GI-G step 6,
+		// ScreenProbes.hlsli).
 		enum class SurfacePass : std::uint8_t
 		{
 			Light,
 			Reflections,
+			ScreenProbes,
+			ScreenProbeFilter,
 		};
-		static constexpr std::size_t SurfacePasses = 2;
-		// Their push constants: from clip space to world space, jitter included, the scene depth's bindless element and
-		// its size, a count of frames, which turns the reflections' rays, and the previous frame's lit image, which the
-		// reflections reuse where it shows what their rays hit (0 where it shows another view or none).
+		static constexpr std::size_t SurfacePasses = 4;
+		// Their push constants (ReducedSurfaceConstants): from clip space to world space, jitter included, the scene
+		// depth's bindless element and its size, a count of frames, which turns the traced rays, and the previous frame's
+		// lit image, which the traced passes reuse where it shows what their rays hit (0 where the previous frame showed
+		// another view, or none). With the gather: the screen probes' image the pass reads (the filter's input, the light
+		// pass's filtered probes), the light pass's previous light and depth, its history (0 for none), and the probes'
+		// tile side in pixels, for the passes that place or read them.
 		struct SurfaceConstants
 		{
 			Mat4 ClipToWorld;
@@ -121,13 +127,40 @@ namespace Raven
 			std::uint32_t Height = 0;
 			std::uint32_t Frame = 0;
 			std::uint32_t Previous = 0;
+			std::uint32_t Probes = 0;
+			std::uint32_t History = 0;
+			std::uint32_t PreviousDepth = 0;
+			std::uint32_t Tile = 0;
 			std::array<std::uint32_t, 3> Padding{};
 		};
-		static_assert(sizeof(SurfaceConstants) == 96);
-		// Both passes' groups are 8 x 8 threads. The light pass's each read the probes at one texel of every second and
-		// write the 14 x 14 texels between those reads (ProbeLight.comp.hlsl); the reflections' write a texel each.
+		static_assert(sizeof(SurfaceConstants) == 112);
+		// The light pass's, the reflections' and the filter's groups are 8 x 8 threads. The light pass's each read the
+		// probes at one texel of every second and write the 14 x 14 texels between those reads (ProbeLight.comp.hlsl);
+		// the reflections' write a texel each; the filter's a probe each. The screen probes' groups are a probe each, a
+		// thread per ray, and write the probe's ScreenProbeTexels texels in a row.
 		static constexpr std::uint32_t SurfaceGroupSide = 8;
 		static constexpr std::uint32_t LightGroupTexels = 2 * (SurfaceGroupSide - 1);
+		static constexpr std::uint32_t ScreenProbeRays = RAVEN_SCREEN_PROBE_COLUMNS * RAVEN_SCREEN_PROBE_ROWS;
+		static constexpr std::uint32_t ScreenProbeTexels = RAVEN_SCREEN_PROBE_TEXELS;
+		// What each surface pass is, by SurfacePass: its layout's name, whether it traces the voxel copy (bound at set
+		// 3), its group's threads and the texels one group writes across and down.
+		struct SurfacePassShape
+		{
+			const char* Name;
+			bool Traces;
+			std::array<std::uint32_t, 2> Threads;
+			std::array<std::uint32_t, 2> Texels;
+		};
+		static constexpr std::array<SurfacePassShape, SurfacePasses> SurfacePassShapes{ {
+			{ "probe light", false, { SurfaceGroupSide, SurfaceGroupSide }, { LightGroupTexels, LightGroupTexels } },
+			{ "reflections", true, { SurfaceGroupSide, SurfaceGroupSide }, { SurfaceGroupSide, SurfaceGroupSide } },
+			{ "screen probes", true, { ScreenProbeRays, 1 }, { ScreenProbeTexels, 1 } },
+			{ "screen probe filter", false, { SurfaceGroupSide, SurfaceGroupSide },
+				{ SurfaceGroupSide * ScreenProbeTexels, SurfaceGroupSide } } } };
+		static constexpr const SurfacePassShape& ShapeOf(SurfacePass pass) noexcept
+		{
+			return SurfacePassShapes[static_cast<std::size_t>(pass)];
+		}
 
 		struct Programs
 		{
@@ -136,9 +169,12 @@ namespace Raven
 			// The full-screen triangle (ToneMap.vert.hlsl) and the probe view's spheres.
 			std::span<const std::uint32_t> ViewVertex;
 			std::span<const std::uint32_t> ViewFragment;
-			// The probes' light on the view's surfaces (G3), and their reflections (G5).
+			// The probes' light on the view's surfaces (G3), their reflections (G5), and the screen probes' rays and
+			// filter (GI-G step 6), in SurfacePass's order.
 			std::span<const std::uint32_t> Light;
 			std::span<const std::uint32_t> Reflections;
+			std::span<const std::uint32_t> ScreenProbes;
+			std::span<const std::uint32_t> ScreenProbeFilter;
 		};
 
 		// What a frame keeps and updates.

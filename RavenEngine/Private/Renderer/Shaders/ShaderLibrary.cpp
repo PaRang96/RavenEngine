@@ -92,6 +92,8 @@ namespace Raven
 			{ ShaderProgram::ProbeViewFragment, "ProbeView.frag.hlsl", "ps_6_0", "PSMain", Group::Probes },
 			{ ShaderProgram::ProbeLight, "ProbeLight.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 			{ ShaderProgram::Reflections, "Reflections.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ScreenProbes, "ScreenProbes.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
+			{ ShaderProgram::ScreenProbeFilter, "ScreenProbeFilter.comp.hlsl", "cs_6_0", "CSMain", Group::Probes },
 		} };
 
 		consteval bool ProgramsInOrder()

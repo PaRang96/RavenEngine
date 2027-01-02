@@ -1,8 +1,9 @@
-// The view's surfaces as the passes at ambient occlusion's reduced size see them (docs/GlobalIlluminationDesign.md, G3,
-// G5; ProbeLight.comp.hlsl, Reflections.comp.hlsl): each texel stands for the top-left pixel of its block, as ambient
-// occlusion's do, so the scene pass weighs them all by the same depths when it upsamples them (RavenReducedLighting).
-// The surface and its normal are rebuilt from the depth prepass, without the normal map. Include after the frame
-// uniform.
+// The view's surfaces as the passes on them see them (docs/GlobalIlluminationDesign.md, G3, G5, GI-G step 6). The light
+// pass and the reflections run at ambient occlusion's reduced size (ProbeLight.comp.hlsl, Reflections.comp.hlsl): each
+// texel stands for the top-left pixel of its block, as ambient occlusion's do, so the scene pass weighs them all by the
+// same depths when it upsamples them (RavenReducedLighting). The screen probes and their filter read full-resolution
+// pixels (SurfaceAtPixel; ScreenProbes.comp.hlsl, ScreenProbeFilter.comp.hlsl). The surface and its normal are rebuilt
+// from the depth prepass, without the normal map. Include after the frame uniform.
 #ifndef RAVEN_REDUCED_SURFACE_HLSLI
 #define RAVEN_REDUCED_SURFACE_HLSLI
 
@@ -15,10 +16,17 @@ struct ReducedSurfaceConstants
 	uint Depth;
 	uint Width;
 	uint Height;
-	// A count of frames, which turns the reflections' rays, and the previous frame's lit image, which the reflections reuse
-	// (0 for none).
+	// A count of frames, which turns the traced rays, and the previous frame's lit image, which the traced passes reuse
+	// where it shows what their rays hit (0 for none).
 	uint Frame;
 	uint Previous;
+	// The screen-probe gather's (GI-G step 6, ScreenProbes.hlsli): the probes' image that the pass reads (the filter's
+	// input, or its output for the light pass), the previous frame's light and depth, which the light pass keeps as
+	// history (0 for none), and the pixels along each side of a probe's tile, for the passes that place or read probes.
+	uint Probes;
+	uint History;
+	uint PreviousDepth;
+	uint Tile;
 	uint3 Padding;
 };
 [[vk::push_constant]] ReducedSurfaceConstants Constants;
@@ -71,10 +79,10 @@ struct ReducedSurface
 	float Distance;
 };
 
-ReducedSurface ReducedSurfaceAt(int2 texel, int block)
+// The surface at a full-resolution pixel, its normal from the depths step pixels away.
+ReducedSurface SurfaceAtPixel(int2 pixel, int step)
 {
 	ReducedSurface surface;
-	const int2 pixel = texel * block;
 	const float depth = DepthAt(pixel);
 	surface.Found = depth != 0.0;
 	surface.Position = 0.0;
@@ -87,13 +95,41 @@ ReducedSurface ReducedSurfaceAt(int2 texel, int block)
 	const float3 fromViewer = surface.Position - RavenSeenFrom(RavenFrameData, surface.Position);
 	surface.Distance = length(fromViewer);
 	surface.ToViewer = -fromViewer / max(surface.Distance, 1.0e-6);
-	const float3 across = SurfaceStep(pixel, int2(block, 0), depth, surface.Position);
-	const float3 down = SurfaceStep(pixel, int2(0, block), depth, surface.Position);
+	const float3 across = SurfaceStep(pixel, int2(step, 0), depth, surface.Position);
+	const float3 down = SurfaceStep(pixel, int2(0, step), depth, surface.Position);
 	float3 normal = cross(across, down);
 	const float length2 = dot(normal, normal);
 	normal = length2 > 1.0e-20 ? normal * rsqrt(length2) : surface.ToViewer;
 	surface.Normal = dot(normal, surface.ToViewer) < 0.0 ? -normal : normal;
 	return surface;
+}
+
+ReducedSurface ReducedSurfaceAt(int2 texel, int block)
+{
+	return SurfaceAtPixel(texel * block, block);
+}
+
+// A point's place in this frame's view and in the previous frame's, in clip space.
+float4 ClipOf(float3 position)
+{
+	return RavenFrameData.ViewProjection[0] * position.x + RavenFrameData.ViewProjection[1] * position.y +
+		RavenFrameData.ViewProjection[2] * position.z + RavenFrameData.ViewProjection[3];
+}
+float4 PreviousClipOf(float3 position)
+{
+	return RavenFrameData.PreviousViewProjection[0] * position.x + RavenFrameData.PreviousViewProjection[1] * position.y +
+		RavenFrameData.PreviousViewProjection[2] * position.z + RavenFrameData.PreviousViewProjection[3];
+}
+
+// An integer hash (Wang's), from which the traced passes turn their rays each frame.
+uint SurfaceHash(uint value)
+{
+	value = (value ^ 61u) ^ (value >> 16);
+	value *= 9u;
+	value ^= value >> 4;
+	value *= 0x27d4eb2du;
+	value ^= value >> 15;
+	return value;
 }
 
 #endif

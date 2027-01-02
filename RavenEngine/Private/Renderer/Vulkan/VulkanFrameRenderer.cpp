@@ -491,6 +491,7 @@ namespace Raven
 			m_Timeline.Wait(frame.Submitted);
 		m_SceneArea = sceneArea;
 		m_RenderExtent = renderExtent;
+		ForgetDrawnDepth();
 		// Dropped first, so the old and the new images never take memory together.
 		m_Graph.reset();
 		m_GraphFrames = 0;
@@ -519,6 +520,12 @@ namespace Raven
 			m_Ambient.BindTargets(slot, graph.GetView(m_AmbientTraced, slot), graph.GetView(m_AmbientBlurred, slot));
 			m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::Light, slot, graph.GetView(m_ProbeLight, slot));
 			m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::Reflections, slot, graph.GetView(m_Reflections, slot));
+			if (m_ScreenProbes != 0)
+			{
+				m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::ScreenProbes, slot, graph.GetView(m_ScreenProbes, slot));
+				m_Probes.BindSurfaceTarget(VulkanProbes::SurfacePass::ScreenProbeFilter, slot,
+					graph.GetView(m_FilteredProbes, slot));
+			}
 			std::array<VkImageView, VulkanBloom::MaxLevels> levels{};
 			for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
 				levels[level] = graph.GetView(m_BloomLevels[level], slot);
@@ -560,6 +567,17 @@ namespace Raven
 		m_ProbeLight = graph.AddImage({ "Probe light", AmbientFormat, {}, m_Quality.AmbientDivisor });
 		// And the glossy reflections (G5).
 		m_Reflections = graph.AddImage({ "Reflections", AmbientFormat, {}, m_Quality.AmbientDivisor * m_Quality.ReflectionScale });
+		// And the screen probes where the tier gathers (GI-G step 6): a row of four texels for each tile of the render
+		// size, as traced and as filtered.
+		m_ScreenProbes = 0;
+		m_FilteredProbes = 0;
+		if (const auto tile = m_Quality.ScreenProbeTile; tile != 0)
+		{
+			const VkExtent2D probes{ (m_RenderExtent.width + tile - 1) / tile * VulkanProbes::ScreenProbeTexels,
+				(m_RenderExtent.height + tile - 1) / tile };
+			m_ScreenProbes = graph.AddImage({ "Screen probes", AmbientFormat, probes });
+			m_FilteredProbes = graph.AddImage({ "Filtered screen probes", AmbientFormat, probes });
+		}
 		// Bloom's chain, each level half the size of the one before (V8), as many levels as the tier has (V10).
 		m_BloomLevels.resize(m_Quality.BloomLevels);
 		for (std::size_t level = 0; level < m_BloomLevels.size(); ++level)
@@ -662,20 +680,7 @@ namespace Raven
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientTrace(context); }, { m_AmbientTraced } });
 		graph.AddPass({ "Ambient occlusion blur", {}, std::nullopt, false, { { m_AmbientTraced, RenderImageRead::Compute } },
 			[this](const VulkanRenderGraph::PassContext& context) { RecordAmbientBlur(context); }, { m_AmbientBlurred } });
-		// The probes' light on the surfaces in the depth, at the same reduced size (G3).
-		graph.AddPass({ "Probe light", {}, std::nullopt, false, { { m_SceneDepth, RenderImageRead::Compute } },
-			[this](const VulkanRenderGraph::PassContext& context)
-			{
-				RecordSurfacePass(context, VulkanProbes::SurfacePass::Light);
-			}, { m_ProbeLight } });
-		// The glossy reflections of the same surfaces, traced through the voxel copy (G5).
-		graph.AddPass({ "Reflections", {}, std::nullopt, false,
-			{ { m_SceneDepth, RenderImageRead::Compute }, { m_SceneColor, RenderImageRead::ComputePrevious },
-				{ m_ShadowAtlas, RenderImageRead::Compute } },
-			[this](const VulkanRenderGraph::PassContext& context)
-			{
-				RecordSurfacePass(context, VulkanProbes::SurfacePass::Reflections);
-			}, { m_Reflections } });
+		AddSurfacePasses();
 		VulkanRenderGraph::Attachment depth{ m_SceneDepth, VK_ATTACHMENT_LOAD_OP_LOAD, {} };
 		// Surfaces that write no motion leave it to the camera (RavenCameraMotion).
 		VulkanRenderGraph::Attachment motion{ m_SceneMotion, VK_ATTACHMENT_LOAD_OP_CLEAR, {} };
@@ -705,6 +710,36 @@ namespace Raven
 				m_DepthRange.Record(context.Commands, context.Slot, m_Recording.Bindless,
 					{ m_Graph->GetBindlessElement(m_SceneDepth, context.Slot), m_RenderExtent.width, m_RenderExtent.height, 0 });
 			} });
+	}
+
+	// The probes' light on the surfaces in the depth, at ambient occlusion's size (G3): with the gather, the screen
+	// probes' rays and their filter first, then their light with the previous frame's as history (GI-G step 6). Then
+	// the glossy reflections of the same surfaces, traced through the voxel copy (G5).
+	void VulkanFrameRenderer::AddSurfacePasses()
+	{
+		using Pass = VulkanProbes::SurfacePass;
+		auto& graph = *m_Graph;
+		const auto add = [&](const char* name, Pass pass, std::vector<std::pair<VulkanRenderGraph::ImageId,
+			RenderImageRead>> reads, VulkanRenderGraph::ImageId target)
+		{
+			graph.AddPass({ name, {}, std::nullopt, false, std::move(reads),
+				[this, pass](const VulkanRenderGraph::PassContext& context) { RecordSurfacePass(context, pass); }, { target } });
+		};
+		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> depth{ m_SceneDepth, RenderImageRead::Compute };
+		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> previousColor{ m_SceneColor,
+			RenderImageRead::ComputePrevious };
+		const std::pair<VulkanRenderGraph::ImageId, RenderImageRead> shadows{ m_ShadowAtlas, RenderImageRead::Compute };
+		std::vector<std::pair<VulkanRenderGraph::ImageId, RenderImageRead>> lightReads{ depth };
+		if (m_ScreenProbes != 0)
+		{
+			add("Screen probes", Pass::ScreenProbes, { depth, previousColor, shadows }, m_ScreenProbes);
+			add("Screen probe filter", Pass::ScreenProbeFilter, { depth, { m_ScreenProbes, RenderImageRead::Compute } },
+				m_FilteredProbes);
+			lightReads.insert(lightReads.end(), { { m_FilteredProbes, RenderImageRead::Compute },
+				{ m_ProbeLight, RenderImageRead::ComputePrevious }, { m_SceneDepth, RenderImageRead::ComputePrevious } });
+		}
+		add("Probe light", Pass::Light, std::move(lightReads), m_ProbeLight);
+		add("Reflections", Pass::Reflections, { depth, previousColor, shadows }, m_Reflections);
 	}
 
 	// Outlines (V8, V10): the outlined meshes drawn alone into the outline image, nearest first, then the edge pass
@@ -1610,8 +1645,32 @@ namespace Raven
 		VulkanProbes::SurfacePass pass) const
 	{
 		const auto& recording = m_Recording;
-		const bool reflections = pass == VulkanProbes::SurfacePass::Reflections;
-		if (reflections ? !Reflects(recording.View) : !LightsFromProbes(recording.View))
+		using Pass = VulkanProbes::SurfacePass;
+		const bool gathers = Gathers(recording.View);
+		VulkanRenderGraph::ImageId target = 0;
+		bool runs = false;
+		switch (pass)
+		{
+		case Pass::Light:
+			target = m_ProbeLight;
+			runs = LightsFromProbes(recording.View);
+			break;
+		case Pass::Reflections:
+			target = m_Reflections;
+			runs = Reflects(recording.View);
+			break;
+		case Pass::ScreenProbes:
+			target = m_ScreenProbes;
+			runs = gathers;
+			break;
+		case Pass::ScreenProbeFilter:
+			target = m_FilteredProbes;
+			runs = gathers;
+			break;
+		default:
+			throw std::logic_error("Unknown surface pass " + std::to_string(static_cast<int>(pass)));
+		}
+		if (!runs)
 			return;
 		VulkanProbes::SurfaceConstants constants;
 		constants.ClipToWorld = InverseMatrix(recording.Queue->Frame.ViewProjection);
@@ -1619,11 +1678,29 @@ namespace Raven
 		constants.Width = m_RenderExtent.width;
 		constants.Height = m_RenderExtent.height;
 		constants.Frame = m_FrameCount;
-		// The previous slot's lit image holds the previous frame once this graph has drawn one, unless the camera cut.
-		if (reflections && m_GraphFrames != 0 && !recording.Queue->ResetHistory)
-			constants.Previous = m_Graph->GetBindlessElement(m_SceneColor, VulkanRenderGraph::PreviousSlot(context.Slot));
+		// The previous slot holds the previous frame once this graph has drawn one, unless the camera cut; the traced
+		// passes take its scene image for their hits' light only where that frame showed the scene's light.
+		const auto previous = VulkanRenderGraph::PreviousSlot(context.Slot);
+		const bool history = m_GraphFrames != 0 && !recording.Queue->ResetHistory;
+		if (VulkanProbes::ShapeOf(pass).Traces && history && m_ShowedLightLast)
+			constants.Previous = m_Graph->GetBindlessElement(m_SceneColor, previous);
+		if (gathers)
+			constants.Tile = m_Quality.ScreenProbeTile;
+		// The filter reads the traced probes; the light pass reads the filtered ones and keeps the previous frame's light
+		// where that frame lit its surfaces.
+		if (pass == Pass::ScreenProbeFilter)
+			constants.Probes = m_Graph->GetBindlessElement(m_ScreenProbes, context.Slot);
+		if (pass == Pass::Light && gathers)
+		{
+			constants.Probes = m_Graph->GetBindlessElement(m_FilteredProbes, context.Slot);
+			if (history && m_LitLast)
+			{
+				constants.History = m_Graph->GetBindlessElement(m_ProbeLight, previous);
+				constants.PreviousDepth = m_Graph->GetBindlessElement(m_SceneDepth, previous);
+			}
+		}
 		m_Probes.RecordSurfacePass(pass, context.Commands, context.Slot, recording.Bindless, recording.Slot->FrameSet,
-			m_Voxels.GetSet(), constants, m_Graph->GetExtent(reflections ? m_Reflections : m_ProbeLight));
+			m_Voxels.GetSet(), constants, m_Graph->GetExtent(target));
 	}
 
 	void VulkanFrameRenderer::RecordSky(const VulkanRenderGraph::PassContext& context) const
@@ -1738,10 +1815,12 @@ namespace Raven
 		// Reuse the slot once its previous frame has completed on the timeline (R3).
 		TimeBlocked(m_BlockedNanoseconds, metrics ? &metrics->FenceWait : nullptr, [&] { m_Timeline.Wait(frame.Submitted); });
 		FrameSection upload(metrics ? &metrics->RecordSubmit : nullptr);
-		// The slot's previous frame is complete, so its depth range can be read; a frame that drew nothing
-		// keeps the last range.
-		if (const auto drawn = m_DepthRange.Read(m_FrameIndex))
-			m_DrawnDepth = drawn;
+		// The slot's previous frame is complete, so its depth range can be read, unless ForgetDrawnDepth came after it; a
+		// frame that drew nothing keeps the last range.
+		if (frame.RangeCurrent)
+			if (const auto drawn = m_DepthRange.Read(m_FrameIndex))
+				m_DrawnDepth = drawn;
+		frame.RangeCurrent = true;
 		if (const auto measured = m_Exposure.ReadEv100(m_FrameIndex))
 			m_MeasuredEv100 = measured;
 		if (metrics)
@@ -1783,6 +1862,8 @@ namespace Raven
 		Record(frame, imageIndex, timed ? metrics->Start : 0);
 		m_Recording = {};
 		++m_GraphFrames;
+		m_LitLast = LightsFromProbes(view);
+		m_ShowedLightLast = ShowsLight(view);
 
 		// The binary semaphores serve acquire and present; the timeline value marks this frame.
 		VkSemaphoreSubmitInfoKHR acquired{};

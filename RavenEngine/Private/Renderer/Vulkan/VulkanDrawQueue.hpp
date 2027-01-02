@@ -22,8 +22,8 @@ namespace Raven
 		FrameUniformData Frame{};
 		// The sun's shadow cascades, which the frame uniform also carries (docs/VisualQualityDesign.md, T8).
 		ShadowCascades Shadows;
-		// The camera without this frame's jitter, and whether temporal anti-aliasing starts without history
-		// (docs/VisualQualityDesign.md, V-C).
+		// The camera without this frame's jitter, and whether the frame starts without history: no previous camera, so
+		// temporal anti-aliasing (docs/VisualQualityDesign.md, V-C) and GI's reuse of the previous frame start afresh.
 		Mat4 UnjitteredViewProjection;
 		bool ResetHistory = true;
 		// The camera's projection without jitter: ambient occlusion reconstructs view positions from depth with it

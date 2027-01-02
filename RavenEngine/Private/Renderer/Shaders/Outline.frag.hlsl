@@ -17,14 +17,6 @@ struct OutlineFragmentInput
 static const float OutlineDepthSlack = 0.02;
 static const float OutlineDepthShare = 0.01;
 
-// Metres in front of the camera at a reverse-Z depth; far for the cleared far plane.
-float OutlineViewDepth(float raw)
-{
-	const float4 outline = RavenFrameData.Outline;
-	return asuint(RavenFrameData.LocalLights.y) != 0u ? outline.w / max(raw + outline.z, 1.0e-7) :
-		(outline.w - raw) / outline.z;
-}
-
 float4 PSMain(OutlineFragmentInput outline, float4 position : SV_Position) : SV_Target0
 {
 	const RavenMaterialData material = RavenMaterials[outline.Material];
@@ -49,8 +41,8 @@ float4 PSMain(OutlineFragmentInput outline, float4 position : SV_Position) : SV_
 				const int2 texel = clamp(int2(position.xy) + int2(x, y), int2(0, 0), int2(width - 1, height - 1));
 				farthest = min(farthest, RavenTextures[depth].Load(int3(texel, 0)).r);
 			}
-		const float scene = OutlineViewDepth(farthest);
-		if (OutlineViewDepth(position.z) > scene * (1.0 + OutlineDepthShare) + OutlineDepthSlack)
+		const float scene = RavenDepthToMetres(RavenFrameData, farthest);
+		if (RavenDepthToMetres(RavenFrameData, position.z) > scene * (1.0 + OutlineDepthShare) + OutlineDepthSlack)
 			discard;
 	}
 	// The color's sRGB bytes as written, and the width as a share of the widest, so zero alpha means no outline.

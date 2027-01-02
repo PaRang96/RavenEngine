@@ -1,5 +1,6 @@
 #include "Renderer/Vulkan/VulkanProbes.hpp"
 
+#include "Raven/Renderer/RendererConfig.hpp"
 #include "Renderer/Vulkan/EngineShaderInterfaces.hpp"
 #include "Renderer/Vulkan/VulkanCommands.hpp"
 #include "Renderer/Vulkan/VulkanGraphicsPipeline.hpp"
@@ -15,6 +16,12 @@
 
 namespace Raven
 {
+	// Every allowed screen-probe tile holds the candidate grid a whole number of times (ScreenProbes.hlsli).
+	static_assert(RendererConfig::ScreenProbeTileStep % RAVEN_SCREEN_PROBE_COLUMNS == 0 &&
+		RendererConfig::ScreenProbeTileStep % RAVEN_SCREEN_PROBE_ROWS == 0);
+	// The trace ranks candidates by distance above their cell's bits, so every cell must fit them.
+	static_assert(RAVEN_SCREEN_PROBE_COLUMNS * RAVEN_SCREEN_PROBE_ROWS <= 1 << RAVEN_SCREEN_PROBE_CELL_BITS);
+
 	namespace
 	{
 		constexpr VkImageSubresourceRange ColorRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -171,7 +178,7 @@ namespace Raven
 			m_UpdateLayout = CreatePipelineLayout(m_DeviceOwner, sets, std::span(&range, 1), "probe update");
 
 			// The passes on the view's surfaces: the bindless array, the frame, the slot's image at set 2, and for the
-			// reflections the voxel copy at set 3.
+			// passes that trace, the reflections and the screen probes, the voxel copy at set 3.
 			const VkDescriptorSetLayoutBinding target{ 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT,
 				nullptr };
 			layout.bindingCount = 1;
@@ -198,9 +205,9 @@ namespace Raven
 					"vkAllocateDescriptorSets (probe surfaces)");
 				const std::array<VkDescriptorSetLayout, 4> surfaceSets{ bindless.GetBindlessLayout(), m_FrameLayout,
 					m_SurfaceTargetLayout, m_VoxelLayout };
-				const bool traces = static_cast<SurfacePass>(pass) == SurfacePass::Reflections;
-				surface.Layout = CreatePipelineLayout(m_DeviceOwner, std::span(surfaceSets).first(traces ? 4 : 3),
-					std::span(&surfaceRange, 1), traces ? "reflections" : "probe light");
+				const auto kind = static_cast<SurfacePass>(pass);
+				surface.Layout = CreatePipelineLayout(m_DeviceOwner, std::span(surfaceSets).first(ShapeOf(kind).Traces ? 4 : 3),
+					std::span(&surfaceRange, 1), ShapeOf(kind).Name);
 			}
 
 			CreateAtlas(m_Irradiance, IrradianceTile, IrradianceFormat, IrradianceFormat, "probe light");
@@ -372,17 +379,19 @@ namespace Raven
 		result.Buffers.push_back({ 1, 0, 0, FrameOffsets() });
 		result.Images = { { 0, 0, Kind::TextureArray }, { 0, 1, Kind::SamplerArray, 2 },
 			{ 2, 0, Kind::StorageImage, 1, Format::Rgba16f } };
-		if (pass == SurfacePass::Reflections)
+		if (ShapeOf(pass).Traces)
 		{
-			// The reflections' rays light their hits as the probes' do (VoxelLight.hlsli).
+			// The traced rays light their hits as the probes' do (VoxelLight.hlsli).
 			result.Buffers.push_back(LocalLightBuffers(1).front());
 			const auto voxels = UpdateImages(false);
 			result.Images.insert(result.Images.end(), voxels.begin() + 2, voxels.end());
 		}
 		result.PushConstantOffsets = { offsetof(SurfaceConstants, ClipToWorld), offsetof(SurfaceConstants, Depth),
 			offsetof(SurfaceConstants, Width), offsetof(SurfaceConstants, Height), offsetof(SurfaceConstants, Frame),
-			offsetof(SurfaceConstants, Previous), offsetof(SurfaceConstants, Padding) };
-		result.LocalSize = { SurfaceGroupSide, SurfaceGroupSide, 1 };
+			offsetof(SurfaceConstants, Previous), offsetof(SurfaceConstants, Probes), offsetof(SurfaceConstants, History),
+			offsetof(SurfaceConstants, PreviousDepth), offsetof(SurfaceConstants, Tile), offsetof(SurfaceConstants, Padding) };
+		const auto& threads = ShapeOf(pass).Threads;
+		result.LocalSize = { threads[0], threads[1], 1 };
 		return result;
 	}
 
@@ -403,7 +412,7 @@ namespace Raven
 				"vkCreateComputePipelines (probe blend)");
 		}
 		const std::array<std::span<const std::uint32_t>, SurfacePasses> surfacePrograms{ programs.Light,
-			programs.Reflections };
+			programs.Reflections, programs.ScreenProbes, programs.ScreenProbeFilter };
 		std::array<std::shared_ptr<const SurfacePipeline>, SurfacePasses> surfaces{};
 		for (std::size_t pass = 0; pass < SurfacePasses; ++pass)
 		{
@@ -782,13 +791,13 @@ namespace Raven
 		if (!m_Available || !surface.Pipeline)
 			return;
 		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, surface.Pipeline->Handle);
-		const bool traces = pass == SurfacePass::Reflections;
 		const std::array<VkDescriptorSet, 4> sets{ bindless, frame, surface.Targets.at(slot), voxels };
-		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, surface.Layout, 0, traces ? 4u : 3u, sets.data(),
-			0, nullptr);
+		const auto& shape = ShapeOf(pass);
+		vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, surface.Layout, 0, shape.Traces ? 4u : 3u,
+			sets.data(), 0, nullptr);
 		vkCmdPushConstants(commands, surface.Layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
-		const std::uint32_t texels = traces ? SurfaceGroupSide : LightGroupTexels;
-		vkCmdDispatch(commands, (extent.width + texels - 1) / texels, (extent.height + texels - 1) / texels, 1);
+		vkCmdDispatch(commands, (extent.width + shape.Texels[0] - 1) / shape.Texels[0],
+			(extent.height + shape.Texels[1] - 1) / shape.Texels[1], 1);
 	}
 
 	void VulkanProbes::RecordView(VkCommandBuffer commands, VkDescriptorSet bindless, VkDescriptorSet frame,

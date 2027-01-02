@@ -34,8 +34,8 @@ struct RavenFrameRecord
 	float4 Shadow;
 	// X: the debug view (asuint): 0 none, 1 shadow cascades.
 	float4 Debug;
-	// The previous frame's view-projection without jitter, for motion vectors (docs/VisualQualityDesign.md,
-	// V-C).
+	// The previous frame's view-projection without jitter, for temporal anti-aliasing's motion vectors
+	// (docs/VisualQualityDesign.md, V-C) and GI's reuse of the previous frame; this frame's after a camera cut.
 	float4 PreviousViewProjection[4];
 	// X, Y: this frame's sub-pixel jitter in clip space, included in ViewProjection; Z, W: one over the
 	// render size in pixels.
@@ -65,7 +65,7 @@ struct RavenFrameRecord
 	// RGB: the fog's albedo.
 	float4 FogColor;
 	// Outlines (docs/VisualQualityDesign.md, V8): X the scene depth's bindless element (asuint), for passes after the
-	// scene; Z, W the projection's (2, 2) and (2, 3), which turn a depth into metres from the camera.
+	// scene; Z, W the projection's (2, 2) and (2, 3), which turn a depth into metres from the camera (RavenDepthToMetres).
 	float4 Outline;
 	// The game's screen mask (V8): X its grid's bindless element (asuint), 0 for none; Y a hidden place's brightness and
 	// Z its saturation.
@@ -136,6 +136,14 @@ float3 RavenSeenFrom(RavenFrameRecord frame, float3 position)
 		return frame.CameraPosition.xyz;
 	const float3 back = float3(frame.View[0].z, frame.View[1].z, frame.View[2].z);
 	return position - (dot(back, position) + frame.View[3].z) * back;
+}
+
+// Metres in front of the camera at a reverse-Z depth, for either kind of camera; far for the cleared far plane.
+float RavenDepthToMetres(RavenFrameRecord frame, float raw)
+{
+	const float4 outline = frame.Outline;
+	return asuint(frame.LocalLights.y) != 0u ? outline.w / max(raw + outline.z, 1.0e-7) :
+		(outline.w - raw) / outline.z;
 }
 
 #endif

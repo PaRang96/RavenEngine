@@ -11,6 +11,9 @@
 #include "Raven/Equirect.hlsli"
 #include "LightShapes.hlsli"
 
+// How blurred the sky a probe's or a screen probe's ray misses into is (RavenVoxelSky): each ray stands for a wide cone.
+static const float RavenVoxelSkyBlur = 0.6;
+
 // The sky's light along a direction: its reflection map at a level of detail from 0 (sharp) to 1 (the most blurred), or
 // the even sky before the maps exist.
 float3 RavenVoxelSky(float3 direction, float blur)

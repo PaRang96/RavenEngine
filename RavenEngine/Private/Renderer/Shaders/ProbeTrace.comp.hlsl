@@ -38,6 +38,6 @@ void CSMain(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
 	// closed room then filled with the daylight outside and took hundreds of frames to lose it.
 	const bool bounce = state.History != 0u;
 	// The sky blurred about as much as one ray of an update stands for.
-	const float3 radiance = hit.Hit ? RavenVoxelHitLight(origin, direction, hit, bounce) : RavenVoxelSky(direction, 0.6);
+	const float3 radiance = hit.Hit ? RavenVoxelHitLight(origin, direction, hit, bounce) : RavenVoxelSky(direction, RavenVoxelSkyBlur);
 	RavenProbeRays[group.x * RAVEN_PROBE_RAYS + ray] = float4(radiance, hit.Distance);
 }

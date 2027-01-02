@@ -37,6 +37,13 @@ namespace Raven
 		// ambient occlusion's size divided by ReflectionScale: medium's at a quarter of the scene's render size (GI-F, G6).
 		bool Reflections = true;
 		std::uint32_t ReflectionScale = 1;
+		// GI's gather (GI-G steps 6 and 7): a screen probe in each tile of this many pixels along each side, whose rays
+		// light the view's surfaces near and far (ScreenProbes.hlsli), over the probe grids; 0 for the grids alone. It
+		// needs the probes. High places one in every 32 x 32 pixels, a quarter of 16's probes: the battle's GI row stays
+		// inside its 2.0 ms, which 16 went over by up to 0.9 ms, and the filter smooths the contact shade 16 gave more
+		// finely (docs/GlobalIlluminationDesign.md, GI-G steps 6 and 7). Medium keeps the grids alone: the gather took its
+		// diffuse light over medium's 1.0 ms in every scene measured.
+		std::uint32_t ScreenProbeTile = 32;
 		// Pixels a mesh's simpler LOD may stray from the full mesh where the camera draws it (docs/CrowdsDesign.md, CR2);
 		// 0 draws every mesh in full, in the shadow and voxel views too.
 		float LodError = 1.5f;
@@ -48,7 +55,7 @@ namespace Raven
 	};
 
 	// The tier for quality, as config lets it be: with GlobalIllumination off, no probes outside the probe view, a
-	// given LodError in place of the tier's, and occlusion culling as config has it.
+	// given LodError and a valid ScreenProbeTile in place of the tier's, and occlusion culling as config has it.
 	constexpr QualityTier GetQualityTier(GraphicsQuality quality, const RendererConfig& config) noexcept
 	{
 		QualityTier tier;
@@ -69,6 +76,7 @@ namespace Raven
 			tier.ProbeCascades = 0;
 			tier.ProbeUpdates = 0;
 			tier.Reflections = false;
+			tier.ScreenProbeTile = 0;
 			// Medium's: the tier states no rate of its own (docs/VisualQualityDesign.md, Render scale).
 			tier.TargetFrameRate = 120.0;
 			break;
@@ -81,6 +89,7 @@ namespace Raven
 			tier.ProbeCascades = 2;
 			tier.ProbeUpdates = RAVEN_PROBE_MAX_UPDATES / 2;
 			tier.ReflectionScale = 2;
+			tier.ScreenProbeTile = 0;
 			tier.VoxelFillParts = 4;
 			tier.TargetFrameRate = 120.0;
 			break;
@@ -88,11 +97,14 @@ namespace Raven
 			break;
 		}
 		tier.LodError = config.LodError.value_or(tier.LodError);
+		if (config.ScreenProbeTile && RendererConfig::IsScreenProbeTile(*config.ScreenProbeTile))
+			tier.ScreenProbeTile = *config.ScreenProbeTile;
 		tier.Occlusion = config.OcclusionCulling;
 		if (!config.GlobalIllumination)
 		{
 			tier.ProbeCascades = tier.ProbeUpdates = 0;
 			tier.Reflections = false;
+			tier.ScreenProbeTile = 0;
 		}
 		return tier;
 	}

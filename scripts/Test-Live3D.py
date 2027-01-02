@@ -629,13 +629,65 @@ def idle(executable, directory, args):
 HALL = "3c98e81c-66cb-472d-96a2-cf97d1bf1e36"
 
 
-def validated_graph(executable, directory, anti_aliasing):
+def gathered_graph(app, source):
+    """The main live run has GI off, so GI's gather (high only) runs here: every F7 view, each quality tier, a resize
+    and a reload of the light both the gather and the reflections include, under synchronization validation (GI-G
+    steps 6 and 7). Returns whether it ran: without the voxel copy there is no gather to check."""
+    if app.count(b"Voxel copy, probes and their views unavailable") > 0:
+        return False
+    for view in VIEWS[1:] + VIEWS[:1]:
+        if view == "wireframe" and app.count(b"Wireframe view unavailable") > 0:
+            continue
+        count = app.count(b"Render view: ") + 1
+        app.tap("F7")
+        app.marker(b"Render view: ", count, timeout=30)
+        check(app.count(f"Render view: {view}".encode()) >= 1, f"F7 did not reach the {view} view")
+        time.sleep(.3)
+    # Shift+F7 goes high, low, medium and back to high; each change rebuilds the frame renderer.
+    for quality in ("low", "medium", "high"):
+        marker = f"Graphics quality {quality},".encode()
+        expected = app.count(marker) + 1
+        app.window.mods("s")
+        app.tap("F7")
+        app.window.mods("")
+        app.marker(marker, expected, timeout=60)
+        time.sleep(1)
+    width, height = app.window.client_size()
+    app.resize(width * 3 // 4, height * 3 // 4)
+    time.sleep(1)
+    app.resize(width, height)
+    time.sleep(1)
+    light = source / "RavenEngine" / "Private" / "Renderer" / "Shaders" / "SurfaceLight.hlsli"
+    original = light.read_bytes()
+    dimmer = original.replace(b"static const float Brightest = 4.0;", b"static const float Brightest = 2.0;")
+    check(dimmer != original, "Surface light fixture moved")
+    marker = b"Probe shader reload presented: "
+    try:
+        for data in (dimmer, original):
+            expected = app.count(marker) + 1
+            save(light, data)
+            app.marker(marker, expected, timeout=60)
+            report = app.log.read_bytes().split(marker)[-1].split(b"\n")[0]
+            check(b"ScreenProbes.comp.hlsl" in report and b"Reflections.comp.hlsl" in report,
+                  f"The surface light's reload missed a program: {report.decode(errors='replace')}")
+    finally:
+        # The snapshot stays as evidence, so it keeps the tree's shader whatever failed.
+        if light.read_bytes() != original:
+            save(light, original)
+    time.sleep(1)
+    return True
+
+
+def validated_graph(executable, directory, anti_aliasing, source):
     # The graphs players see, under synchronization validation: the main live run has no anti-aliasing, so its
     # screenshots can match exactly (CQ2-BLD-13). run_sample fails on any diagnostic or engine warning.
-    with run_sample(executable, directory, ["--scene", HALL, "--anti-aliasing", anti_aliasing], validate=True) as app:
+    # High, so GI's gather runs whatever the machine's saved tier.
+    with run_sample(executable, directory, ["--scene", HALL, "--anti-aliasing", anti_aliasing, "--quality", "high"],
+                    validate=True) as app:
         app.marker(b"Loaded level 'Hall.ravenscene'", timeout=60)
         # Long enough for automatic exposure to measure and adapt over many frames.
         time.sleep(3)
+        return anti_aliasing == "taa" and gathered_graph(app, source)
 
 
 def main():
@@ -662,9 +714,11 @@ def main():
     executable = host.executable(runtime, "RavenEngine")
     results = {"reloads": live(executable, source, report / "live")}
     print("Default launch and live reload checks passed.", flush=True)
-    for anti_aliasing in ("taa", "smaa"):
-        validated_graph(executable, report / f"validated-{anti_aliasing}", anti_aliasing)
-    print("Validated TAA and SMAA graphs passed.", flush=True)
+    gathered = [validated_graph(executable, report / f"validated-{anti_aliasing}", anti_aliasing, source)
+                for anti_aliasing in ("taa", "smaa")]
+    print("Validated TAA and SMAA graphs passed, " + ("with GI's gather through every view, tier, a resize and a reload."
+          if any(gathered) else "without GI's gather: the voxel copy is unavailable, so it was not checked."),
+          flush=True)
     if preset == host.RELEASE:
         results["reloads_without_layers"] = live(executable, source, report / "live-no-layers", capture=False)
         results["idle_samples"] = []

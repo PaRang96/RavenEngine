@@ -21,7 +21,8 @@ namespace Raven
 
 	// How edges are smoothed (docs/VisualQualityDesign.md, V-C). Temporal blends each frame with earlier,
 	// jittered ones; Smaa finds and blends edges within each frame, sharper but blind to detail smaller than a
-	// pixel; None draws every frame alone, so a still view gives identical frames (screenshot checks).
+	// pixel; None neither jitters nor blends frames, so with GI off, whose light reuses the previous frame in every
+	// mode, a still view gives identical frames (screenshot checks).
 	enum class AntiAliasing
 	{
 		Temporal, Smaa, None,
@@ -82,6 +83,18 @@ namespace Raven
 		// Pixels a mesh's simpler LOD may stray from the full mesh on screen (docs/CrowdsDesign.md, CR2), in place of the
 		// quality tier's; 0 draws every mesh in full, to compare with.
 		std::optional<float> LodError;
+		// The side in pixels of the tiles GI's gather places a screen probe in (docs/GlobalIlluminationDesign.md, GI-G
+		// steps 6 and 7), in place of the quality tier's: a multiple of ScreenProbeTileStep from MinScreenProbeTile to
+		// MaxScreenProbeTile (IsScreenProbeTile), or 0, which lights the view from the probe grids alone. Another value
+		// keeps the tier's, with a warning.
+		std::optional<std::uint32_t> ScreenProbeTile;
+		static constexpr std::uint32_t MinScreenProbeTile = 8;
+		static constexpr std::uint32_t MaxScreenProbeTile = 32;
+		static constexpr std::uint32_t ScreenProbeTileStep = 8;
+		static constexpr bool IsScreenProbeTile(std::uint32_t tile) noexcept
+		{
+			return tile == 0 || (tile >= MinScreenProbeTile && tile <= MaxScreenProbeTile && tile % ScreenProbeTileStep == 0);
+		}
 		// Whether the camera leaves out what the depth it has drawn hides (docs/CrowdsDesign.md, section 21). Off draws
 		// every mesh in the frustum, without the passes that test them, to compare with.
 		bool OcclusionCulling = true;

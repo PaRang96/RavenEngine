@@ -399,6 +399,12 @@ namespace Raven
 		case ShaderProgram::Reflections:
 			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::Reflections));
 			break;
+		case ShaderProgram::ScreenProbes:
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::ScreenProbes));
+			break;
+		case ShaderProgram::ScreenProbeFilter:
+			CheckShaderInterface(words, VulkanProbes::GetSurfaceInterface(VulkanProbes::SurfacePass::ScreenProbeFilter));
+			break;
 		default:
 			// A new program needs its own check and group here and in ApplyShaderReloads. This runs on
 			// the reload worker, which reports the failed import; nothing is published.

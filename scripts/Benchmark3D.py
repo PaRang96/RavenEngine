@@ -68,11 +68,12 @@ BATTLE_GPU_BUDGET = (
     ("Depth and scene", ("Depth", "Occlusion", "Late depth", "Scene"), 5.5),
     ("Sun shadows", ("Shadows",), 2.0),
     ("GI: voxel copy", ("Voxels",), .5),
-    ("GI: probes and reflections", ("Probes", "Probe light", "Reflections"), 2.0),
+    ("GI: probes and reflections", ("Probes", "Screen probes", "Screen probe filter", "Probe light", "Reflections"), 2.0),
 )
 BATTLE_GPU_REST = 2.0
-# Named passes a renderer leaves out: occlusion culling's, with the engine's --occlusion off (and only then).
-BATTLE_GPU_OPTIONAL = {"Occlusion", "Late depth"}
+# Named passes a renderer leaves out, by the engine's switch that turns them off (and only then): occlusion culling's
+# with --occlusion off, GI's gather's with --screen-probes off.
+BATTLE_GPU_OPTIONAL = {"occlusion": {"Occlusion", "Late depth"}, "screen_probes": {"Screen probes", "Screen probe filter"}}
 BATTLE_GPU_TOTAL = 14.0
 BATTLE_CPU_BUDGET = (
     ("Simulation", lambda row: row["gameplay_ns"], 3.5),
@@ -495,20 +496,20 @@ def characters_runtime(report):
     return scene_runtime(report, commands, CHARACTERS.values())
 
 
-def battle_budget(directory, result, occlusion):
+def battle_budget(directory, result, switches):
     """The budget table of one Battle run: (group, row, distribution, budget on slow frames), the frame first.
-    occlusion is the engine's --occlusion, None for its default (on)."""
+    switches holds each of BATTLE_GPU_OPTIONAL's switches as the run gave it, None for the engine's default (on)."""
     frames = read_frames(directory / "frames.csv")
     window = [row for row in frames if result["start_ns"] <= row["start_ns"] < result["end_ns"] and row["presented_ns"]]
     passes = pass_rows(directory, frames, window)
     named = {name for _, names, _ in BATTLE_GPU_BUDGET for name in names}
-    # A renamed pass would otherwise move its time to the last row unseen; occlusion culling's passes are left out
-    # only where the run turns it off, and must then be gone.
+    # A renamed pass would otherwise move its time to the last row unseen; a switch's passes are left out only where
+    # the run turns it off, and must then be gone.
     seen = set(passes[0] if passes else ())
-    off = occlusion == "off"
-    missing = named - (BATTLE_GPU_OPTIONAL if off else set()) - seen
+    off = {name for switch, names in BATTLE_GPU_OPTIONAL.items() if switches.get(switch) == "off" for name in names}
+    missing = named - off - seen
     check(passes and not missing, "A pass the Battle budget names is missing: " + ", ".join(sorted(missing)))
-    check(not off or not BATTLE_GPU_OPTIONAL & seen, "Occlusion culling's passes ran with --occlusion off")
+    check(not off & seen, "Passes ran that their switch turned off: " + ", ".join(sorted(off & seen)))
     # A pass without a time is NaN, and the next timed pass includes its time.
     total = lambda row, names: sum(row[name] for name in names if name in row and not math.isnan(row[name]))
     table = [("Frame", "Interval", result["frame"], BATTLE_FRAME)]
@@ -760,6 +761,9 @@ def parse_arguments():
                         "0 for every mesh in full (docs/CrowdsDesign.md, CR2); the tier's own when not given")
     battle.add_argument("--occlusion", choices=("on", "off"), help="The engine's --occlusion: whether the camera leaves "
                         "out what its depth hides (docs/CrowdsDesign.md, section 21); on when not given")
+    battle.add_argument("--screen-probes", help="The engine's --screen-probes: the pixels along each side of the tiles GI's "
+                        "gather places a screen probe in, 8, 16, 24 or 32, or off for the probe grids alone "
+                        "(docs/GlobalIlluminationDesign.md, GI-G step 6); the tier's own when not given")
     battle.add_argument("--max-fps", type=int, default=BATTLE_MAX_FPS, help="The engine's --max-fps: on the laptop the CPU and GPU share "
                         "one power limit, so a GPU running free slows the CPU (docs/CrowdsDesign.md, section 20); 0 for none")
     characters = modes.add_parser("characters", help="The Characters exit: 50 heavy characters, the same in the battle, and "
@@ -866,6 +870,7 @@ def run_battle(args, report):
                                         *([] if args.lod_error is None else ["--lod-error", str(args.lod_error)]),
                                         *([] if args.occlusion is None else ["--occlusion", args.occlusion]),
                                         *([] if args.hero_pixels is None else ["--hero-pixels", str(args.hero_pixels)]),
+                                        *([] if args.screen_probes is None else ["--screen-probes", args.screen_probes]),
                                         *(["--max-fps", str(args.max_fps)] if args.max_fps else []),
                                         *render_scale_options("1")], scene=BATTLE[view])
                 check(row["render_resolution"] == list(display.pixels), "The battle was not rendered at every pixel")
@@ -875,7 +880,7 @@ def run_battle(args, report):
                       f"The {view} camera moved during the run ({min(seen):,} to {max(seen):,} meshes in view): "
                       "leave the mouse and keyboard alone and run it again")
                 check(view != "high" or max(seen) >= units, "The high view must begin with every unit in it")
-                table, memory, balance = battle_budget(directory, row, args.occlusion)
+                table, memory, balance = battle_budget(directory, row, {"occlusion": args.occlusion, "screen_probes": args.screen_probes})
                 facts = native_launch_facts(directory, display, "fifo")
                 passes, over, allowed = battle_passes(table)
                 samples.append({**sample(f"{view}-{case}", facts, row), "gpu_memory_bytes": memory,
@@ -886,7 +891,7 @@ def run_battle(args, report):
                 print_balance(balance)
     return {"label": args.label, "display": display.name, "hz": display.hz, "resolution": list(display.pixels),
             "units": units, "frozen": args.frozen, "lod_error": args.lod_error, "occlusion": args.occlusion,
-            "max_fps": args.max_fps,
+            "max_fps": args.max_fps, "screen_probes": args.screen_probes,
             "hero_pixels": args.hero_pixels, "samples": samples}
 
 

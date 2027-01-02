@@ -427,7 +427,8 @@ namespace Raven
 		  m_Probes(m_Device, m_Timeline, m_TextureDescriptors, m_Voxels.IsAvailable(), m_FrameLayout.Get(), m_Voxels.GetLayout(),
 			  { m_Shaders.Get(ShaderProgram::ProbeTrace), m_Shaders.Get(ShaderProgram::ProbeBlend),
 			  m_Shaders.Get(ShaderProgram::ToneMapVertex), m_Shaders.Get(ShaderProgram::ProbeViewFragment),
-			  m_Shaders.Get(ShaderProgram::ProbeLight), m_Shaders.Get(ShaderProgram::Reflections) })
+			  m_Shaders.Get(ShaderProgram::ProbeLight), m_Shaders.Get(ShaderProgram::Reflections),
+			  m_Shaders.Get(ShaderProgram::ScreenProbes), m_Shaders.Get(ShaderProgram::ScreenProbeFilter) })
 	{
 		Log(LogLevel::Info, std::string("Selected GPU: ") + m_PhysicalDevice.Properties.deviceName +
 			(m_PhysicalDevice.Driver.empty() ? "" : " (" + m_PhysicalDevice.Driver + ")"));
@@ -437,6 +438,10 @@ namespace Raven
 			std::to_string(VK_API_VERSION_MINOR(m_PhysicalDevice.Properties.apiVersion)) +
 			" device");
 
+		if (m_Config.ScreenProbeTile && !RendererConfig::IsScreenProbeTile(*m_Config.ScreenProbeTile))
+			Log(LogLevel::Warning, "ScreenProbeTile " + std::to_string(*m_Config.ScreenProbeTile) + " is not a multiple of " +
+				std::to_string(RendererConfig::ScreenProbeTileStep) + " from " + std::to_string(RendererConfig::MinScreenProbeTile) +
+				" to " + std::to_string(RendererConfig::MaxScreenProbeTile) + ", or 0; the quality tier's is used");
 		if (m_PhysicalDevice.PortabilitySubset)
 		{
 			std::string gaps;
@@ -506,6 +511,10 @@ namespace Raven
 				LogRenderScale();
 			return true;
 		}
+		// The cascades' span follows the new size from scratch, as after a cut: it narrows only by whole steps, so one
+		// widened for another size would stay wider and move every shadow's texels. A resized or new renderer has no
+		// depth ranges from before.
+		m_ShadowFit.Reset();
 		const bool resized = keep && ResizeRenderer(area);
 		if (!resized)
 		{
@@ -773,7 +782,9 @@ namespace Raven
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeBlend), {},
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeViewFragment),
 				WordsOf(m_Shaders, probes, ShaderProgram::ProbeLight),
-				WordsOf(m_Shaders, probes, ShaderProgram::Reflections) }, swaps);
+				WordsOf(m_Shaders, probes, ShaderProgram::Reflections),
+				WordsOf(m_Shaders, probes, ShaderProgram::ScreenProbes),
+				WordsOf(m_Shaders, probes, ShaderProgram::ScreenProbeFilter) }, swaps);
 		});
 		Merge(m_LitQueued, std::move(lit));
 		UpdateLitBuild();
@@ -1205,21 +1216,22 @@ namespace Raven
 		return std::clamp(*m_AdaptedEv100 - look.Compensation, LightLimits::MinEv100, LightLimits::MaxEv100);
 	}
 
-	// Temporal anti-aliasing (V-C): eight jitter positions from the Halton (2, 3) sequence, centred on the pixel, and
-	// the camera as the previous frame drew it. Without temporal anti-aliasing there is no jitter and every frame
-	// starts without history; a camera cut starts without it too (V10). The jitter is a fraction of a rendered pixel.
+	// The camera as the previous frame drew it, which temporal anti-aliasing (V-C) and GI's passes that reuse the
+	// previous frame (G5, GI-G step 6) read, whatever the anti-aliasing; a camera cut starts without it (V10). Temporal
+	// anti-aliasing adds eight jitter positions from the Halton (2, 3) sequence, centred on the pixel, a fraction of a
+	// rendered pixel each.
 	VulkanTemporalView VulkanContext::Impl::NextTemporalView(VkExtent2D renderExtent, bool cut)
 	{
 		VulkanTemporalView temporal;
 		temporal.Width = renderExtent.width;
 		temporal.Height = renderExtent.height;
+		if (!cut)
+			temporal.Previous = m_PreviousViewProjection;
 		if (m_Config.Graphics.Smoothing == AntiAliasing::Temporal)
 		{
 			const auto step = static_cast<std::uint32_t>(m_TemporalFrame++ % 8) + 1;
 			temporal.JitterX = Halton(step, 2) - 0.5f;
 			temporal.JitterY = Halton(step, 3) - 0.5f;
-			if (!cut)
-				temporal.Previous = m_PreviousViewProjection;
 		}
 		return temporal;
 	}
@@ -1297,9 +1309,13 @@ namespace Raven
 		StepRenderScale(delta);
 		auto exposed = lighting;
 		exposed.ExposureEv100 = AdaptExposure(lighting.Look, lighting.ExposureEv100, delta);
-		// The cascades fit the depth ranges of the last frames whose reduction was read (T8).
+		// The cascades fit the depth ranges of the last frames whose reduction was read (T8); after a cut the span starts
+		// afresh, from ranges drawn at the new place only.
 		if (cameraView->Cut)
+		{
 			m_ShadowFit.Reset();
+			m_Renderer->ForgetDrawnDepth();
+		}
 		std::optional<ShadowSpan> span;
 		if (const auto drawn = m_Renderer->GetDrawnDepthRange())
 			span = m_ShadowFit.Follow({ drawn->Nearest, drawn->Farthest }, cameraView->Projection, delta);

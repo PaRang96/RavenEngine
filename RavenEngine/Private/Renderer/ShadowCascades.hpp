@@ -56,7 +56,7 @@ namespace Raven
 		// depth back and forth by a step, which re-gridded every shadow every few seconds (docs/CrowdsDesign.md,
 		// section 8). No span when the projection cannot place the drawn depths.
 		std::optional<ShadowSpan> Follow(ShadowFit drawn, const Mat4& projection, float seconds) noexcept;
-		// After a cut, which shows another place.
+		// After a cut, which shows another place, and before a resize or a rebuild, which start the span from scratch.
 		void Reset() noexcept { *this = {}; }
 
 	private:

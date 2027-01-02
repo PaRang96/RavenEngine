@@ -18,6 +18,7 @@
 #define RAVEN_PROBES_HLSLI
 
 #include "Common.hlsli"
+#include "Equirect.hlsli"
 #include "Limits.hlsli"
 #include "VoxelLevels.hlsli"
 
@@ -332,6 +333,22 @@ RavenProbeLight RavenProbeIrradiance(float3 position, float3 normal, float3 toVi
 		result.Sky = 1.0 + (result.Sky - 1.0) / result.Covered;
 	}
 	return result;
+}
+
+// The sky's diffuse light along a direction: its diffuse map, or the even sky before the maps exist.
+float3 RavenSkyDiffuse(float3 direction)
+{
+	const uint diffuseMap = asuint(RavenFrameData.Environment.y);
+	return asuint(RavenFrameData.Environment.x) != 0u ? RavenSampleEquirect(diffuseMap, direction, 0.0) :
+		RavenFrameData.SkyLuminance.rgb;
+}
+
+// The grids' light for a surface at position facing along normal (RavenProbeIrradiance), the sky's where they hold
+// none, in rgb, with the sky's share of it in alpha.
+float4 RavenProbeOrSkyIrradiance(float3 position, float3 normal, float3 toViewer)
+{
+	const RavenProbeLight probes = RavenProbeIrradiance(position, normal, toViewer);
+	return float4(lerp(RavenSkyDiffuse(normal), probes.Irradiance, probes.Covered), lerp(1.0, probes.Sky, probes.Covered));
 }
 
 #endif

@@ -385,6 +385,14 @@ namespace Raven
 		// The depth range the camera drew in the most recent completed frame that drew any
 		// (docs/VisualQualityDesign.md, T8).
 		std::optional<VulkanDepthRange::Range> GetDrawnDepthRange() const noexcept { return m_DrawnDepth; }
+		// Forgets the depth ranges of the frames drawn so far, after a cut or a resize: they would hold the shadow
+		// cascades to another place or size (ShadowFitHold).
+		void ForgetDrawnDepth() noexcept
+		{
+			m_DrawnDepth.reset();
+			for (auto& frame : m_Frames)
+				frame.RangeCurrent = false;
+		}
 		// The EV100 the most recent completed frame with automatic exposure measured (docs/VisualQualityDesign.md, V5).
 		std::optional<float> TakeMeasuredEv100() noexcept { return std::exchange(m_MeasuredEv100, std::nullopt); }
 		// How long the latest Draw spent in the driver calls that can wait for the GPU or the display: the timeline wait,
@@ -415,6 +423,8 @@ namespace Raven
 			VulkanUploadRing Ring;
 			// Names the ring's frame uniform; rewritten when the ring is replaced.
 			VkDescriptorSet FrameSet = VK_NULL_HANDLE;
+			// Whether the slot's last frame measured its depth range since the last ForgetDrawnDepth.
+			bool RangeCurrent = false;
 		};
 
 		struct RingOffsets
@@ -461,6 +471,8 @@ namespace Raven
 		void AddPreparePasses();
 		void AddShadowPasses();
 		void AddScenePasses();
+		// GI's passes on the view's surfaces, between ambient occlusion and the scene pass (G3, G5, GI-G step 6).
+		void AddSurfacePasses();
 		void AddOutlinePasses();
 		void AddOutputPasses();
 		void RecordAmbientTrace(const VulkanRenderGraph::PassContext& context) const;
@@ -568,13 +580,27 @@ namespace Raven
 		void RecordVoxelize(const VulkanRenderGraph::PassContext& context) const;
 		void RecordVoxelView(const VulkanRenderGraph::PassContext& context) const;
 		void RecordProbes(const VulkanRenderGraph::PassContext& context) const;
-		// The passes on the view's surfaces at ambient occlusion's size: the probes' light (G3) and the reflections (G5).
+		// A pass on the view's surfaces (VulkanProbes::SurfacePass): the probes' light (G3) and the reflections (G5) at
+		// ambient occlusion's size, or the screen probes and their filter over the probes' tiles (GI-G step 6).
 		void RecordSurfacePass(const VulkanRenderGraph::PassContext& context, VulkanProbes::SurfacePass pass) const;
 		// Whether the frame lights its surfaces from the probes (G3): it keeps probe grids and has the depth prepass the
 		// light pass reads, unless the view shows the scene without GI.
 		bool LightsFromProbes(RenderView view) const noexcept
 		{
 			return UsesDepthPrepass(view) && view != RenderView::WithoutGlobalIllumination && GetProbeBudget(view)[0] != 0;
+		}
+		// Whether the view's scene image holds the scene's light, as the camera sees it, so that a later frame's rays may
+		// take it for the light of what they hit: the shaded scene, with or without the probe views' spheres over it, and
+		// the scene without GI, whose light lacks only the bounce for the one frame after switching back. The debug views
+		// hold other values there.
+		static bool ShowsLight(RenderView view) noexcept
+		{
+			return view == RenderView::Shaded || ShadesLikeShaded(view);
+		}
+		// Whether it gathers GI through screen probes (GI-G step 6): the tier places them and the probes light the surfaces.
+		bool Gathers(RenderView view) const noexcept
+		{
+			return m_Quality.ScreenProbeTile != 0 && LightsFromProbes(view);
 		}
 		// Whether it traces glossy reflections (G5): the tier has them or a view of GI's parts shows them, and the probes
 		// light the surfaces.
@@ -675,6 +701,11 @@ namespace Raven
 		VulkanRenderGraph::ImageId m_SmaaWeights = 0;
 		// Frames recorded with the current graph; before the first, its images hold no previous frame.
 		std::uint64_t m_GraphFrames = 0;
+		// Whether the last frame recorded lit its surfaces from the probes (LightsFromProbes), so that its probes' light
+		// is the gather's history, and whether its scene image held the scene's light (ShowsLight), which the traced
+		// passes take for what their rays hit.
+		bool m_LitLast = false;
+		bool m_ShowedLightLast = false;
 		// Four shadow cascades in the quarters of one depth image (docs/VisualQualityDesign.md, T8).
 		VulkanRenderGraph::ImageId m_ShadowAtlas = 0;
 		// The local lights' shadow tiles (V6b).
@@ -685,6 +716,10 @@ namespace Raven
 		// The probes' light on the view's surfaces, at ambient occlusion's size (G3).
 		VulkanRenderGraph::ImageId m_ProbeLight = 0;
 		VulkanRenderGraph::ImageId m_Reflections = 0;
+		// The screen probes, four texels each, as traced and as filtered, where the tier gathers (GI-G step 6); 0 where it
+		// does not.
+		VulkanRenderGraph::ImageId m_ScreenProbes = 0;
+		VulkanRenderGraph::ImageId m_FilteredProbes = 0;
 		// Bloom's levels, from half the scene's render size down (V8), as many as the tier has.
 		std::vector<VulkanRenderGraph::ImageId> m_BloomLevels;
 		// Outlines (V8, V10): the outlined meshes' colors and widths with their own depth, each pixel's line, and which
